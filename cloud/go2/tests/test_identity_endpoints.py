@@ -50,6 +50,7 @@ def test_manual_mode_keeps_identity_and_teaching_vision_consumers(monkeypatch):
 
     fake_loop.add_callback.assert_any_call(service._on_identity_vision_frame)
     fake_loop.add_callback.assert_any_call(service.person_teachings.on_vision_frame)
+    fake_loop.add_camera_callback.assert_called_once_with(service.person_teachings.on_camera_frame)
     assert fake_loop.add_callback.call_count == 2
     fake_loop.start.assert_called_once()
     fake_drive.start.assert_not_called()

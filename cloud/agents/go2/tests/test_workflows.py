@@ -65,16 +65,16 @@ async def test_game_invitation_is_accepted_without_keyword_classification():
 async def test_free_explore_motivation_graph_matches_curiosity_and_social_ticks():
     graph = build_motivation_graph(profile_loader=lambda: PROFILE)
     exploring = await graph.ainvoke({"state": "IDLE", "curiosity": 9, "social_tick": 1,
-                                     "connected": True, "person_engaging": False})
+                                     "connected": True, "face_visible": False})
     assert exploring["state"] == "EXPLORING"
     assert exploring["should_explore"] is True
     assert exploring["curiosity"] == 0
     social = await graph.ainvoke({"state": "IDLE", "curiosity": 0, "social_tick": 4,
-                                  "connected": True, "person_engaging": True})
+                                  "connected": True, "face_visible": True})
     assert social["state"] == "IDLE"
     assert social["should_social"] is True
     paused = await graph.ainvoke({"state": "IDLE", "curiosity": 9, "social_tick": 4,
-                                  "connected": True, "person_engaging": True,
+                                  "connected": True, "face_visible": True,
                                   "interrupted": True})
     assert paused["should_explore"] is False
     assert paused["should_social"] is False

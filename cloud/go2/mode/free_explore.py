@@ -41,9 +41,8 @@ class Drive:
         self._state           = MotivationalState.IDLE
         self._curiosity       = 0
         self._initial_exploration = False
-        self._person_present   = False   # HOG 检测到人体（含远处背景人）
-        self._person_engaging  = False   # 人脸检测到（近距且面向镜头，表示主动互动意图）
-        self._last_person_ts   = 0.0
+        self._person_present   = False
+        self._face_visible     = False
         self._last_vision_ts   = 0.0
         self._last_action_ts   = 0.0
         self._social_tick      = 0
@@ -583,44 +582,18 @@ class Drive:
     # ── Vision 回调 ────────────────────────────────────────────────
 
     def on_vision_frame(self, frame: VisionFrame) -> None:
-        """Record visual context for interaction without controlling map motion.
-
-        _person_present：HOG 检测到人体（含远距坐着工作的人）
-        _person_engaging：人脸检测到，表示对方近距且面向镜头，判定为主动互动意图
-        人脸检测可能误判，不能让它独占自由探索或中断地图导航。
-        """
+        """Keep current visual facts; presence proves neither identity nor intent."""
         from cloud.go2.perception.vision import frame_is_fresh
         if not frame_is_fresh(frame) or frame['ts'] <= self._last_vision_ts:
             return
-        self._last_vision_ts = frame['ts']
         persons = frame.get('persons') or {}
         detected = persons.get('detected')
-        if type(detected) is not bool or not isinstance(frame.get('faces'), dict):
+        face_visible = (frame.get('faces') or {}).get('detected')
+        if type(detected) is not bool or type(face_visible) is not bool:
             return
-        currently_present  = detected
-        currently_engaging = frame["faces"]["detected"]
-
-        # 追踪人体 presence，供对话上下文使用。
-        if currently_present and not self._person_present:
-            self._person_present = True
-            episode_memory.add(
-                EventType.VISION_CHANGE,
-                f"检测到 {frame['persons']['count']} 人进入画面",
-            )
-        elif not currently_present and self._person_present:
-            self._person_present = False
-            self._last_person_ts = time.time()
-            episode_memory.add(EventType.VISION_CHANGE, "画面中的人已离开")
-
-        # 追踪主动互动信号（人脸可见）
-        if currently_engaging and not self._person_engaging:
-            self._person_engaging = True
-            episode_memory.add(EventType.VISION_CHANGE, "检测到面向镜头的人，可评估互动")
-        elif not currently_engaging and self._person_engaging:
-            self._person_engaging = False
-
-        if frame["changed"] and frame["change_type"] != "none" and not currently_present and not self._person_present:
-            episode_memory.add(EventType.VISION_CHANGE, f"视觉变化：{frame['change_type']}")
+        self._last_vision_ts = frame['ts']
+        self._person_present = detected
+        self._face_visible = face_visible
 
     # ── 主循环 ─────────────────────────────────────────────────────
 
@@ -671,7 +644,7 @@ class Drive:
                 tick = await graph.ainvoke(
                     {"state": self._state.value, "curiosity": self._curiosity,
                      "social_tick": self._social_tick,
-                     "person_engaging": self._person_engaging and 0 <= time.time() - self._last_vision_ts <= 5,
+                     "face_visible": self._face_visible and 0 <= time.time() - self._last_vision_ts <= 5,
                      "pending_event": {},
                      "interrupted": self.user_interrupt,
                      "pending_question": bool(self._pending_question_id),
@@ -1413,7 +1386,7 @@ class Drive:
         self._initial_exploration = not owner_session_id.startswith("act_")
         self._vision_retry_after = 0.0
         self._person_present   = False
-        self._person_engaging  = False
+        self._face_visible     = False
         self._last_vision_ts   = 0.0
         self._task             = asyncio.create_task(self._run_loop())
         self._loop = asyncio.get_running_loop()

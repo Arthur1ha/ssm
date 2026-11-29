@@ -160,10 +160,10 @@ def recall_memory(
     source_date = date.fromisoformat(day)
     rows = read_day(day, store.episodes_dir) if source_date >= today - timedelta(days=_RETENTION_DAYS) else []
     wanted_types = (
-        {EventType.OBSERVATION.value, EventType.ACTION_TAKEN.value, EventType.VISION_CHANGE.value}
+        {EventType.OBSERVATION.value, EventType.ACTION_TAKEN.value}
         if location_question else
         {EventType.ACTION_TAKEN.value, EventType.OBSERVATION.value, EventType.IDENTITY_CHANGE.value,
-         EventType.VISION_CHANGE.value, EventType.USER_COMMAND.value, EventType.AGENT_RESPONSE.value,
+         EventType.USER_COMMAND.value, EventType.AGENT_RESPONSE.value,
          EventType.DIALOGUE.value}
         if history_question else
         {EventType.ACTION_TAKEN.value, EventType.OBSERVATION.value, EventType.IDENTITY_CHANGE.value,

@@ -65,7 +65,7 @@ def dynamic(listener, monkeypatch):
         frame = {'frame_id': index, 'source_frame_id': index, 'camera_session_id': 'camera-1',
                  'ts': time.time() - .01, 'persons': {'detected': False},
                  'faces': {'detected': False, 'count': 0}}
-        adapter.on_vision_frame(frame)
+        adapter.on_camera_frame(frame)
         task = adapter._target_sample_task
         if task is not None:
             await task
@@ -229,7 +229,7 @@ async def test_takeover_during_final_rule_read_discards_result_and_late_failure(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('visible', [True, False, None])
-async def test_target_fact_refreshes_while_its_original_behavior_is_running(dynamic, monkeypatch, visible):
+async def test_target_fact_refresh_does_not_revoke_an_already_admitted_behavior(dynamic, monkeypatch, visible):
     f = dynamic
     f.add('书本')
     f.observations['书本'] = True
@@ -255,7 +255,7 @@ async def test_target_fact_refreshes_while_its_original_behavior_is_running(dyna
     f.observations['书本'] = visible
     frame = {'frame_id': 2, 'source_frame_id': 2, 'camera_session_id': 'camera-1',
              'ts': time.time(), 'persons': {'detected': False}, 'faces': {'detected': False, 'count': 0}}
-    f.adapter.on_vision_frame(frame)
+    f.adapter.on_camera_frame(frame)
     task = f.adapter._target_sample_task
     if task:
         await task
@@ -263,7 +263,9 @@ async def test_target_fact_refreshes_while_its_original_behavior_is_running(dyna
     f.snapshot.pop('pending_action')
     finish.set()
     await first
-    assert checked == [visible is True]
+    # Visibility refresh is factual; the original fresh appearance already
+    # admitted the whole behavior. Only takeover/device/permission revokes it.
+    assert checked == [True]
 
 
 @pytest.mark.asyncio

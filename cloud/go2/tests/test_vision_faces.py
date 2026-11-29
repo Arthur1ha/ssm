@@ -18,7 +18,6 @@ def frame(boxes):
         "frame_id": 1, "ts": 0.0,
         "persons": {"detected": False, "count": 0},
         "faces": {"detected": bool(boxes), "count": len(boxes), "boxes": boxes},
-        "changed": False, "change_type": "none",
     }
 
 
@@ -57,14 +56,3 @@ def test_enrollment_requires_one_large_face():
         vision.select_enrollment_face(frame([(0, 0, 79, 100)]), data)
     assert exc.value.code == "face_too_small"
     assert vision.select_enrollment_face(frame([(0, 0, 100, 100)]), data).startswith(b"\xff\xd8")
-
-
-def test_vision_loop_frame_cache_is_bounded():
-    loop = vision.VisionLoop()
-    loop._frames[1] = b"1"
-    loop._frames[2] = b"2"
-    loop._frames[3] = b"3"
-    while len(loop._frames) > 2:
-        loop._frames.popitem(last=False)
-    assert loop.get_frame(1) is None
-    assert loop.get_frame(3) == b"3"

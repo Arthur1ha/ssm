@@ -782,7 +782,7 @@ async def go2_vision_latest(context=Depends(require_authenticated_read)):
 
 @router.get("/vision/stream")
 async def go2_vision_stream(context=Depends(require_authenticated_read)):
-    """SSE 流：每次检测完成后推送一条 VisionFrame JSON。"""
+    """SSE：人／人脸重新检测后推送事实，不用未分析的原帧续期。"""
     q: asyncio.Queue = asyncio.Queue(maxsize=10)
 
     def on_frame(result):

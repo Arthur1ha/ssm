@@ -33,24 +33,18 @@ def detection_frame(monkeypatch):
 def test_either_detector_reports_people_without_adding_duplicate_counts(detection_frame, bodies, faces, count):
     detections, jpeg = detection_frame
     detections.update(bodies=bodies, faces=faces)
-    result = vision.detect(jpeg, prev_person_count=0)
+    result = vision.detect(jpeg)
     assert result['persons'] == {'detected': count > 0, 'count': count}
     assert result['faces']['count'] == faces
     assert result['faces']['detected'] is (faces > 0)
-    assert result['changed'] is (count > 0)
-    assert result['change_type'] == ('person_entered' if count else 'none')
 
 
-def test_switching_between_face_and_body_is_one_continuous_appearance(detection_frame):
+def test_switching_between_face_and_body_keeps_one_person_presence(detection_frame):
     detections, jpeg = detection_frame
-    previous = 0
     for index, (bodies, faces) in enumerate(((0, 1), (1, 1), (1, 0), (0, 1), (0, 0))):
         detections.update(bodies=bodies, faces=faces)
-        result = vision.detect(jpeg, prev_person_count=previous, frame_id=index)
-        previous = result['persons']['count']
-        assert result['change_type'] == ('person_entered' if index == 0 else
-                                         'person_left' if index == 4 else 'none')
-        assert result['changed'] is (index in (0, 4))
+        result = vision.detect(jpeg, frame_id=index)
+        assert result['persons'] == {'detected': index < 4, 'count': int(index < 4)}
 
 
 def test_body_detection_does_not_create_identity_evidence(detection_frame):
@@ -76,19 +70,16 @@ async def test_person_and_face_changes_update_drive_context_without_displacing_q
         add=lambda kind, text: memories.append((kind, text))))
     queued = {'kind': 'peer_message', 'event_id': 'existing-task'}
     drive._events.append(queued)
-    previous = 0
     try:
         for index, (bodies, faces) in enumerate(((1, 0), (1, 1), (0, 0)), 1):
             detections.update(bodies=bodies, faces=faces)
-            frame = vision.detect(jpeg, prev_person_count=previous, frame_id=index)
-            previous = frame['persons']['count']
+            frame = vision.detect(jpeg, frame_id=index)
             drive.on_vision_frame(frame)
             assert drive.state_snapshot['person_present'] is (bodies > 0 or faces > 0)
-            assert drive._person_engaging is (faces > 0)
+            assert drive._face_visible is (faces > 0)
             await asyncio.sleep(0)
             assert list(drive._events) == [queued]
-        assert any('进入画面' in text for _kind, text in memories)
-        assert any('已离开' in text for _kind, text in memories)
+        assert memories == []
     finally:
         drive._task.cancel()
         await asyncio.gather(drive._task, return_exceptions=True)

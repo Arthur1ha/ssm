@@ -23,7 +23,6 @@ def frame(count=1):
         "frame_id": 1, "ts": time.time(),
         "persons": {"detected": count > 0, "count": count},
         "faces": {"detected": count > 0, "count": count, "boxes": boxes},
-        "changed": False, "change_type": "none",
     }
 
 

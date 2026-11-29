@@ -25,15 +25,18 @@ class FaceInfo(TypedDict):
     boxes: list[tuple[int, int, int, int]]
 
 
-class VisionFrame(TypedDict):
+class CameraFrame(TypedDict):
+    """One sampled original frame, before any semantic detector runs."""
+
     frame_id: int
     ts: float
     source_frame_id: NotRequired[int]
     camera_session_id: NotRequired[str]
+
+
+class VisionFrame(CameraFrame):
     persons: PersonInfo
     faces: FaceInfo
-    changed: bool
-    change_type: str  # "person_entered" | "person_left" | "count_changed" | "none"
 
 
 # ── 检测器惰性初始化 ──────────────────────────────────────────────
@@ -85,7 +88,7 @@ def _get_face_cascade() -> cv2.CascadeClassifier:
 
 # ── 纯检测函数 ────────────────────────────────────────────────────
 
-def detect(frame_bytes: bytes, prev_person_count: int = -1, frame_id: int = 0) -> VisionFrame:
+def detect(frame_bytes: bytes, frame_id: int = 0) -> VisionFrame:
     """纯函数：分析一帧 JPEG，返回结构化检测结果，无副作用。"""
     arr = np.frombuffer(frame_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -121,24 +124,11 @@ def detect(frame_bytes: bytes, prev_person_count: int = -1, frame_id: int = 0) -
         for x, y, w, h in faces
     ]
 
-    if prev_person_count < 0:
-        changed, change_type = False, "none"
-    elif prev_person_count == 0 and person_count > 0:
-        changed, change_type = True, "person_entered"
-    elif prev_person_count > 0 and person_count == 0:
-        changed, change_type = True, "person_left"
-    elif prev_person_count != person_count:
-        changed, change_type = True, "count_changed"
-    else:
-        changed, change_type = False, "none"
-
     return VisionFrame(
         frame_id=frame_id,
         ts=time.time(),
         persons=PersonInfo(detected=person_count > 0, count=person_count),
         faces=FaceInfo(detected=face_count > 0, count=face_count, boxes=face_boxes),
-        changed=changed,
-        change_type=change_type,
     )
 
 
@@ -183,26 +173,35 @@ def select_enrollment_face(frame: VisionFrame, frame_bytes: bytes) -> bytes:
 # ── 后台检测循环 ──────────────────────────────────────────────────
 
 OnFrameCallback = Callable[[VisionFrame], None]
+OnCameraCallback = Callable[[CameraFrame], None]
 
 
 class VisionLoop:
     """
-    每隔 interval 秒从 frame_provider 取最新帧，在后台线程中运行 OpenCV 检测，
-    将结果广播给所有已注册的回调。
-
-    与其他模块完全解耦：通过 frame_provider 依赖注入帧来源，
-    通过 add_callback / remove_callback 注入消费者。
+    The existing camera sampler fans out original frames before detection.
+    Object observers subscribe with add_camera_callback; person/face consumers
+    use add_callback and detect every fresh sample, including static scenes.
+    Explicit observe/search tools read the same camera source on demand.
     """
 
     def __init__(self, interval: float = 1.0) -> None:
         self.interval = interval
         self.latest: VisionFrame | None = None
         self._callbacks: list[OnFrameCallback] = []
+        self._camera_callbacks: list[OnCameraCallback] = []
         self._task: asyncio.Task | None = None
-        self._prev_person_count: int = -1
+        self._generation = 0
         self._next_frame_id = 1
         self._frames: OrderedDict[int, bytes] = OrderedDict()
         self._last_source: tuple | None = None
+
+    def add_camera_callback(self, cb: OnCameraCallback) -> None:
+        if cb not in self._camera_callbacks:
+            self._camera_callbacks.append(cb)
+
+    def remove_camera_callback(self, cb: OnCameraCallback) -> None:
+        if cb in self._camera_callbacks:
+            self._camera_callbacks.remove(cb)
 
     def add_callback(self, cb: OnFrameCallback) -> None:
         if cb not in self._callbacks:
@@ -217,17 +216,17 @@ class VisionLoop:
     def start(self, frame_provider: Callable[[], tuple[bytes, dict] | None]) -> None:
         if self._task and not self._task.done():
             return
-        self._prev_person_count = -1
+        self._generation += 1
         self._last_source = None
         self._task = asyncio.create_task(self._run(frame_provider))
         logger.info("[Vision] 检测循环已启动（间隔 %.1fs）", self.interval)
 
     def stop(self) -> None:
+        self._generation += 1
         if self._task:
             self._task.cancel()
             self._task = None
         self.latest = None
-        self._prev_person_count = -1
         self._last_source = None
         self._frames.clear()
         logger.info("[Vision] 检测循环已停止")
@@ -258,22 +257,36 @@ class VisionLoop:
                 and source[1] <= self._last_source[1]):
             return
         if self._last_source is not None and source[0] != self._last_source[0]:
-            self._prev_person_count = -1
+            self.latest = None
+            self._frames.clear()
+        generation = self._generation
         frame_id = self._next_frame_id
         self._next_frame_id += 1
-        result: VisionFrame = await invoke_blocking(
-            detect, frame_bytes, self._prev_person_count, frame_id)
-        # Detection time must never renew a captured observation.
-        result.update(ts=observed["ts"], source_frame_id=source[1], camera_session_id=source[0])
-        if not frame_is_fresh(result):
-            return
+        frame = CameraFrame(frame_id=frame_id, ts=observed['ts'],
+                            source_frame_id=source[1], camera_session_id=source[0])
         self._last_source = source
         self._frames[frame_id] = frame_bytes
-        while len(self._frames) > 2:
-            self._frames.popitem(last=False)
-        self._prev_person_count = result["persons"]["count"]
+        # Keep two recent raw frames plus the original of the current detection.
+        pinned = self.latest['frame_id'] if self.latest else None
+        for old in list(self._frames)[:-2]:
+            if old != pinned:
+                del self._frames[old]
+        self._broadcast(self._camera_callbacks, frame)
+        if not self._callbacks or generation != self._generation:
+            return
+        result: VisionFrame = await invoke_blocking(detect, frame_bytes, frame_id)
+        # Detection time must never renew a captured observation. A late result
+        # cannot cross stop/restart, camera sessions or a newer sampled frame.
+        result.update(frame)
+        if (generation != self._generation or self._last_source != source
+                or not frame_is_fresh(result)):
+            return
         self.latest = result
-        for cb in list(self._callbacks):
+        self._broadcast(self._callbacks, result)
+
+    @staticmethod
+    def _broadcast(callbacks, result) -> None:
+        for cb in list(callbacks):
             try:
                 cb(result)
             except Exception as exc:

@@ -26,7 +26,8 @@ def scheduled(listener, monkeypatch, tmp_path):
     records.clear()
     clock = SimpleNamespace(now=100.0)
     # Replace this module's clock reference, never asyncio's monotonic clock.
-    monkeypatch.setattr(events, 'time', SimpleNamespace(time=time.time, monotonic=lambda: clock.now))
+    clock_source = SimpleNamespace(time=time.time, monotonic=lambda: clock.now)
+    monkeypatch.setattr(events, 'time', clock_source)
 
     class Gate:
         def __init__(self):
@@ -74,9 +75,8 @@ def scheduled(listener, monkeypatch, tmp_path):
         clock.now = now
         counter += 1
         frame = {'frame_id': counter, 'source_frame_id': counter,
-                 'camera_session_id': 'scheduled-camera', 'ts': time.time() - .01,
-                 'persons': {'detected': False}, 'faces': {'detected': False, 'count': 0}}
-        adapter.on_vision_frame(frame)
+                 'camera_session_id': 'scheduled-camera', 'ts': time.time() - .01}
+        adapter.on_camera_frame(frame)
         task = adapter._target_sample_task
         if wait and task is not None:
             await task

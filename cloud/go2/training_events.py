@@ -573,6 +573,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._face_listener.on_vision_frame(frame)
         self._owner_listener.on_vision_frame(frame)
         self._stranger_listener.on_vision_frame(frame)
+
+    def on_camera_frame(self, frame: dict) -> None:
+        """Observe demanded objects directly from the shared raw-frame sampler."""
         if not self._target_sampling_allowed():
             self._pause_target_observation()
             return

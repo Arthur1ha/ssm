@@ -22,6 +22,7 @@ from cloud.go2.training_events import person_teachings
 _active_rule_cb = None
 _active_drive_cb = None
 _active_identity_cb = None
+_active_camera_cb = None
 _activity_mode_owner: str | None = None
 _training_behaviors: dict[str, dict] = {}
 
@@ -364,7 +365,7 @@ async def _initialize_identity_vision() -> None:
 def _configure_vision_consumers(mode: str, owner_session_id: str = "system", context: ExecutionContext | None = None,
                                 *, activity_request: dict | None = None) -> None:
     """教学与身份独立于巡游模式，只有 Drive 消费者跟随自由探索。"""
-    global _active_rule_cb, _active_drive_cb, _active_identity_cb
+    global _active_rule_cb, _active_drive_cb, _active_identity_cb, _active_camera_cb
     drive.stop()
     runtime = runtime_for(go2)
     if runtime is not None:
@@ -373,6 +374,9 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
         if callback is not None:
             vision_loop.remove_callback(callback)
     _active_rule_cb = _active_drive_cb = _active_identity_cb = None
+    if _active_camera_cb is not None:
+        vision_loop.remove_camera_callback(_active_camera_cb)
+    _active_camera_cb = None
     person_teachings.configure(connected=go2.is_connected, owner_session_id=owner_session_id)
 
     if not go2.is_connected:
@@ -381,6 +385,8 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
         return
     _active_rule_cb = person_teachings.on_vision_frame
     vision_loop.add_callback(_active_rule_cb)
+    _active_camera_cb = person_teachings.on_camera_frame
+    vision_loop.add_camera_callback(_active_camera_cb)
     if identity_skill.enabled:
         _active_identity_cb = _on_identity_vision_frame
         vision_loop.add_callback(_active_identity_cb)

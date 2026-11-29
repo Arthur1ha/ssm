@@ -26,7 +26,7 @@ class MotivationState(TypedDict, total=False):
     state: str
     curiosity: int
     social_tick: int
-    person_engaging: bool
+    face_visible: bool
     interrupted: bool
     pending_question: bool
     connected: bool
@@ -264,7 +264,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
             return {"state": "EXPLORING", "curiosity": 0, "social_tick": social_tick,
                     "should_explore": True, "should_social": False,
                     "profile_revision": profile["revision"]}
-        if state.get("person_engaging") and social_tick >= SOCIAL_CHECK_INTERVAL:
+        if state.get("face_visible") and social_tick >= SOCIAL_CHECK_INTERVAL:
             # Drive keeps its public state IDLE during this short social check.
             return {"state": "IDLE", "curiosity": curiosity, "social_tick": 0,
                     "should_explore": False, "should_social": True,

@@ -130,8 +130,11 @@ async def test_vision_registration_and_hello_do_not_require_free_exploration(lis
     adapter, robot, _, drive, calls = listener
     from cloud.go2 import service
     callbacks = []
+    camera_callbacks = []
     loop = SimpleNamespace(add_callback=lambda callback: callbacks.append(callback),
                            remove_callback=lambda callback: callbacks.remove(callback) if callback in callbacks else None,
+                           add_camera_callback=lambda callback: camera_callbacks.append(callback),
+                           remove_camera_callback=lambda callback: camera_callbacks.remove(callback) if callback in camera_callbacks else None,
                            start=MagicMock(), stop=MagicMock())
     monkeypatch.setattr(service, 'go2', robot)
     monkeypatch.setattr(service, 'runtime_for', lambda _: None)
@@ -142,6 +145,7 @@ async def test_vision_registration_and_hello_do_not_require_free_exploration(lis
         monkeypatch.setattr(service, name, None)
     service._configure_vision_consumers(mode)
     assert callbacks.count(adapter.on_vision_frame) == 1
+    assert camera_callbacks == [adapter.on_camera_frame]
     assert (drive.on_vision_frame in callbacks) == (mode == 'free_explore')
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)

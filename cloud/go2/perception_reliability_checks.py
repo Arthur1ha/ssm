@@ -104,14 +104,17 @@ async def test_provider_result_for_expired_capture_is_discarded(recognition):
 
 async def test_frozen_and_replayed_camera_frame_do_not_become_new_observations(monkeypatch):
     processed = []
-    def detect(jpeg, previous, frame_id):
+    def detect(jpeg, frame_id):
         processed.append(frame_id)
         return {"frame_id": frame_id, "ts": time.time(),
                 "persons": {"count": 0}, "faces": {"count": 0}}
     monkeypatch.setattr(vision, "detect", detect)
     loop = vision.VisionLoop()
+    loop.add_callback(lambda _frame: None)
+    ok, jpeg = cv2.imencode('.jpg', np.zeros((200, 200, 3), dtype=np.uint8))
+    assert ok
     observed_at = time.time() - 1
-    source = (b"jpeg", {"frame_id": 10, "odom_session_id": "camera", "captured_at": observed_at})
+    source = (jpeg.tobytes(), {"frame_id": 10, "odom_session_id": "camera", "captured_at": observed_at})
     await loop._sample(source)
     await loop._sample(source)
     await loop._sample((source[0], {**source[1], "frame_id": 9}))
@@ -155,6 +158,7 @@ def test_manual_mode_keeps_identity_and_teaching_consumers(monkeypatch):
     service._configure_vision_consumers("manual")
     loop.add_callback.assert_any_call(service._on_identity_vision_frame)
     loop.add_callback.assert_any_call(service.person_teachings.on_vision_frame)
+    loop.add_camera_callback.assert_called_once_with(service.person_teachings.on_camera_frame)
     assert loop.add_callback.call_count == 2
     loop.start.assert_called_once()
     drive.start.assert_not_called()

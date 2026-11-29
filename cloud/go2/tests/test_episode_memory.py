@@ -63,14 +63,14 @@ def test_format_today_includes_todays_records(mem):
 
 
 def test_format_context_lists_newest_first(mem):
-    mem.add(EventType.VISION_CHANGE, "第一件事")
+    mem.add(EventType.OBSERVATION, "第一件事")
     mem.add(EventType.ACTION_TAKEN, "第二件事")
     ctx = mem.format_context()
     assert ctx.index("第二件事") < ctx.index("第一件事")
 
 
 def test_format_context_uses_human_readable_time(mem):
-    mem.add(EventType.VISION_CHANGE, "画面变化")
+    mem.add(EventType.OBSERVATION, "画面变化")
     ctx = mem.format_context()
     assert "秒前" in ctx or "分钟前" in ctx or "今天" in ctx
 
