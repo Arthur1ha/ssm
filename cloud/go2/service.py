@@ -27,6 +27,32 @@ _activity_mode_owner: str | None = None
 _training_behaviors: dict[str, dict] = {}
 
 
+def finite_training_result(action, params, result):
+    """Keep a finite task's completion proof before Graph acceptance mapping."""
+    from cloud.go2.tools.registry import target_navigation_complete
+    status = result.get('result')
+    stop = result.get('stop')
+    if status == 'accepted' or isinstance(stop, dict) and stop.get('result') != 'ok':
+        return {**result, 'result': 'unknown', 'device_result': status,
+                'error': result.get('error') or result.get('reason') or 'task_completion_unconfirmed'}
+    if status != 'ok':
+        return result
+    if action == 'MOVE':
+        complete = (result.get('confirmation') == 'odometry_and_stop'
+                    and isinstance(stop, dict) and stop.get('result') == 'ok')
+    elif action in {'NAVIGATE', 'NAVIGATE_COORDINATE'}:
+        complete = result.get('status') == 'succeeded'
+    elif action == 'VISUAL_NAVIGATE':
+        complete = target_navigation_complete(result, params.get('target'))
+    elif action == 'FIND_OBJECT':
+        complete = (result.get('found') is True and result.get('outcome') == 'nearby'
+                    and isinstance(stop, dict) and stop.get('result') == 'ok')
+    else:
+        complete = True
+    return {**result, 'confirmation_scope': 'completion'} if complete else {
+        **result, 'result': 'blocked', 'device_result': status, 'error': 'task_completion_unconfirmed'}
+
+
 def interrupt_training_behavior(context: ExecutionContext) -> None:
     """A new authorized user command ends pending taught transitions."""
     if context.training_run_id:
@@ -159,7 +185,11 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
             arguments = params
         if not name:
             return {'result': 'rejected', 'error': 'training_action_unavailable'}
-        return await execute_tool(name, arguments, context=trusted, request_id=request_id)
+        result = await execute_tool(name, arguments, context=trusted, request_id=request_id)
+        if any(spec.get('composable') and (spec.get('invoke') or {}).get('action') == action
+               for spec in CARD_SKILLS.values()):
+            return finite_training_result(action, params, result)
+        return result
 
     async def after_step(resolved, trusted, result):
         nonlocal own_life, completed_steps, step_inflight
@@ -225,6 +255,10 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         if last_result.get('result') not in {'accepted', 'executing', 'timeout', 'unknown'}:
             if entry['lease_generation'] is not None:
                 control_lease.release(context.session_id, generation=entry['lease_generation'])
+        elif entry['lease_generation'] is not None:
+            lease = control_lease.snapshot()
+            if lease is not None and lease.generation == entry['lease_generation']:
+                control_lease.hold_for_handoff(lease)
 
 
 def get_autonomy_mode() -> str:

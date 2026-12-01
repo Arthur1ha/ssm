@@ -54,6 +54,46 @@ class Confirmation(StrictModel):
 Identifier = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')]
 CapabilityHash = Annotated[StrictStr, Field(pattern=r'^[a-f0-9]{64}$')]
 Timestamp = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
+BoardCoordinate = Annotated[StrictInt | StrictFloat, Field(ge=-100000, le=100000, allow_inf_nan=False)]
+
+
+class BoardPosition(StrictModel):
+    x: BoardCoordinate
+    y: BoardCoordinate
+
+
+class BoardNode(BoardPosition):
+    id: Identifier
+    field: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+    value: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+
+
+class BoardEdge(StrictModel):
+    id: Identifier
+    sourcePort: Literal['top', 'right', 'bottom', 'left'] | None = None
+    targetPort: Literal['top', 'right', 'bottom', 'left'] | None = None
+    inputSide: Literal['left', 'right'] | None = None
+    outputSide: Literal['left', 'right'] | None = None
+    position: BoardPosition | None = None
+
+    @model_validator(mode='after')
+    def distinct_event_sides(self):
+        if self.inputSide is not None and self.inputSide == self.outputSide:
+            raise ValueError('event input and output must use different sides')
+        return self
+
+
+class BoardLayout(StrictModel):
+    """Presentation only; the confirmed Definition owns every executable step."""
+    nodes: list[BoardNode] = Field(default_factory=list, max_length=64)
+    edges: list[BoardEdge] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode='after')
+    def unique_instances(self):
+        for rows in (self.nodes, self.edges):
+            if len({row.id for row in rows}) != len(rows):
+                raise ValueError('duplicate board instance')
+        return self
 
 
 class ApplyTraining(StrictModel):
@@ -78,6 +118,7 @@ class Revision(StrictModel):
     source_text: StrictStr = Field(min_length=1, max_length=4000)
     revision: StrictInt = Field(ge=1)
     definition: Definition
+    layout: BoardLayout | None = None
     desired_status: Literal['enabled', 'disabled', 'removed']
     capability_hash: CapabilityHash
     loaded_revision: StrictInt | None = Field(ge=1)
@@ -115,6 +156,7 @@ class ProposalRequest(StrictModel):
     effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
     supersedes_proposal_id: Identifier | None = None
     definition: Definition | None = None
+    layout: BoardLayout | None = None
     expected_revision: StrictInt = Field(ge=0)
     capability_hash: CapabilityHash
 
@@ -127,7 +169,7 @@ class ProposalRequest(StrictModel):
             raise ValueError('update/remove requires teaching_id and positive expected_revision')
         if self.operation == 'update' and self.definition is None:
             raise ValueError('update requires definition')
-        if self.operation == 'remove' and (self.definition is not None or self.name is not None or self.effect_text is not None):
+        if self.operation == 'remove' and (self.definition is not None or self.name is not None or self.effect_text is not None or self.layout is not None):
             raise ValueError('remove cannot change name or definition')
         return self
 
@@ -137,11 +179,19 @@ class BrowserProposal(ProposalRequest):
     user_text: StrictStr = Field(min_length=1, max_length=4000)
 
 
+class BehaviorDraft(StrictModel):
+    """Unconfirmed visual definition; never an authority or observation."""
+    definition: Definition
+    capability_hash: CapabilityHash
+    name: StrictStr = Field(default='行为编排', min_length=1, max_length=120)
+    layout: BoardLayout | None = None
+
+
 class Proposal(StrictModel):
     proposal_id: Identifier
     session_id: Identifier
     source_run_id: Identifier | None = None
-    source_kind: Literal['conversation', 'parameter_edit'] = 'conversation'
+    source_kind: Literal['conversation', 'parameter_edit', 'visual_edit'] = 'conversation'
     request: ProposalRequest
     record: Record
     created_at: Timestamp

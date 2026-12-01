@@ -659,8 +659,10 @@ def visual_search_fallback(monkeypatch):
     context = ExecutionContext('fallback-session', 'visitor', False,
                                expires_at=int(time.time() + 300))
 
-    async def search(name, params, *, context):
+    async def search(name, params, *, context, training_parent=None):
         request = current_search_request()
+        assert training_parent and training_parent[0] == 'VISUAL_NAVIGATE'
+        assert training_parent[1]['target'] == params['target']
         calls.append((name, params, context, request))
         assert stop.await_count > 0
         return {'result': 'ok', 'outcome': 'nearby', 'found': True, 'stop': {'result': 'ok'},

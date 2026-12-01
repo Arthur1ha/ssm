@@ -142,6 +142,7 @@ class Go2FSM:
     def state_snapshot(self):
         with self.runtime._lock:
             result = self.runtime.snapshot()
+            result['localization_session_id'] = getattr(self, '_odom_session_id', None) if self.is_connected else None
             available = self._available_actions()
             result['available_actions'] = available
             manual_reason = self.runtime.active_reason()

@@ -53,7 +53,7 @@ class TestBuildGo2Card:
         assert skill_ids == {"go2_chat", "go2_sport", "go2_navigate", "go2_recognize_person",
                              "go2_move", "go2_observe", "go2_status", "go2_set_led",
                              "go2_list_locations", "go2_tag_location", "go2_find_object",
-                             "go2_visual_navigate", "go2_life"}
+                             "go2_visual_navigate", "go2_navigate_coordinate", "go2_life"}
 
     def test_identity_card_exposes_only_read_capability(self):
         card = self.router_mod._build_go2_card()
@@ -126,11 +126,20 @@ def test_go2_card_has_state_machine():
     assert sm is not None
     assert "standing" in sm["states"]
     assert "moving" in sm["states"]
-    # 进入移动控制由状态机负责，带速度的 Move 由摇杆数据面发送。
+    # Preparing control does not move the body; native movement uses velocity frames.
     t = next(x for x in sm["transitions"]
              if x["src"] == "standing" and x["trigger"] == "EnterMoveControl")
     assert t["dst"] == "standing"
     assert t["label"]
+    native = next(edge for edge in sm['transitions'] if edge.get('velocity_control'))
+    assert (native['src'], native['dst'], native['action']) == ('standing', 'moving', 'Move')
+    assert native['training_disabled'] and native['completion'] == 'unavailable'
+    assert not any(edge['src'] == 'moving' and edge.get('action') == 'Move' for edge in sm['transitions'])
+    control = native['velocity_control']
+    assert control['prepare_action'] == 'EnterMoveControl' and control['stop_action'] == 'StopMove'
+    assert control['params_schema']['properties']['speed']['default'] == .3
+    assert control['directions']['forward'] == {'vx': 1, 'vy': 0, 'vyaw': 0, 'max_speed': .5}
+    assert control['directions']['turn_left'] == {'vx': 0, 'vy': 0, 'vyaw': 1, 'max_speed': .8}
     assert sm["views"]["standing"]["type"] == "robot_pose"
     assert set(sm["layout"]) == set(sm["states"])
     assert sm["views"]["greeting"]["pose"] == "greeting"
@@ -145,7 +154,13 @@ def test_card_whitelist_uses_tool_registry_schema():
     for skill_id, entry in CARD_SKILLS.items():
         tool_name = entry["tool_name"]
         if tool_name is not None:
-            assert get_card_skill(skill_id)["params_schema"] == get_tool_spec(tool_name).params_schema
+            from copy import deepcopy
+            expected = deepcopy(get_tool_spec(tool_name).params_schema)
+            if skill_id == 'go2_navigate_coordinate':
+                # Public authored coordinates must bind their localization
+                # session; the internal tool can obtain it from trusted context.
+                expected['required'].append('localization_session_id')
+            assert get_card_skill(skill_id)["params_schema"] == expected
     card, _ = _load_card_with_stub()
     assert all("tool_name" not in skill for skill in card._build_go2_card()["skills"])
 

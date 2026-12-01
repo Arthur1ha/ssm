@@ -79,6 +79,11 @@
   --space-md:  12px;
   --space-lg:  16px;
   --space-xl:  20px;
+
+  /* One page frame for the space and every device workspace. */
+  --page-content-width: 960px;
+  --page-gutter: 16px;
+  --page-content-padding: max(var(--page-gutter), calc((100% - var(--page-content-width)) / 2 + var(--page-gutter)));
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -115,10 +120,10 @@ input::placeholder, textarea::placeholder { color: var(--color-text-dim); opacit
   height: var(--app-viewport-height, 100dvh); min-width: 0; overflow: hidden;
 }
 .device-page-route > .device-page { position: absolute; top: 0; height: 100%; }
-.space-header { padding: 12px 16px; }
+.space-header { min-height: 56px; padding: 12px var(--page-content-padding); }
 .chat-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .chat-panel__scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.chat-panel__content { display: flow-root; }
+.chat-panel__content { display: flow-root; padding: 12px 0 8px; }
 .chat-panel__latest { display: block; margin: 6px auto 0; padding: 4px 12px; color: var(--color-text-dim); background: transparent; border: 0; cursor: pointer; font: inherit; font-size: var(--text-caption); }
 .chat-panel .space-activity__new { display: none; }
 .chat-panel__footer { flex-shrink: 0; background: var(--color-bar); border-top: 1px solid var(--color-border); }
@@ -126,13 +131,13 @@ input::placeholder, textarea::placeholder { color: var(--color-text-dim); opacit
 .chat-input__field { flex: 1; min-width: 0; }
 .chat-input__avatar { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 48px; transition: width .2s, flex-basis .2s; }
 .chat-input__avatar .shape-face { display: block; width: 100%; height: auto; }
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .chat-input--companion:focus-within .chat-input__avatar { flex-basis: 36px; width: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-input__avatar { transition: none; }
 }
-.chat-suggestions { display: flex; gap: 8px; overflow-x: auto; padding: 8px 12px 0; scrollbar-width: none; }
+.chat-suggestions { display: flex; gap: 8px; overflow-x: auto; padding: 8px var(--page-gutter) 0; scrollbar-width: none; }
 .chat-suggestions button { flex-shrink: 0; padding: 8px 16px; border-radius: var(--radius-card); background: var(--color-surface-2); border: 1px solid var(--color-border-strong); color: var(--color-text-muted); font: inherit; font-size: var(--text-body); cursor: pointer; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
 
 /* 实色卡片层（替代毛玻璃：背景已是实色，靠边框建立纵深） */
@@ -256,13 +261,13 @@ input::placeholder, textarea::placeholder { color: var(--color-text-dim); opacit
 /* Device pages share a spatial whiteboard and the existing system palette. */
 .device-page { overflow: hidden; overscroll-behavior: contain; }
 .device-page__header {
-  position: relative; z-index: 5; min-height: 52px;
-  padding: 7px max(16px, calc((100% - 1600px) / 2 + 16px));
+  position: relative; z-index: 5; min-height: 56px;
+  padding: 12px var(--page-content-padding);
 }
 .device-header__stop { flex: 0 0 auto; min-height: 44px; padding: 5px 10px; font-size: var(--text-caption); }
 .device-page__body {
   display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
-  width: 100%; max-width: 1600px; margin-inline: auto;
+  width: 100%; max-width: var(--page-content-width); margin-inline: auto;
 }
 .device-page__chat { flex: 1 1 180px; min-width: 0; min-height: 150px; display: flex; flex-direction: column; overflow: hidden; }
 .device-state-workspace.device-state-workspace--shared {
@@ -1199,15 +1204,17 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 /* Feedback is an overlay so changing its text does not move the state graph. */
 
 /* One conversation tree across window sizes: only its available space changes. */
-.space-page > .chat-panel { width: min(100%, 960px); align-self: center; }
+.space-page > .chat-panel { width: min(100%, var(--page-content-width)); align-self: center; }
 .chat-panel__content, .chat-panel__footer { min-width: 0; }
 .chat-panel__content { overflow-wrap: anywhere; }
+@media (max-height: 450px) {
+  .chat-panel__content { padding-top: 6px; }
+}
 .space-page, .device-page {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
 @media (min-width: 1024px) {
-  .space-header { padding-inline: max(24px, calc((100% - 960px) / 2 + 16px)); }
   .space-page > .chat-panel .chat-panel__content { padding-top: 12px; }
   .device-page__body {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 40%);

@@ -27,14 +27,14 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     });
     await page.goto('http://localhost/');
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) await page.addScriptTag({path:file});
-    for (const style of ['app','process','avatars']) await page.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
     if (process.env.SSM_CHECK_FONT) {
       await page.evaluate(async data=>{const f=new FontFace('PresentationCJK',`url(data:font/otf;base64,${data})`);await f.load();document.fonts.add(f);},fs.readFileSync(process.env.SSM_CHECK_FONT).toString('base64'));
       await page.addStyleTag({content:':root{--font-sans:PresentationCJK,sans-serif;--font-mono:PresentationCJK,monospace}input,button{font-family:inherit}'});
     }
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
-      'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
-      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','pages/FsmDevicePage.jsx']) {
+      'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
+      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
     await page.evaluate(() => {
@@ -51,8 +51,8 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           companionPresentation.finishRequest(_unit, runId, result); resolve(result);
         }; finishCommands.set(runId,window.finishCommand); });
       }};
-      window.DeviceStateBoard = props => {
-        window.__boardLocation=props.locateTransition;
+      window.BehaviorWorkspace = props => {
+        window.__workspaceSource=props.record || props.proposal;
         return React.createElement('div', {style:{height:120}}, '设备状态');
       };
       window.lamp = {unit_id:'esp32_desk_led', name:'皮皮灯', _online:true, transport:{},
@@ -272,14 +272,18 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$eval('.chat-panel',el=>el.getAttribute('aria-busy')),'false');
     // Long activity questions scroll with the conversation. Viewing a saved
     // transition locates the board without creating a chat edit selection.
-    await page.evaluate(()=>root.render(React.createElement(FsmDevicePage,{
+    await page.evaluate(()=>{
+      apiClient.request=async url=>url.endsWith('/training') ? {records:[{teaching_id:'long',revision:1,
+        definition:{steps:[{transition_ids:['saved-transition'],defaults:{}}]}}],catalog:{transitions:[]}} : {proposals:[]};
+      root.render(React.createElement(FsmDevicePage,{
       key:'long-context',unitId:lamp.unit_id,device:lamp,liveState:{state:{ism:'ON',ts:Date.now()/1000}},
       actor:'visitor',sessionId:'long-context',onBack(){},
       activityQuestion:{text:'这是需要用户补充的完整活动问题。'.repeat(100)},
       trainingLocation:{unit_id:lamp.unit_id,id:'saved-transition',teaching_id:'long'},
-    })));
+      }));
+    });
     await page.waitForSelector('.device-activity-question');
-    await page.waitForFunction(()=>window.__boardLocation?.id==='saved-transition');
+    await page.waitForFunction(()=>window.__workspaceSource?.teaching_id==='long');
     assert.equal(await page.$('.training-selection'),null);
     for(const [width,height] of [[320,568],[390,320],[844,390]]) {
       await page.setViewport({width,height});

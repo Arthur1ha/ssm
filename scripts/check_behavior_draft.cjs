@@ -1,0 +1,231 @@
+/* Pure editor contract checks against current Card-derived capabilities.
+ * Reads declarations only; no API, model, saved data or hardware is contacted. */
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const B = require('../app/src/utils/behaviorDraft.js');
+const fixtureFile=process.env.SSM_CHECK_BEHAVIOR_FIXTURE;
+const fixtures = JSON.parse(fixtureFile ? require('node:fs').readFileSync(fixtureFile,'utf8') : execFileSync('uv',['run','python','-c',`
+import json
+from cloud.go2.card import _build_go2_card
+from cloud.cards.builder import build_card_from_manifest
+from cloud.agents.common.training.catalog import catalog_for
+from edge.lamp_contract import FSM_VERSION
+dog = _build_go2_card()
+lamp = build_card_from_manifest({'unit_id':'test_lamp','name':'测试灯','firmware_ver':'test',
+ 'agent_type':'actuator','fsm_version':FSM_VERSION,
+ 'capabilities':[{'action':'SET_STATE'},{'action':'SET_COLOR'},{'action':'BLINK'}]})
+print(json.dumps({name:{'card':card,'catalog':catalog_for(card)} for name,card in [('dog',dog),('lamp',lamp)]}))
+`],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
+const {card,catalog}=fixtures.dog;
+const items=B.capabilities(card,catalog);
+const groups=[...items.actions,...items.skills].flatMap(group=>group.variants || [group]);
+const group=action=>groups.find(item=>item.action===action);
+const body=catalog.transitions.find(edge=>edge.action==='Hello');
+const dance=catalog.transitions.find(edge=>edge.action==='Dance1');
+const initial=B.baseGraph(card,catalog);
+assert.deepEqual(initial.nodes.map(node=>node.value).sort(),['standing','lying','sitting','moving'].sort());
+assert.deepEqual(items.states.map(node=>node.value).sort(),initial.nodes.map(node=>node.value).sort(),
+  'The capability shelf and base board expose the same stable states.');
+const shelfIds=new Set(groups.flatMap(group=>group.transitions.map(spec=>spec.id)));
+for(const choice of initial.edges.flatMap(edge=>edge.alternatives || []))
+  assert(shelfIds.has(choice.id),'Every base board command has a capability material: '+choice.id);
+const nativeMaterial=groups.find(group=>group.action==='Move');
+assert(nativeMaterial.manualOnly,'Continuous motion remains manual rather than becoming a teaching.');
+assert.equal(B.compatibleStep(nativeMaterial,null),null,'Manual controls cannot enter teaching action selectors or steps.');
+assert.deepEqual(nativeMaterial.schema,initial.edges.find(edge=>edge.controlTransition.velocity_control).controlSpec.params_schema);
+assert(initial.nodes.every(node=>!node.phase && node.kind!=='phase'),'Movement remains a real Card state.');
+assert(initial.edges.every(edge=>!edge.structural),'The base graph cannot invent phase events.');
+const represented=new Set(initial.edges.flatMap(edge=>(edge.alternatives || []).flatMap(choice=>(choice.definition?.steps || []).flatMap(step=>step.transition_ids))));
+const visibleIds=catalog.transitions.filter(edge=>edge.trainable && edge.region===card.state_machine.primary_region).map(edge=>edge.id);
+assert.deepEqual([...represented].sort(),visibleIds.sort(),'Grouping must preserve every composable action, including all same-state actions and navigation skills.');
+assert(initial.edges.some(edge=>edge.alternatives?.length>1));
+const noCatalog=B.baseGraph(card,null);
+assert(noCatalog.edges.some(edge=>edge.controlTransition.velocity_control),'Native movement remains available without the teaching catalog.');
+assert(noCatalog.edges.every(edge=>edge.definition===null),'Missing teaching capability data cannot authorize a definition.');
+assert(initial.edges.every(edge=>edge.controlTransition?.action && !edge.readOnly && !edge.observation),
+  'The editable card collection contains only declared controls, never telemetry feedback cards.');
+const controls=initial.edges.flatMap(edge=>edge.alternatives || []);
+assert(!controls.some(choice=>choice.controlTransition.action==='EnterMoveControl'),'Movement preparation is part of the native entry, not another board event.');
+assert(!controls.some(choice=>['Move','StopMove'].includes(choice.controlTransition.action)
+  && choice.controlTransition.src==='moving' && choice.controlTransition.dst==='moving'),'Velocity refreshes and stop requests cannot add movement self-loops.');
+assert(!controls.some(choice=>choice.controlTransition.safety || choice.controlTransition.action==='STOP'),
+  'Independent safety controls must not be projected into ordinary board relationships.');
+assert(controls.every(choice=>choice.controlTransition.id===choice.id),'Control commands retain exact Card transition identity.');
+const region=card.state_machine.regions.find(region=>region.id===card.state_machine.primary_region);
+const displayedStates=new Set(initial.nodes.map(node=>node.value));
+assert(region.transitions.some(raw=>raw.safety && raw.action==='STOP'),
+  'Filtering the board must preserve the Card declaration for the independent stop button.');
+const expectedControls=region.transitions.filter(raw=>raw.action && !raw.safety && displayedStates.has(raw.src)
+  && raw.action!=='EnterMoveControl'
+  && !(raw.src==='moving' && raw.dst==='moving' && ['Move','StopMove'].includes(raw.action)));
+assert.deepEqual(controls.map(choice=>choice.id).sort(),expectedControls.map(raw=>raw.id).sort(),'Default controls retain every manual command available from displayed states.');
+const nodeValue=id=>initial.nodes.find(node=>node.id===id)?.value;
+const observations=initial.links;
+const expectedObservations=region.transitions.filter(raw=>!raw.action && !raw.safety
+  && displayedStates.has(raw.src) && displayedStates.has(raw.dst)
+  && !initial.edges.some(edge=>nodeValue(edge.source)===raw.src && nodeValue(edge.target)===raw.dst));
+assert.deepEqual(observations.map(edge=>edge.observationTransition.id).sort(),expectedObservations.map(raw=>raw.id).sort(),
+  'Only missing physical connections survive as passive links, with the original Card identity.');
+assert(observations.every(link=>link.readOnly && !link.definition && !link.controlTransition && !link.alternatives),
+  'Passive links cannot acquire executable definitions or action choices.');
+assert(!observations.some(edge=>edge.observationTransition.trigger==='motion_observed'),
+  'The existing movement command already explains standing to moving; no duplicate feedback component is needed.');
+assert(observations.some(edge=>edge.observationTransition.trigger==='motion_stationary'
+  && nodeValue(edge.source)==='moving' && nodeValue(edge.target)==='standing'));
+assert(observations.every(link=>B.edgePayload(link,catalog).readOnly && !B.edgePayload(link,catalog).definition),
+  'Passive feedback cannot be dispatched or saved as teaching actions.');
+const finiteCommands=controls.filter(choice=>choice.controlTransition.completion_state==='standing'
+  && choice.controlTransition.dst==='moving');
+assert(finiteCommands.some(choice=>choice.controlTransition.action==='MOVE'));
+assert(finiteCommands.some(choice=>choice.controlTransition.action==='NAVIGATE'));
+for(const command of finiteCommands){
+  const relationship=initial.edges.find(edge=>edge.alternatives?.some(choice=>choice.id===command.id));
+  assert.equal(nodeValue(relationship.source),'standing');
+  assert.equal(nodeValue(relationship.target),'moving','A finite task enters moving rather than collapsing into a standing self-loop.');
+  assert.equal(B.stepEnd(command.definition.steps[0],catalog).value,'standing',
+    'Task completion and teaching continuation still require the original stable completion state.');
+}
+const standing=initial.nodes.find(node=>node.value==='standing'),moving=initial.nodes.find(node=>node.value==='moving');
+const nativeMotion=initial.edges.find(edge=>edge.source===standing.id && edge.target===moving.id);
+assert.equal(nativeMotion.controlTransition.action,'Move','Basic native velocity movement is the default, never a finite distance or navigation task.');
+assert(nativeMotion.controlTransition.velocity_control);
+assert.equal(nativeMotion.definition,null,'Basic continuous movement cannot become a teaching step.');
+assert.deepEqual(nativeMotion.controlParams,{direction:'forward',speed:.3});
+assert.deepEqual(nativeMotion.controlSpec.params_schema,nativeMotion.controlTransition.velocity_control.params_schema);
+assert(nativeMotion.alternatives.some(choice=>choice.controlTransition.action==='MOVE' && choice.definition));
+assert(nativeMotion.alternatives.some(choice=>choice.controlTransition.action==='NAVIGATE' && choice.definition));
+assert(initial.links.some(link=>nodeValue(link.source)==='moving' && nodeValue(link.target)==='standing'),
+  'Only real stop feedback projects movement back to standing.');
+assert(!initial.edges.some(edge=>edge.source===moving.id && edge.target===moving.id));
+assert(region.transitions.some(raw=>raw.action==='EnterMoveControl') && region.transitions.some(raw=>raw.action==='StopMove'),
+  'Board filtering cannot remove original preparation or stopping declarations.');
+const baseMotionOptions=B.optionsBetween(catalog,standing,moving,{base:true,states:initial.nodes});
+assert(baseMotionOptions.some(edge=>edge.action==='MOVE'));
+assert(baseMotionOptions.some(edge=>edge.action==='NAVIGATE'),
+  'Connecting the displayed standing and moving ports must offer the same finite tasks as the base relationship.');
+assert.deepEqual(B.optionsBetween(catalog,standing,moving),[],
+  'Teaching connections cannot continue from the unfinished moving phase of a finite task.');
+const baseSelfOptions=B.optionsBetween(catalog,standing,standing,{base:true,states:initial.nodes});
+assert(baseSelfOptions.some(edge=>edge.action==='Hello'),'Compact transient gestures remain available on the displayed self-loop.');
+assert(!baseSelfOptions.some(edge=>['MOVE','NAVIGATE'].includes(edge.action)),
+  'Finite movement cannot be selected as a base standing self-loop.');
+assert(items.actions.every(item=>item.action!=='LIFE'),'Operating modes must not be duplicated in actions.');
+assert(items.states.every(item=>!['greeting','dancing1'].includes(item.value)),'Transient poses belong to actions.');
+assert.equal(items.eventCards.filter(item=>item.variants).length,2,'Detection and identity retain separate event families.');
+assert(items.eventCards.some(item=>item.manual && item.label==='用户指令'));
+for(const event of items.events)for(const [key,spec] of Object.entries(event.schema.properties || {}))
+  if(['recognized','detected'].includes(key))assert.equal(spec.readOnly,true,'Evidence predicates are not editable controls.');
+const definition=B.definitionFor([B.stepFor(body),B.stepFor(dance)],
+  {event_id:'vision.owner_recognized',where:{recognized:true}});
+const self=B.graphFromRecord(card,catalog,{definition,name:'通用动作组合'});
+assert.equal(self.nodes.length,1);
+assert.equal(self.edges[0].source,self.edges[0].target);
+assert.equal(self.edges[0].definition.steps.length,2);
+assert.deepEqual(B.definitionIssues(definition,catalog),[]);
+assert.deepEqual(definition.steps.map(step=>step.transition_ids[0]),[body.id,dance.id]);
+assert.equal(B.edgePayload(self.edges[0],catalog).definition.steps.length,2,'A triangle receives the whole ordered sequence.');
+assert.equal(definition.trigger.where.recognized,true,'Manual execution must not mutate the saved trigger.');
+const named=group('NAVIGATE');
+assert(named,'Named navigation is an existing declared composable skill.');
+const plan=B.appendStep(B.definitionFor([B.stepFor(body)]),named,{name:'工作台'},catalog);
+const path=B.graphFromRecord(card,catalog,{definition:plan,name:'问候后导航'});
+assert.deepEqual(path.nodes.map(node=>node.value),['standing']);
+assert.equal(path.edges.length,1,'One event starts one complete sequence across its projected path.');
+assert.equal(path.edges[0].via.length,0);
+assert.equal(path.edges[0].definition.steps.length,2);
+assert.deepEqual(B.definitionIssues(plan,catalog),[]);
+const relative=group('MOVE');
+const moveDefinition=B.appendStep(B.definitionFor([B.compatibleStep(relative,{field:'body_state',value:'standing'},
+  {direction:'forward',distance_m:1.25})]),relative,{direction:'turn_left',angle_deg:35},catalog);
+const motionGraph=B.graphFromRecord(card,catalog,{definition:moveDefinition,name:'连续移动'});
+assert.deepEqual(motionGraph.nodes.map(node=>node.value),['standing']);
+assert.equal(motionGraph.edges.length,1);
+const motionExecution=motionGraph.edges[0];
+assert.deepEqual(motionExecution.definition,moveDefinition,'Every ordered native step remains in the teaching definition.');
+assert.deepEqual(B.definitionIssues(motionExecution.definition,catalog),[]);
+assert.deepEqual(B.graphFromRecord(card,catalog,{definition:B.edgePayload(motionExecution,catalog).definition})
+  .edges[0].definition,moveDefinition,'Save/reload preserves the whole teaching without synthetic runtime phases.');
+const layout={nodes:motionGraph.nodes.map(node=>({id:node.id,field:node.field,value:node.value,x:node.x+15,y:node.y+20})),
+  edges:[{id:'behavior_main',sourcePort:'bottom',targetPort:'left',position:{x:75,y:125}}]};
+const positioned=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout});
+assert.equal(positioned.nodes[0].x,motionGraph.nodes[0].x+15);
+assert.deepEqual(positioned.edges[0].position,{x:75,y:125});
+assert.equal(positioned.edges[0].sourcePort,'bottom');
+assert.deepEqual(positioned.edges[0].definition,moveDefinition,'Presentation coordinates cannot change executable steps.');
+const tampered=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:{nodes:[{...layout.nodes[0],value:'invented',x:NaN,y:0}],
+  edges:[{id:'behavior_main',sourcePort:'invented',position:{x:Infinity,y:0}}]}});
+assert.equal(tampered.nodes[0].x,motionGraph.nodes[0].x);
+assert.equal(tampered.edges[0].position,undefined);
+assert.equal(tampered.edges[0].sourcePort,undefined);
+assert.equal(B.setTrigger(definition,items.eventCards.find(item=>item.manual),{},catalog).trigger,null,
+  'User command material does not create a sensor event.');
+const saved=B.copy(plan);
+const incompatible=B.replaceStep(plan,0,group('Sit'),{},catalog);
+assert(B.definitionIssues(incompatible,catalog).some(issue=>issue.includes('接续')));
+assert.deepEqual(plan,saved,'Edits must not mutate the saved definition.');
+const coordinate=group('NAVIGATE_COORDINATE');
+assert(coordinate);
+const unbound=B.compatibleStep(coordinate,{field:'body_state',value:'standing'},{x:0,y:1});
+assert(B.definitionIssues(B.definitionFor([unbound]),catalog).some(issue=>issue.includes('定位')));
+const boundCatalog={...catalog,bindings:{localization_session_id:'session-A'}};
+const boundGroups=B.capabilities(card,boundCatalog).skills.flatMap(item=>item.variants || [item]);
+const boundCoordinate=boundGroups.find(item=>item.action==='NAVIGATE_COORDINATE');
+const step=B.compatibleStep(boundCoordinate,{field:'body_state',value:'standing'},{x:0,y:1});
+assert.equal(step.defaults.localization_session_id,'session-A');
+assert.deepEqual(B.definitionIssues(B.definitionFor([step]),boundCatalog),[]);
+assert.equal(B.graphFromRecord(card,{...boundCatalog,bindings:{localization_session_id:'session-B'}},
+  {definition:B.definitionFor([step])}).edges.find(edge=>edge.definition).definition.steps[0].defaults.localization_session_id,'session-A',
+  'Reconnection must not silently rebind a saved coordinate.');
+const draft=B.graphFromRecord(card,catalog,{proposal_id:'p1',operation:'create',expected_revision:0,
+  teaching_id:'tentative',after:{definition,revision:1,name:'暂存'}});
+assert.equal(draft.edges[0].expected_revision,0);
+assert.equal(draft.edges[0].proposal_id,'p1');
+const confirmed=B.graphFromRecord(card,catalog,{proposal_id:'p1',confirmed:true,expected_revision:0,
+  teaching_id:'saved',after:{definition,revision:1,name:'已确认'}});
+assert.equal(confirmed.edges[0].expected_revision,1);
+assert.equal(confirmed.edges[0].proposal_id,undefined,'A confirmed proposal cannot be superseded by later edits.');
+const postureCandidates=catalog.transitions.filter(edge=>['StandUp','RiseSit'].includes(edge.action)
+  && ['lying','sitting'].includes(edge.src) && edge.completion_state==='standing');
+const goalDefinition=B.definitionFor([{transition_ids:postureCandidates.map(edge=>edge.id),conditions:[],defaults:{},goal_state:'standing'}]);
+const goalGraph=B.graphFromRecord(card,catalog,{definition:goalDefinition});
+assert.deepEqual(goalGraph.nodes[0].sourceAlternatives.map(source=>source.value).sort(),['lying','sitting']);
+assert(goalGraph.nodes[0].sourceAlternatives.every(source=>source.field==='body_state' && source.label));
+assert.deepEqual(goalGraph.edges[0].definition,goalDefinition,'Alternative starting postures stay inside the original goal step.');
+const staleDefinition=B.definitionFor([{transition_ids:['retired_transition'],conditions:[],defaults:{}}]);
+const stale=B.graphFromRecord(card,catalog,{teaching_id:'original_teaching',revision:7,name:'待修复教导',definition:staleDefinition});
+assert(stale.error);
+assert.equal(stale.nodes.length,0,'An unknown entry transition cannot become an unrelated base state machine.');
+assert.equal(stale.edges.length,1);
+assert.equal(stale.edges[0].id,'behavior_main');
+assert.equal(stale.edges[0].teaching_id,'original_teaching');
+assert.equal(stale.edges[0].expected_revision,7);
+assert.deepEqual(stale.edges[0].definition,staleDefinition,'Repair must retain the original teaching and complete invalid definition.');
+assert.equal(B.edgePayload(stale.edges[0],catalog).complete,false);
+const lamp=fixtures.lamp;
+const lampBase=B.baseGraph(lamp.card,lamp.catalog);
+assert.deepEqual(lampBase.nodes.map(node=>node.value).sort(),['OFF','ON','BLINKING'].sort());
+assert(lampBase.edges.every(edge=>!edge.observation && !edge.readOnly && edge.definition),
+  'Lamp completion telemetry is never a component; teaching controls retain the original blink action.');
+const lampStates=new Set(lampBase.nodes.map(node=>node.value));
+const lampRegion=lamp.card.state_machine.regions.find(region=>region.id===lamp.card.state_machine.primary_region);
+assert.deepEqual(lampBase.links.map(link=>link.observationTransition.id).sort(),
+  lampRegion.transitions.filter(raw=>!raw.action && !raw.safety && lampStates.has(raw.src) && lampStates.has(raw.dst)
+    && !lampBase.edges.some(edge=>lampBase.nodes.find(node=>node.id===edge.source)?.value===raw.src
+      && lampBase.nodes.find(node=>node.id===edge.target)?.value===raw.dst)).map(raw=>raw.id).sort(),
+  'Lamp return observations do not duplicate directions already represented by a command.');
+const lampChoices=lampBase.edges.flatMap(edge=>edge.alternatives || []);
+assert(lampChoices.some(choice=>B.stepEdges(choice.definition.steps[0],lamp.catalog).some(edge=>edge.action==='SET_COLOR')),'Color changes cannot disappear from grouped state relations.');
+assert(lampChoices.some(choice=>B.stepEdges(choice.definition.steps[0],lamp.catalog).some(edge=>edge.action==='BLINK' && edge.src==='BLINKING')));
+for(const choice of lampChoices) {
+  for(const selected of B.stepEdges(choice.definition.steps[0],lamp.catalog))
+    for(const key of selected.fixed_params)assert.equal(choice.definition.steps[0].defaults[key],undefined,
+      'Fixed selector parameters cannot be edited or copied into defaults.');
+}
+const blink=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='BLINK');
+const blinkDef=B.definitionFor([B.compatibleStep(blink,{field:'ism',value:'OFF'},{count:3})]);
+assert.deepEqual(B.definitionIssues(blinkDef,lamp.catalog),[]);
+assert.throws(()=>B.setTrigger(blinkDef,items.events[0],{},lamp.catalog),/不支持/);
+const unavailable=items.events.filter(event=>event.available===false);
+assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
+assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');
+console.log('PASS complete Card capability groups, real observed states, whole teaching definitions, layout recovery, unavailable event hints, coordinate sessions, exact revisions, and lamp selectors.');

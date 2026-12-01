@@ -32,13 +32,62 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     };
   }, []);
   const training = useTraining(unitId, {sessionId,canEdit:actor === 'admin'});
-  const [trainingOpen, setTrainingOpen] = useState(false);
   const [trainingSelection, setTrainingSelection] = useState(null);
   const [locatedTransition,setLocatedTransition] = useState(null);
-  useEffect(() => { setTrainingSelection(null); setLocatedTransition(null); }, [training.resetVersion,unitId]);
+  const [workspaceTarget,setWorkspaceTarget] = useState(null);
+  const openedTeaching = useRef(null);
+  const [currentDraftName,setCurrentDraftName] = useState('新的教导');
+  const [workspaceDirty,setWorkspaceDirty] = useState(false);
+  const [workspaceRequest,setWorkspaceRequest] = useState(null);
+  const [pendingNavigation,setPendingNavigation] = useState(null);
+  const navigationSequence = useRef(0);
+  const navigationDialog = useRef(null);
+  useEffect(()=>{
+    if(!pendingNavigation)return;
+    const previous=document.activeElement;
+    navigationDialog.current?.querySelector('button')?.focus({preventScroll:true});
+    const trap=event=>{
+      if(event.key!=='Tab')return;
+      const buttons=navigationDialog.current?.querySelectorAll('button');
+      if(!buttons?.length)return;
+      if(event.shiftKey && document.activeElement===buttons[0]){event.preventDefault();buttons[buttons.length-1].focus();}
+      else if(!event.shiftKey && document.activeElement===buttons[buttons.length-1]){event.preventDefault();buttons[0].focus();}
+    };
+    window.addEventListener('keydown',trap);
+    return()=>{window.removeEventListener('keydown',trap);if(previous?.isConnected)previous.focus({preventScroll:true});};
+  },[pendingNavigation]);
+  const behaviorDraftRef = useRef(null);
+  const openWorkspace = navigation => {
+    const selected=navigation.kind==='record' ? training.records.find(item=>item.teaching_id===navigation.id)
+      : navigation.kind==='proposal' ? training.proposals.find(item=>item.proposal_id===navigation.id) : null;
+    const transitionId=(selected?.definition || selected?.after?.definition)?.steps?.[0]?.transition_ids?.[0];
+    setWorkspaceTarget(navigation.kind==='record' ? {teaching_id:navigation.id}
+      : navigation.kind==='proposal' ? {proposal_id:navigation.id} : navigation.kind==='new' ? {draft:true} : null);
+    setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),request:++navigationSequence.current});
+    setTrainingSelection(transitionId ? {unit_id:unitId,transition_id:transitionId,
+      ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id}),
+      summaryText:selected.name || selected.after?.name || '请直接输入新的要求。'} : null);
+    if(navigation.kind==='new')setCurrentDraftName('新的教导');
+    setPendingNavigation(null);
+  };
+  const navigateWorkspace = navigation => {
+    void continuousVelocity.stop('view_changed');
+    if (workspaceDirty) setPendingNavigation(navigation);
+    else openWorkspace(navigation);
+  };
+  useEffect(() => {
+    setTrainingSelection(null); setLocatedTransition(null); setWorkspaceTarget(null);
+    setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的教导');
+    behaviorDraftRef.current=null;
+  }, [training.resetVersion,unitId]);
+  useEffect(() => {
+    if (training.proposal?.proposal_id) setWorkspaceTarget({proposal_id:training.proposal.proposal_id});
+  }, [training.proposal?.proposal_id]);
   const locateTrainingTransition = location => {
     if (!location?.id || location.unit_id && location.unit_id!==unitId) return;
     setLocatedTransition({...location,request:Date.now()});
+    if (location.proposal_id || location.teaching_id) navigateWorkspace({
+      kind:location.proposal_id?'proposal':'record',id:location.proposal_id || location.teaching_id});
   };
   useEffect(() => {
     locateTrainingTransition(trainingLocation);
@@ -141,10 +190,14 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       const item = event.detail || {};
       if (item.agent_id !== unitId) return;
       const autonomous = item.scope === 'space' && ['autonomous', 'object_search'].includes(item.source);
-      const pending = pendingRuns.current.get(item.run_id);
-      if (!autonomous && (!['device_chat', 'object_search'].includes(item.source) || !pending)) return;
+      const rootRunId = pendingRuns.current.has(item.run_id) ? item.run_id : item.parent_run_id;
+      const pending = pendingRuns.current.get(rootRunId);
+      if (!autonomous && (!pending || pending.kind !== 'behavior'
+          && !['device_chat', 'object_search'].includes(item.source))) return;
       if (pending?.superseded && !(item.type === 'agent_progress'
           && (item.fact_kind === 'result' || item.public_result))) return;
+      if (pending?.kind === 'behavior' && item.run_id !== rootRunId
+          && ['agent_reply','reply_error'].includes(item.type)) return;
       const requestId = autonomous ? `auto:${item.run_id || item.event_id}` : pending.key;
       if (item.type === 'agent_reply' && item.text) {
         const replyKey = `${item.run_id}:${item.source_event_id || item.event_id}`;
@@ -152,27 +205,28 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         seenReplies.current.add(replyKey);
         finishMessage(requestId, item.text, item.event_id, false, item.emotion);
         if (!autonomous) {
-          retainRun(item.run_id);
-          if (activeRun.current === item.run_id) {
+          retainRun(rootRunId);
+          if (activeRun.current === rootRunId && item.run_id === rootRunId) {
             setSending(false);
             activeRun.current = null;
           }
         }
       } else if (item.type === 'run_stage' || item.type === 'agent_progress') {
-        if (!autonomous && activeRun.current === item.run_id) setBusyProgress(item);
+        if (!autonomous && activeRun.current === rootRunId) setBusyProgress(item);
         if (item.stage !== 'finished' || processHasContent(item)) {
           appendProcess(requestId, item.stage === 'narrated' ? '' : item.text || '', item.event_id, item);
         }
-        if (item.stage === 'finished' && !autonomous && activeRun.current === item.run_id) {
-          setSending(false); activeRun.current=null; retainRun(item.run_id);
-          if (item.status === 'needs_clarification') setPendingRunId(item.run_id);
+        if (item.stage === 'finished' && !autonomous && activeRun.current === rootRunId
+            && item.run_id === rootRunId) {
+          setSending(false); activeRun.current=null; retainRun(rootRunId);
+          if (item.status === 'needs_clarification') setPendingRunId(rootRunId);
         }
       } else if (item.type === 'reply_error') {
         const message = item.text || '这次没能给出完整回复，请稍后再试。';
         finishMessage(requestId, message, item.event_id, true);
         if (!autonomous) {
-          retainRun(item.run_id);
-          if (activeRun.current === item.run_id) {
+          retainRun(rootRunId);
+          if (activeRun.current === rootRunId && item.run_id === rootRunId) {
             setSending(false);
             activeRun.current = null;
           }
@@ -213,8 +267,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     return () => { active = false; };
   }, [unitId, modeIds]);
 
-  const switchMode = (axis, value) => {
+  const switchMode = async (axis, value) => {
     if (offline || stateHealth === 'reconnecting' || !axis.set_action) return;
+    await continuousVelocity.stop('user_command');
     commandBus.command(unitId, axis.set_action, { axis: axis.id, value }).then(result => {
       if (result.mode === value) {
         setModeVals(prev => ({ ...prev, [axis.id]: value }));
@@ -271,6 +326,37 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const connected = connectionField ? runtimeState[connectionField] === true : !!(card?._online ?? card?.online);
   const offline = !(card?._online ?? card?.online) || (connectionField && !connected);
   const runtimeLive = !offline && stateHealth === 'live';
+  const nativeMovement=regions.flatMap(region=>(region.transitions || []).map(transition=>({region,transition})))
+    .find(({transition})=>transition.velocity_control);
+  const nativeReady=!!nativeMovement && runtimeLive
+    && (!sm?.freshness_field || runtimeState[sm.freshness_field]!==false)
+    && [nativeMovement.transition.src,nativeMovement.transition.dst].includes(runtimeState[nativeMovement.region.state_field])
+    && stateRegionActive(nativeMovement.region,regions,runtimeState);
+  const continuousVelocity=useContinuousVelocity({unitId,ready:nativeReady,
+    connectionKey:`${sessionId || ''}:${runtimeState.epoch || ''}:${JSON.stringify(nativeMovement?.transition.velocity_control || null)}`,
+    onResult:receipt=>{
+      const accepted=['accepted','ok'].includes(receipt.result?.result) && !receipt.result?.ignored;
+      const direction=BehaviorMaterials.valueLabel(receipt.params.direction),speed=receipt.params.speed;
+      const text=receipt.kind==='start' ? accepted
+        ? `已开始持续${direction}，速度 ${speed}${String(receipt.params.direction).startsWith('turn_')?' 弧度/秒':' 米/秒'}；实际运动状态等待设备反馈。`
+        : `移动未能启动：${commandBus.describe(receipt.result)}`
+        : accepted ? '停止指令已发送，等待设备确认停稳。' : '停止结果尚未确认，请查看设备当前状态。';
+      setExecution(text);
+      const requestId=`velocity:${++nextRequestId.current}:${receipt.kind}`;
+      setMessages(previous=>[...previous,{id:requestId,type:'system',source:'device_control',agent:unitId,
+        requestId,status:accepted?'accepted':receipt.result?.result || 'unknown',text}]);
+    }});
+  const localizationCursor=useRef({unitId,session:null});
+  useEffect(()=>{
+    if(localizationCursor.current.unitId!==unitId) localizationCursor.current={unitId,session:null};
+    if(!connected)return;
+    const session=runtimeState.localization_session_id || null;
+    if(session===localizationCursor.current.session)return;
+    localizationCursor.current.session=session;
+    // Capabilities bound to a localization session refresh on that fact only.
+    // Existing draft coordinates keep their original binding until edited.
+    void training.load();
+  },[unitId,connected,runtimeState.localization_session_id,training.load]);
   useEffect(() => {
     companionPresentation.updateDevice(unitId, {
       card, state:runtimeState, connected:eventsHealthy, health:stateHealth,
@@ -293,6 +379,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 
   /* ── 派发 FSM 转移 ── */
   const dispatchTransition = async t => {
+    if(t?.velocity_control)return continuousVelocity.start(t,t.control_params || {});
+    const stopped=continuousVelocity.stop('user_command');
+    if(!t?.safety)await stopped;
     if (offline) { setExecution('设备未连接，暂不能执行动作'); return; }
     if (!t?.safety && stateHealth === 'reconnecting') {
       setExecution('状态连接正在恢复，等待最新状态'); return;
@@ -320,7 +409,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     setExecution(t.prepare_action ? '正在先起身，确认站稳后执行目标动作…'
       : t.dispatch_only ? '正在发送指令…' : '正在等待设备执行反馈…');
     try {
-      const params = t.id ? Object.fromEntries((t.training_fixed_params || []).filter(key => Object.hasOwn(t.params || {}, key)).map(key => [key, t.params[key]])) : (t.params || {});
+      const fixedParams=Object.fromEntries((t.training_fixed_params || [])
+        .filter(key=>Object.hasOwn(t.params || {},key)).map(key=>[key,t.params[key]]));
+      const params = t.control_params ? {...t.control_params,...fixedParams}
+        : t.id ? fixedParams : (t.params || {});
       const result = await commandBus.command(unitId, t.prepare_action || t.action,
         t.prepare_action ? {cmd:t.action,prepare_standing:true} : params);
       finishControl(result);
@@ -331,9 +423,67 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     }
   };
 
+  /* A triangle submits one complete transition through the role Graph. The
+   * editor never dispatches when nodes, connections or parameters change. */
+  const executeBehavior = async payload => {
+    await continuousVelocity.stop('user_command');
+    if (offline) throw new Error('设备未连接，暂不能执行动作');
+    if (stateHealth !== 'live') throw new Error('状态连接正在恢复，等待最新状态');
+    if (controlPending.current) throw new Error('正在等待本次执行结果，请勿重复操作');
+    const runId = (unitId === 'go2' ? 'go2_' : 'lamp_') + crypto.randomUUID().replaceAll('-','');
+    const requestId = `behavior:${++nextRequestId.current}`;
+    const scope = controlScope.current;
+    const previous = activeRun.current;
+    if (previous && pendingRuns.current.has(previous)) {
+      pendingRuns.current.get(previous).superseded=true;
+      retainRun(previous);
+    }
+    activeRun.current=runId;
+    pendingRuns.current.set(runId,{key:requestId,kind:'behavior',timer:null});
+    controlPending.current=true;setControlBusy(true);setSending(true);
+    setPendingRunId(null);
+    setBusyProgress({stage:'planning',ts:Date.now()/1000});
+    const name = payload.name || '所选转换';
+    setExecution(`正在执行${name}，等待设备反馈…`);
+    setMessages(previous => [...previous,{id:requestId,type:'system',source:'device_control',
+      agent:unitId,runId,requestId,status:'pending',text:`正在请求执行${name}，等待设备反馈。`}]);
+    try {
+      const result = await commandBus.executeBehavior(unitId,{...payload,run_id:runId,
+        capability_hash:training.catalog?.hash});
+      if (controlScope.current !== scope) return result;
+      reportExecution(result);
+      setMessages(previous => previous.map(message => message.id === requestId
+        ? {...message,status:result?.result || 'unknown',text:`${name}：${commandBus.describe(result)}`} : message));
+      if (result?.reply || result?.response) finishMessage(requestId,result.reply || result.response,
+        result.event_id,result.reply_source === 'runtime',result.emotion);
+      if (result?.result === 'needs_clarification') setPendingRunId(result.run_id || result.task_id || runId);
+      return result;
+    } catch (error) {
+      if (controlScope.current === scope) {
+        const text=apiErrorText(error,'这次请求没有完成，请检查设备状态');
+        setExecution(text);
+        setMessages(previous=>previous.map(message=>message.id===requestId
+          ? {...message,status:'error',text} : message));
+      }
+      throw error;
+    } finally {
+      retainRun(runId);
+      if (controlScope.current === scope) {
+        controlPending.current=false;setControlBusy(false);
+        if (activeRun.current===runId) {activeRun.current=null;setSending(false);}
+      }
+    }
+  };
+  const proposeBehavior = async payload => {
+    const proposal=await training.proposeDraft(payload);
+    if (proposal?.proposal_id) setWorkspaceTarget({proposal_id:proposal.proposal_id});
+    return proposal;
+  };
+
   /* ── 发送对话 ── */
-  const handleSend = text => {
+  const handleSend = async text => {
     if (!text) return;
+    await continuousVelocity.stop('user_command');
     const previous=activeRun.current;
     if (previous && pendingRuns.current.has(previous)) {
       pendingRuns.current.get(previous).superseded=true;
@@ -355,11 +505,19 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     const selectedRule = trainingSelection;
     const selection = selectedRule && Object.fromEntries(Object.entries(selectedRule).filter(([key]) => key !== 'summaryText'));
     const params = { message: answerText, ...(selection ? {selection} : {}), ...(unitId === 'go2' ? { task_id: runId } : { run_id: runId }) };
+    const draft=behaviorDraftRef.current;
+    if (draft?.dirty && draft.complete && draft.definition && training.catalog?.hash) {
+      params.behavior_draft={definition:draft.definition,capability_hash:training.catalog.hash,
+        ...(draft.layout ? {layout:draft.layout} : {}),
+        ...(draft.name ? {name:draft.name} : {})};
+    }
     if (pendingRunId) {
       if (unitId === 'go2') params.resume_run_id = pendingRunId;
       else { params.run_id = pendingRunId; params.resume = true; }
     }
-    setTrainingSelection(null);
+    // Keep the opened teaching as the conversation's editing context until
+    // the user leaves it or explicitly cancels; a second message edits it too.
+    if (!selectedRule?.teaching_id && !selectedRule?.proposal_id) setTrainingSelection(null);
     commandBus.command(unitId, 'chat', params)
       .then(result => {
         if (!pendingRuns.current.has(runId)) return;
@@ -401,9 +559,38 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 
   const isGo2 = unitId === 'go2' || card?.device_id === 'go2'; // dedicated asset settings only
   const isLamp = (card?.skills || []).some(skill => skill.id === 'adjust_lighting');
+  const targetedProposal=workspaceTarget?.proposal_id
+    ? training.proposals.find(item=>item.proposal_id===workspaceTarget.proposal_id && item.unit_id===unitId) || null : null;
+  const confirmedTargetId=targetedProposal?.confirmed ? targetedProposal.teaching_id : null;
+  const workspaceProposal=targetedProposal?.confirmed ? null : targetedProposal;
+  const workspaceRecord=training.records.find(item=>item.teaching_id===(workspaceTarget?.teaching_id || confirmedTargetId)
+    && (!item.unit_id || item.unit_id===unitId)) || (targetedProposal?.confirmed
+      && targetedProposal.after?.teaching_id===confirmedTargetId && Number.isInteger(targetedProposal.after?.revision)
+      && targetedProposal.after.revision>0 && targetedProposal.after.definition ? targetedProposal.after : null);
+  openedTeaching.current=workspaceRecord?.teaching_id || workspaceProposal?.teaching_id || workspaceProposal?.after?.teaching_id || null;
+  const removeTeaching=async record=>{
+    const scope=controlScope.current;
+    const removed=await training.remove(record);
+    if(removed && controlScope.current===scope && openedTeaching.current===record.teaching_id){
+      behaviorDraftRef.current=null;
+      setWorkspaceDirty(false);
+      openWorkspace({kind:'base',discard:true});
+    }
+    return removed;
+  };
+  useEffect(()=>{
+    if (confirmedTargetId && workspaceRecord?.teaching_id===confirmedTargetId) {
+      setWorkspaceTarget({teaching_id:confirmedTargetId});
+      setTrainingSelection(previous=>previous?.proposal_id===targetedProposal?.proposal_id
+        ? {unit_id:unitId,teaching_id:confirmedTargetId,
+          transition_id:workspaceRecord.definition?.steps?.[0]?.transition_ids?.[0],
+          summaryText:workspaceRecord.name || previous.summaryText} : previous);
+    }
+  },[confirmedTargetId,workspaceRecord?.teaching_id,workspaceRecord?.revision]);
+  const behaviorFacts=useMemo(()=>messages.filter(message=>message.type==='process'),[messages]);
 
   return (
-    <div className="device-page" style={{
+    <div className="device-page device-page--behavior" style={{
       background: 'var(--color-bg)', color: 'var(--color-text)',
       fontFamily: 'var(--font-sans)',
       paddingTop: 'env(safe-area-inset-top,0px)',
@@ -442,14 +629,49 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       </div>
 
       {!cardLoaded && execution && <div role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
+      {cardLoaded && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
+        current={current} liveState={runtimeState} connected={connected} offline={offline}
+        stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
+        report={reportExecution} onTransition={dispatchTransition} execution={execution}
+        safetyAction={safetyAction}/>}
       <div className="device-page__body">
       {/* ── Card 驱动的设备白板。 ── */}
       {cardLoaded && (
-        <div className="device-state-workspace device-state-workspace--shared">
-          <DeviceStateBoard key={unitId} unitId={unitId} sm={sm} current={current} card={card}
-            widgets={widgets} liveState={runtimeState} connected={connected} offline={offline}
-            actor={actor} color={ACCENT} busy={controlBusy} streamHealth={stateHealth}
-            onTransition={dispatchTransition} report={reportExecution} training={training} locateTransition={locatedTransition}/>
+        <div className="device-state-workspace device-state-workspace--behavior">
+          <div className="teaching-workspace-shell">
+          <BehaviorWorkspace key={unitId} card={card} catalog={training.catalog}
+            record={workspaceRecord} proposal={workspaceProposal} liveState={runtimeState}
+            workspaceRequest={workspaceRequest} onDirtyChange={setWorkspaceDirty}
+            controlContext={{offline,stale:stateHealth!=='live',actor}}
+            boardNavigation={<TeachingLibrary training={training} canEdit={actor==='admin'} target={workspaceTarget}
+              draftName={currentDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}/>}
+            runFacts={behaviorFacts} canEdit={actor==='admin'} busy={controlBusy}
+            onPropose={proposeBehavior} onExecute={executeBehavior} onControl={dispatchTransition}
+            velocityControl={continuousVelocity}
+            onSelection={selection=>setTrainingSelection(previous=>{
+              const next=selection?.id ? {
+              unit_id:unitId,transition_id:selection.id,
+              ...(selection.teaching_id && !selection.proposal_id ? {teaching_id:selection.teaching_id} : {}),
+              ...(selection.proposal_id ? {proposal_id:selection.proposal_id} : {}),
+              } : null;
+              return ['unit_id','transition_id','teaching_id','proposal_id'].every(key=>previous?.[key]===next?.[key])
+                ? previous : next;
+            })}
+            onDraftChange={draft=>{behaviorDraftRef.current=draft;
+              if(draft?.dirty && draft.definition && !draft.teaching_id && !draft.proposal_id
+                && !workspaceTarget?.teaching_id && !workspaceTarget?.proposal_id) {
+                setWorkspaceTarget(previous=>previous?.draft?previous:{draft:true});
+                if(draft.name)setCurrentDraftName(previous=>previous===draft.name?previous:draft.name);
+              }
+            }}/>
+          {pendingNavigation && <div className="teaching-navigation-confirm" onKeyDown={event=>{
+            if(event.key==='Escape'){event.stopPropagation();setPendingNavigation(null);}
+          }}><section ref={navigationDialog} role="dialog" aria-modal="true" aria-labelledby="teaching-navigation-title">
+            <h3 id="teaching-navigation-title">当前教导尚未保存</h3><p>切换不会自动保存当前修改。</p>
+            <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPendingNavigation(null)}>继续编辑</button>
+              <button type="button" className="btn" onClick={()=>openWorkspace(pendingNavigation)}>放弃修改并切换</button></div>
+          </section></div>}
+          </div>
         </div>
       )}
 
@@ -483,11 +705,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
         disabled={offline}
       >
-        {trainingSelection && <div className="training-selection" role="status">修改规则：{trainingSelection.summaryText || '请直接输入新的要求。'}<button onClick={() => setTrainingSelection(null)}>取消</button></div>}
+        {trainingSelection && <div className="training-selection" role="status">编辑教导：{trainingSelection.summaryText || '请直接输入新的要求。'}<button onClick={() => setTrainingSelection(null)}>取消</button></div>}
       </ChatPanel>
       </div>
       </div>
-      {trainingOpen && <TrainingDrawer unitId={unitId} training={training} onClose={() => setTrainingOpen(false)}/>}
       <DeviceSettingsMenu open={settingsOpen} onClose={() => setSettingsOpen(false)}
         card={card}
         modes={modes} modeVals={effectiveModeVals} onSwitchMode={switchMode}
@@ -495,7 +716,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         onSafety={() => { setSettingsOpen(false); dispatchTransition(safetyAction); }}
         isGo2={isGo2} isLamp={isLamp} actor={actor} unitId={unitId}
         onGo2Settings={() => setGo2AssetsOpen(true)}
-        onTraining={() => setTrainingOpen(true)}
         onCapabilities={() => setCapabilitiesOpen(true)}
         onLampSettings={() => setLampAssetsOpen(true)}/>
       <DeviceCapabilitiesDrawer open={capabilitiesOpen} onClose={() => setCapabilitiesOpen(false)} card={card}/>
@@ -506,6 +726,125 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   );
 }
 window.FsmDevicePage = FsmDevicePage;
+
+/* Live controls stay outside the editable behavior graph. Every mode and
+ * movement request still uses the Card transition and the original gate. */
+function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connected,
+  offline,stale,actor,busy,isGo2,report,onTransition,execution,safetyAction}) {
+  const primary=primaryStateRegion(sm);
+  const regions=stateMachineRegions(sm);
+  const ordered=widgets.map((widget,index)=>({...widget,_index:index}))
+    .sort((a,b)=>(a.order ?? a._index)-(b.order ?? b._index));
+  const media=ordered.filter(widget=>widget.visible!==false && ['video','map'].includes(widget.type));
+  const [mediaView,setMediaView]=React.useState(media[0]?.type || 'video');
+  const shownMedia=media.some(widget=>widget.type===mediaView) ? mediaView : media[0]?.type;
+  const prefix=`device-media-${unitId.replace(/[^a-zA-Z0-9_-]/g,'-')}`;
+  const nativeVelocity=regions.some(region=>(region.transitions || []).some(transition=>transition.velocity_control));
+  const controls=ordered.filter(widget=>widget.visible!==false && !['video','map','connection'].includes(widget.type)
+    && !(nativeVelocity && widget.type==='joystick')
+    && (!widget.states?.length || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)));
+  const renderWidget=(widget,ready=connected)=>window.fsmWidget?.(unitId,
+    liveState[widget.state_field || primary?.state_field] || current,[{...widget,
+      _disabled:offline || stale || busy || !!(sm?.freshness_field && liveState[sm.freshness_field]===false)}],
+    report,actor,liveState,widget.state_field || primary?.state_field,sm?.connection_field || '',ready);
+  const topology=stateBoardTopology(sm,liveState);
+  const modeRegions=regions.filter(region=>(region.transitions || []).some(edge=>edge.action==='LIFE'));
+  const modeRegionIds=new Set(modeRegions.map(region=>region.id));
+  const modeNodes=topology.nodes.filter(node=>modeRegionIds.has(node.region.id)).sort((a,b)=>{
+    const childA=modeRegionIds.has(a.region.parent?.region) ? 0 : 1;
+    const childB=modeRegionIds.has(b.region.parent?.region) ? 0 : 1;
+    return childA-childB;
+  });
+  const modeEdges=topology.edges.filter(edge=>modeRegionIds.has(edge.region.id)).map(edge=>({...edge,
+    reason:!edge.transition.action ? '' : edge.active
+      ? stateActionReason(sm,edge.region,edge.transition,liveState,{offline,stale,busy,actor})
+      : '当前状态不可切换'}));
+  const selectedMode=modeNodes.find(node=>node.current);
+  const postureFresh=!offline && !stale && (!sm?.freshness_field || liveState[sm.freshness_field]!==false);
+  const posture=postureFresh && primary && liveState[primary.state_field]!=null
+    ? stateRegionLabel(primary,liveState) : '待确认';
+  return <section className={`device-overview${media.length ? '' : ' device-overview--without-media'}`}
+    aria-label="设备实况与运行模式">
+    {media.length>0 && <section className="device-overview__media" aria-label="视频与地图">
+      <div className="device-overview__media-tabs" role="tablist" aria-label="选择视频或地图"
+        onKeyDown={event=>{
+          const index=media.findIndex(widget=>widget.type===shownMedia);
+          if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+          event.preventDefault();
+          const next=event.key==='Home' ? 0 : event.key==='End' ? media.length-1
+            : (index+(event.key==='ArrowRight' ? 1 : media.length-1))%media.length;
+          setMediaView(media[next].type);
+          event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
+        }}>
+        {media.map(widget=><button key={widget.type} type="button" role="tab"
+          id={`${prefix}-tab-${widget.type}`} aria-controls={`${prefix}-panel-${widget.type}`}
+          aria-selected={shownMedia===widget.type} tabIndex={shownMedia===widget.type ? 0 : -1}
+          onClick={()=>setMediaView(widget.type)}>{widget.type==='video' ? '视频' : '地图'}</button>)}
+      </div>
+      <div className="device-overview__media-viewport">
+        {media.map(widget=><div key={widget.type} role="tabpanel" tabIndex={0}
+          id={`${prefix}-panel-${widget.type}`} aria-labelledby={`${prefix}-tab-${widget.type}`}
+          hidden={shownMedia!==widget.type}>
+          {connected ? renderWidget(widget,shownMedia===widget.type)
+            : <span className="device-overview__media-empty"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d={widget.type==='video' ? 'M3 6h12v12H3zM15 10l6-4v12l-6-4' : 'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16'}/></svg>
+              {widget.type==='video' ? '视频 · 等待连接' : '地图 · 等待连接'}</span>}
+        </div>)}
+      </div>
+    </section>}
+    <section className="device-overview__operation" aria-label={isGo2 ? '运行模式' : '设备实况'}>
+      <div className="device-overview__heading">
+        <span>{isGo2 ? '运行模式' : '设备实况'}</span>
+        <span className="device-overview__posture">{primary?.label || '状态'}：{posture}</span>
+        {isGo2 && safetyAction && <button type="button" className="btn btn--danger device-overview__stop"
+          disabled={offline || !connected} onClick={()=>onTransition(safetyAction)}>{safetyAction.label || '停止移动'}</button>}
+      </div>
+      {modeNodes.length>0 && <>
+        <div className="device-overview__mode-options" role="group" aria-label="运行模式">
+          {modeNodes.map(node=>{
+            const control=stateNodeControl(node,modeEdges);
+            const transition=control.transition;
+            const reason=transition ? '' : node.current ? node.view?.description || ''
+              : control.choices.find(edge=>edge.reason)?.reason || node.view?.description || control.reason;
+            return <button key={node.id} type="button" aria-pressed={node.current && !offline && !stale}
+              disabled={!transition || offline || stale || busy} title={reason || node.view?.description}
+              onClick={()=>{if(transition)onTransition(transition);}}>{node.label}</button>;
+          })}
+        </div>
+        <p className="device-overview__mode-description">{!offline && !stale
+          ? selectedMode?.view?.description || '等待设备同步运行模式' : '等待连接与最新设备状态'}</p>
+      </>}
+      {controls.length>0 && <div className="device-overview__controls">{controls.map(widget=>{
+        if(widget.type!=='joystick')return <details key={widget._index} className="device-overview__remote device-overview__control">
+          <summary>{widget.label || (['led_color','color_swatches'].includes(widget.type) ? '灯光控制' : '设备控制')}</summary>
+          <div className="device-overview__remote-body">{renderWidget(widget)}</div></details>;
+        const engaged=Object.keys(widget.enabled_when || {}).length>0
+          && Object.entries(widget.enabled_when).every(([key,value])=>Array.isArray(value)
+            ? value.includes(liveState[key]) : liveState[key]===value);
+        const entry=regions.flatMap(region=>(region.transitions || []).map(transition=>({region,transition})))
+          .find(({region,transition})=>transition.action===widget.enter_action
+            && liveState[region.state_field]===transition.src && stateRegionActive(region,regions,liveState));
+        const reason=entry ? stateActionReason(sm,entry.region,entry.transition,liveState,{offline,stale,busy,actor})
+          : '当前状态不可进入遥控';
+        return <details className="device-overview__remote" key={widget._index}>
+          <summary>遥控</summary>
+          <div className="device-overview__remote-body">
+            <button type="button" className={`btn${engaged ? ' btn--danger' : ''}`}
+              disabled={engaged ? offline : !!reason} title={engaged ? '停止移动并退出遥控' : reason}
+              onClick={()=>onTransition(engaged ? {action:widget.exit_action,params:{},label:'停止移动',safety:true}
+                : entry.transition)}>{engaged ? '退出遥控' : '进入遥控'}</button>
+            {renderWidget({...widget,states:[]})}
+            {!engaged && reason && <small>{reason}</small>}
+          </div>
+        </details>;
+      })}</div>}
+      {execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
+    </section>
+    {ordered.filter(widget=>widget.visible===false && !(nativeVelocity && widget.type==='joystick') && (!widget.states?.length
+      || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)))
+      .map(widget=><React.Fragment key={`background:${widget._index}`}>{renderWidget(widget)}</React.Fragment>)}
+  </section>;
+}
 
 function LampAssetsDrawer({ unitId, open, onClose }) {
   const { useEffect, useState } = React;
@@ -601,7 +940,7 @@ function DeviceManagementPanel({ open, onClose, title, children }) {
   </div>;
 }
 
-function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offline, connected, safetyAction, onSafety, isGo2, isLamp, actor, unitId, onGo2Settings, onLampSettings, onTraining, onCapabilities }) {
+function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offline, connected, safetyAction, onSafety, isGo2, isLamp, actor, unitId, onGo2Settings, onLampSettings, onCapabilities }) {
   return <DeviceManagementPanel open={open} onClose={onClose} title="管理">
       {safetyAction && <button type="button" className="btn btn--danger device-settings-safety"
         onClick={onSafety} disabled={offline || !connected}>{safetyAction.label}</button>}
@@ -620,9 +959,6 @@ function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offl
       {actor === 'admin' && isLamp && <button type="button" className="device-settings-go2" onClick={() => { onClose(); onLampSettings(); }}>
         <span><strong>人格与记忆</strong></span><Icon name="arrow" size={15}/>
       </button>}
-      {actor === 'admin' && <button type="button" className="device-settings-go2" onClick={() => { onClose(); onTraining(); }}>
-        <span><strong>设备规则</strong></span><Icon name="arrow" size={15}/>
-      </button>}
       <button type="button" className="device-settings-go2" onClick={() => { onClose(); onCapabilities(); }}>
         <span><strong>设备能力与技能</strong></span><Icon name="arrow" size={15}/>
       </button>
@@ -636,7 +972,7 @@ function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offl
 function DeviceCapabilitiesDrawer({ open, onClose, card }) {
   return <DeviceManagementPanel open={open} onClose={onClose} title="设备能力与技能">
       <div className="device-settings-capabilities">
-        <section><h3>可用于自动触发的观察</h3>
+        <section><h3>设备观察</h3>
           {card?.observations?.length ? card.observations.map(obs =>
             <p key={obs.id}><strong>{publicCapabilityText(obs.name) || '设备观察'}</strong><small>{obs.available === false ? '当前不可用 · ' : ''}{publicCapabilityText(obs.description) || '设备声明的观察条件'}</small></p>)
             : <p><small>该设备暂未声明自动触发条件。</small></p>}

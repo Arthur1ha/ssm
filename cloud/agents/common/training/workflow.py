@@ -48,7 +48,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     Reinvocation reads the same checkpoint and never replays completed steps.
     """
     from cloud.agents.common.training import service, store
-    from cloud.agents.common.training.catalog import catalog_for
+    from cloud.agents.common.training.catalog import catalog_for, capability_matches
 
     unit_id = prepared['unit_id']
     reference = prepared['training_ref']
@@ -62,7 +62,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     saver, ledger = FileCheckpointSaver(), FileEffectLedger()
     execution = replace(context, training_ref=reference, training_revision=revision,
                         training_overrides=prepared.get('training_overrides') or {},
-                        training_run_id=run_id)
+                        training_run_id=run_id,
+                        manual_behavior=prepared if prepared.get('transient') else context.manual_behavior)
 
     async def step(state: TeachingState) -> TeachingState:
         index = state.get('index', 0)
@@ -96,15 +97,18 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     raise ValueError('newer_user_goal')
                 if execution.expires_at and execution.expires_at <= time.time():
                     raise ValueError('execution_context_expired')
-            records = await invoke_blocking(store.list_records, unit_id, space_id=execution.space_id)
-            record = next((row for row in records if row['teaching_id'] == reference), None)
+            if prepared.get('transient'):
+                record = prepared['record']
+            else:
+                records = await invoke_blocking(store.list_records, unit_id, space_id=execution.space_id)
+                record = next((row for row in records if row['teaching_id'] == reference), None)
             if record is None or record['desired_status'] != 'enabled':
                 raise ValueError('training_not_enabled')
             if record['revision'] != revision:
                 raise ValueError('training_revision_changed')
             card = await invoke_blocking(service._target, unit_id, execution.space_id)
             catalog = catalog_for(card)
-            if record['capability_hash'] != catalog['hash']:
+            if not capability_matches(record, catalog):
                 raise ValueError('capability_changed')
             current = await _call(snapshot)
             resolved = service.resolve_training_step(

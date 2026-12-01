@@ -565,10 +565,24 @@ class ChatRequest(BaseModel):
     trace_id: str | None = None
     parent_run_id: str | None = None
     training: ApplyTraining | None = None
+    behavior_draft: dict | None = None
+    manual_behavior: dict | None = None
 
 
 def _training_context(req: ChatRequest, context: ExecutionContext) -> ExecutionContext:
     """Carry a versioned configuration through the authenticated HTTP adapter."""
+    if req.behavior_draft is not None or req.manual_behavior is not None:
+        from cloud.agents.common.training.board import prepare_manual, validate_draft
+        from cloud.go2.card import _build_go2_card
+        card = _build_go2_card()
+        try:
+            context = replace(context,
+                behavior_draft=validate_draft(req.behavior_draft, card, actor=context.actor)
+                    if req.behavior_draft is not None else None,
+                manual_behavior=prepare_manual(req.manual_behavior, card, context)
+                    if req.manual_behavior is not None else None)
+        except ValueError as exc:
+            raise HTTPException(422, detail=str(exc)) from exc
     if req.training is None:
         return context
     if req.training.unit_id != "go2":
@@ -628,6 +642,7 @@ async def go2_chat(req: ChatRequest, context: ExecutionContext = Depends(require
         fingerprint = hashlib.sha256(json.dumps({
             "message": req.message, "skill_id": req.skill_id, "params": req.params, "selection": selection,
             "training": req.training.model_dump() if req.training else None,
+            'manual_behavior': req.manual_behavior, 'behavior_draft': req.behavior_draft,
         }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
         async def run_task():
@@ -680,7 +695,7 @@ async def go2_task_status(task_id: str, context: ExecutionContext = Depends(requ
 async def go2_task_resume(task_id: str, req: ChatRequest,
                           context: ExecutionContext = Depends(require_service_context)):
     from cloud.agents.go2.graph import run_go2_loop
-    context = _normalize_context(context)
+    context = _training_context(req, _normalize_context(context))
     from dataclasses import asdict
     from cloud.api.intents import validate_training_selection
     selection = validate_training_selection(req.selection, asdict(context), unit_id="go2")

@@ -67,6 +67,16 @@ assert.equal(projected.stepSummaries[0].conditionText,'身体为站立');
 assert.equal(projected.stepSummaries[0].goalText,'已经坐下时跳过');
 assert.equal(context.window.trainingAssociationLabel(old,catalog),'看到（主人）');
 assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},catalog),true);
+assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},
+  {...catalog,compatible_hashes:['old'],added_transition_ids:['new-skill']}),false,
+  'A proven additive capability rollout must keep unchanged saved behaviors available');
+assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},
+  {...catalog,compatible_hashes:['old'],added_transition_ids:['sit']}),true,
+  'An old hash must never authorize a newly introduced transition');
+const visualRows = context.window.trainingTimeline([], [{proposal_id:'board-edit',unit_id:'go2',
+  source_kind:'visual_edit',source_text:'白板编辑',created_at:1}]);
+assert.equal(visualRows.length,1);
+assert.equal(visualRows[0].type,'rule','Visual edits create the original confirmation card without inventing a user utterance');
 const baseEvent = {type:'agent_progress',result_kind:'training',agent_id:'go2',teaching_id:'owner-sit',revision:2,version:2,
   run_id:'run-1',step_id:'run-1:0',step_index:0,transition_id:'sit',device_epoch:'connection-a',ts:100,
   sequence:0,fact_kind:'observation',observation_id:'vision.owner_recognized',observation_event_id:'appearance-1',as_of:99};

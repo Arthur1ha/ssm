@@ -16,7 +16,7 @@ import time
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.runner import invoke_blocking
-from cloud.agents.common.training.catalog import catalog_for
+from cloud.agents.common.training.catalog import catalog_for, capability_matches
 from cloud.agents.common.training.policy import training_event_candidates
 from cloud.agents.common.training.policy import validate_definition
 from cloud.agents.common.training.service import load_runtime, _emit
@@ -646,7 +646,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
         for record in list_records('go2', space_id=self._context.space_id):
             trigger = record['definition'].get('trigger') or {}
             if (record.get('desired_status') != 'enabled'
-                    or record.get('capability_hash') != catalog['hash']
+                    or not capability_matches(record, catalog)
                     or trigger.get('event_id') != 'vision.target_presence'):
                 continue
             try:

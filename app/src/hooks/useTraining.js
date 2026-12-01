@@ -68,8 +68,10 @@ function trainingRecordProjection(record, catalog) {
   }))};
 }
 function trainingNeedsConfirmation(record, catalog) {
+  const compatible = catalog?.compatible_hashes?.includes(record?.capability_hash)
+    && !trainingTransitionIds(record).some(id => catalog?.added_transition_ids?.includes(id));
   return !!(record.execution_reasons?.some(reason => reason.code === 'capability_changed')
-    || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash);
+    || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash && !compatible);
 }
 /* Every phase belongs to one exact rule version, connection, run and step.
  * A receipt cannot stand in for a camera observation or measured posture. */
@@ -391,7 +393,7 @@ function trainingTimeline(rows, proposals) {
   // training must not leave a stale, actionable card inside a cached transcript.
   const result = rows.filter(row => row.type !== 'rule');
   for (const proposal of proposals.filter(item => item.source_kind !== 'parameter_edit').sort((a,b) => a.created_at - b.created_at)) {
-    const sourceText = proposal.source_text || proposal.after?.source_text;
+    const sourceText = proposal.source_kind === 'visual_edit' ? null : proposal.source_text || proposal.after?.source_text;
     const id = `rule:${proposal.proposal_id}`;
     let anchor = proposal.source_run_id ? result.findIndex(row => row.type === 'user' && row.runId === proposal.source_run_id) : -1;
     if (anchor < 0 && sourceText) {
@@ -620,8 +622,72 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     await load(); if (allUnits.current.length) await loadAll();
     return saved;
   };
+  const setEnabled = async (record,enabled) => {
+    if (!canEdit) throw new Error('需要管理员操作');
+    const token=generation.current;
+    invalidateReads();
+    let saved;
+    try {
+      saved=await apiClient.request(`/api/training/${encodeURIComponent(record.teaching_id)}/enabled`,{
+        method:'PUT',body:{enabled,expected_revision:record.revision}});
+    } catch (e) {
+      if (e.status===409) {void load();throw new Error('教导已有新版本，请重新读取后操作');}
+      throw new Error(apiErrorText(e,'教导状态未确认，请重新读取后重试'));
+    }
+    if (!current(token)) return saved;
+    if (saved?.teaching_id!==record.teaching_id || saved.desired_status!==(enabled?'enabled':'disabled')
+        || !Number.isInteger(saved.revision) || saved.revision<=record.revision)
+      throw new Error('尚未取得教导状态回执，请重新读取后确认');
+    invalidateReads();
+    const apply=previous=>previous ? {...previous,records:(previous.records || []).map(item=>
+      item.teaching_id===saved.teaching_id?saved:item)}:previous;
+    snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
+    setAllRecords(previous=>previous.map(item=>item.teaching_id===saved.teaching_id?saved:item));
+    setActivities(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>id!==saved.teaching_id)));
+    setError('');void load();if(allUnits.current.length)void loadAll();
+    return saved;
+  };
+  const proposeDraft = async draft => {
+    if (!canEdit) throw new Error('需要管理员操作');
+    const catalog = snapshotValue.current?.catalog;
+    if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');
+    if (!draft?.definition?.steps?.length) throw new Error('请先连接事件与动作');
+    const token = generation.current;
+    // A visual edit proposes a full definition; it never uses the parameter
+    // shortcut, confirms a proposal, or starts a physical action.
+    const pending = proposals.find(item => item.proposal_id === draft.proposal_id && trainingProposalOpen(item));
+    const updating = pending ? pending.operation === 'update' : !!draft.teaching_id && draft.expected_revision > 0;
+    const body = {unit_id:unitId, operation:updating ? 'update' : 'create',
+      name:draft.name?.trim() || '新的教导', definition:draft.definition,
+      expected_revision:updating ? draft.expected_revision : 0,
+      capability_hash:catalog.hash,
+      ...(draft.layout ? {layout:draft.layout} : {}),
+      ...(updating ? {teaching_id:draft.teaching_id} : {}),
+      ...(pending ? {supersedes_proposal_id:pending.proposal_id} : {})};
+    invalidateReads();
+    let proposed;
+    try {
+      proposed = await apiClient.request('/api/training/board/proposals', {method:'POST', body});
+    } catch (error) {
+      const code = error.data?.detail?.code;
+      if (error.status === 409) {
+        void load();
+        throw new Error(code === 'capability_changed' ? '设备能力已变化，草案已保留，请重新读取能力后确认'
+          : '行为已有新版本，草案已保留，请重新载入后修改');
+      }
+      if (error.status === 422) throw new Error('编排尚不符合设备能力，请检查事件、动作顺序与参数');
+      throw new Error(apiErrorText(error, '编排提案未提交，请稍后重试'));
+    }
+    if (!current(token)) return proposed;
+    if (!proposed?.proposal_id || proposed.unit_id !== unitId) throw new Error('尚未取得编排提案，请重新读取后确认');
+    setProposals(previous => [...previous.map(item => item.proposal_id === draft.proposal_id
+      ? {...item,superseded:true,superseded_by:proposed.proposal_id} : item)
+      .filter(item => item.proposal_id !== proposed.proposal_id), proposed]);
+    setError('');
+    return proposed;
+  };
   return {catalog:snapshot?.catalog, records:snapshot?.records || [], allRecords,
-    catalogs,saveParameters,
+    catalogs,saveParameters,proposeDraft,setEnabled,
     activities,recentChange,
     edges:snapshot?.edge_annotations || [], proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};

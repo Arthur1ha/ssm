@@ -33,6 +33,7 @@ class ControlLease:
         self._owner_actor = ""
         self._expires_at = 0.0
         self._generation = 0
+        self._training_run_id = ''
         self._handoff_generation: int | None = None
         self._lock = threading.RLock()
 
@@ -50,6 +51,7 @@ class ControlLease:
             self._owner_session_id = ""
             self._owner_actor = ""
             self._expires_at = 0.0
+            self._training_run_id = ''
 
     def acquire(self, context: ExecutionContext, now: float | None = None) -> LeaseSnapshot:
         now = time.time() if now is None else now
@@ -64,7 +66,13 @@ class ControlLease:
             self._owner_session_id = context.session_id
             self._owner_actor = context.actor
             self._expires_at = now + self.ttl_s
-            self._generation += 1
+            # Internal navigation/relative-motion preparation belongs to the
+            # same ordered behavior lease. A different behavior or ordinary
+            # command still gets a new generation, including for this owner.
+            if not (same_owner and context.training_run_id
+                    and self._training_run_id == context.training_run_id):
+                self._generation += 1
+            self._training_run_id = context.training_run_id or ''
             return self._snapshot_unlocked()
 
     def heartbeat(self, context: ExecutionContext, now: float | None = None) -> LeaseSnapshot:
@@ -111,6 +119,7 @@ class ControlLease:
             self._owner_actor = ""
             self._expires_at = 0.0
             self._handoff_generation = None
+            self._training_run_id = ''
             return True
 
     def snapshot(self) -> LeaseSnapshot | None:

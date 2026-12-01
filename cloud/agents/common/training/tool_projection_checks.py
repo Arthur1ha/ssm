@@ -100,6 +100,24 @@ async def test_current_records_and_drafts_keep_definitions_identity_and_status_w
 
 
 @pytest.mark.asyncio
+async def test_chat_revises_visual_teaching_without_model_owned_layout(teaching_api):
+    env = teaching_api
+    layout = {'nodes': [{'id': 'behavior_start', 'field': 'ism', 'value': 'ON', 'x': 80, 'y': 120}],
+              'edges': [{'id': 'behavior_main', 'position': {'x': 200, 'y': 40}}]}
+    context = {'source_text': '准备阅读时使用紫色',
+               'behavior_draft': {'definition': env.definition, 'layout': layout}}
+    result = await tools.propose_training({'operation': 'create', 'unit_id': env.unit_id,
+        'name': '阅读灯光', 'definition': env.definition}, context, env.api)
+    assert env.requests[-1][2]['layout'] == layout
+    with store.partition_lock(env.unit_id, space_id='main') as partition:
+        pending = next(iter(partition['proposals'].values()))
+        assert pending['record']['layout']['nodes'] == layout['nodes']
+        assert pending['record']['definition']['steps'] == result['after']['definition']['steps']
+    assert 'layout' not in tools.ProposeTraining.model_json_schema()['properties']
+    assert 'layout' not in result['after'], 'Geometry is retained for the UI, not model-facing decision data.'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('flags,status', [
     ({'expired': True}, 'expired'), ({'cancelled': True}, 'cancelled'),
     ({'superseded_by': 'newer-draft'}, 'superseded'), ({'confirmed': True}, 'confirmed'),

@@ -276,7 +276,7 @@ async def propose_training(arguments, context, api_call):
     _preserve_event_request(args, context.get('proposal_attempts', []), snapshot['catalog'])
     selected_proposal = (selection or {}).get('proposal_id')
     supersedes = args.get('supersedes_proposal_id') or selected_proposal
-    previous_definition = None
+    previous_definition = (context.get('behavior_draft') or {}).get('definition')
     if selected_proposal and supersedes != selected_proposal:
         raise ValueError('selection_proposal_mismatch')
     if supersedes:
@@ -307,6 +307,10 @@ async def propose_training(arguments, context, api_call):
     if selection and selection.get('teaching_id') and args.get('teaching_id') != selection['teaching_id']:
         raise ValueError('selection_teaching_mismatch')
     payload = {k: v for k, v in args.items() if k != 'base_revision'}
+    # Geometry comes from the authenticated visual draft, never model arguments.
+    # Keep it with the same complete teaching when chat revises its steps.
+    if operation in ('create', 'update') and (context.get('behavior_draft') or {}).get('layout') is not None:
+        payload['layout'] = deepcopy(context['behavior_draft']['layout'])
     payload['capability_hash'] = snapshot['catalog']['hash']
     if operation == 'create':
         payload['expected_revision'] = 0
@@ -394,7 +398,8 @@ async def prepare_training_application(
         raise ValueError('training_revision_changed')
     if record.get('unit_id') != args['unit_id']:
         raise ValueError('training_target_mismatch')
-    if record.get('capability_hash') != snapshot['catalog']['hash']:
+    from cloud.agents.common.training.catalog import capability_matches
+    if not capability_matches(record, snapshot['catalog']):
         raise ValueError('capability_changed')
     if context.get('origin_kind', 'user_delegated') not in record['definition']['origins']:
         raise ValueError('training_origin_mismatch')

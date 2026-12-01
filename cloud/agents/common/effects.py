@@ -154,7 +154,7 @@ class FileEffectLedger:
             os.close(fd)
 
 
-    def annotate_execution(self, identity, metadata):
+    def annotate_execution(self, identity, metadata, *, delegated=False):
         """Reserve the device boundary in the already-authoritative effect row."""
         identity = self._identity(*identity)
         path, lock_path = self._paths(identity)
@@ -165,15 +165,18 @@ class FileEffectLedger:
             if row is None:
                 raise ValueError('effect_not_reserved')
             if row.get('execution') is not None:
-                raise ValueError('effect_device_boundary_already_reserved')
-            row['execution'] = {**metadata, 'reserved_at': time.time()}
+                if not delegated:
+                    raise ValueError('effect_device_boundary_already_reserved')
+                row['execution'].setdefault('delegated', []).append({**metadata, 'reserved_at': time.time()})
+            else:
+                row['execution'] = {**metadata, 'reserved_at': time.time()}
             self._write(path, row)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
     def completion_history(self, *, unit_id, transition_id, teaching_id, since,
-                           origin_kind, trigger_ref=None):
+                           origin_kind, trigger_ref=None, exclude_identity=None):
         """Rebuild completion facts from dispatch rows plus existing observations.
 
         Unknown pending, accepted and timed-out work cannot establish cooldown.
@@ -184,13 +187,15 @@ class FileEffectLedger:
             for path in self.root.glob('*.json'):
                 with path.open(encoding='utf-8') as source:
                     row = json.load(source)
+                if exclude_identity is not None and tuple(row['identity']) == tuple(exclude_identity):
+                    continue
                 execution = row.get('execution') or {}
-                if (execution.get('unit_id') != unit_id
-                        or execution.get('transition_id') != transition_id
-                        or teaching_id not in execution.get('teaching_ids', [])
-                        or execution.get('origin_kind') != origin_kind
-                        or (trigger_ref is not None and execution.get('trigger_ref') != trigger_ref)
-                        or execution.get('reserved_at', row['reserved_at']) < since):
+                matching = [item for item in [execution, *execution.get('delegated', [])]
+                    if item.get('unit_id') == unit_id and item.get('transition_id') == transition_id
+                    and teaching_id in item.get('teaching_ids', []) and item.get('origin_kind') == origin_kind
+                    and (trigger_ref is None or item.get('trigger_ref') == trigger_ref)
+                    and item.get('reserved_at', row['reserved_at']) >= since]
+                if not matching:
                     continue
                 identity = tuple(row['identity'])
                 observed = self._read(self._paths((*identity[:3], identity[3] + ':completion'))[0],

@@ -366,7 +366,7 @@ function App({ session, logout, refreshSession }) {
           suggestions={activityLog.every(e => e.type !== 'user') && !thinking && !currentActivity ? suggestions : []}
           beforeMessages={<>
           {agentsError && (
-            <div style={{ padding: '14px 16px 0' }}>
+            <div style={{ padding: '14px var(--page-gutter, 16px) 0' }}>
               <div className="inline-notice inline-notice--error" role="alert">
                 <span>{agentsError}</span>
                 <button className="btn" onClick={refreshAgents} disabled={loadingAgents}>

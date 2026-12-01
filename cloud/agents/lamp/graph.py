@@ -101,6 +101,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                           trace_id: str | None, parent_run_id: str | None,
                           deadline: float | None, selection: dict | None,
                           task_adapter=None) -> dict:
+    if context.manual_behavior:
+        context = replace(context, training_ref=context.manual_behavior['training_ref'],
+                          training_revision=context.manual_behavior['training_revision'])
     saver = FileCheckpointSaver()
     thread_id = thread_id_for(unit_id, context.session_id)
     previous = (load_run(run_id, context.session_id, unit_id,
@@ -183,13 +186,20 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             from cloud.agents.common.training.tools import prepare_training_application
             from cloud.agents.lamp.workflows.runtime import run_training_behavior
             try:
-                prepared = await prepare_training_application(params, context)
+                if context.manual_behavior:
+                    prepared = context.manual_behavior
+                    if (params['teaching_id'], params['revision']) != (
+                            prepared['training_ref'], prepared['training_revision']):
+                        raise ValueError('manual_behavior_mismatch')
+                else:
+                    prepared = await prepare_training_application(params, context)
             except ValueError as exc:
                 return {"result": "rejected", "error": str(exc)}
             if prepared["unit_id"] != unit_id:
                 return {"result": "rejected", "error": "training_target_mismatch"}
-            return await run_training_behavior(prepared, context,
+            result = await run_training_behavior(prepared, context,
                 run_id=run.run_id + ':' + step_id, agent=agent, dispatch=dispatch)
+            return {**result, 'final': True} if context.manual_behavior else result
         if name in {"list_training", "propose_training"}:
             from dataclasses import asdict
             from cloud.agents.common.training.tools import execute_training
@@ -266,6 +276,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                      lighting_only=lighting_only)
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
+        if context.behavior_draft:
+            from cloud.agents.common.training.board import draft_context
+            messages.insert(1, context_message(draft_context(context.behavior_draft)))
         return task_adapter.messages(messages, current) if task_adapter is not None else messages
 
     def prepare_emotion(current: GraphRun):

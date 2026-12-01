@@ -3,6 +3,7 @@ from copy import deepcopy
 import math
 
 from cloud.agents.common.training.models import Definition
+from cloud.agents.common.training.catalog import capability_matches
 from cloud.peers.gateway import _validate_schema
 
 
@@ -228,7 +229,7 @@ def training_event_candidates(event, records, catalog, facts, *, now) -> list[di
         definition = record['definition']
         trigger = definition['trigger']
         if (record.get('desired_status') != 'enabled' or record.get('loaded_revision') != record.get('revision')
-                or record.get('capability_hash') != catalog['hash'] or not trigger
+                or not capability_matches(record, catalog) or not trigger
                 or 'agent_autonomous' not in definition['origins'] or trigger['event_id'] != event.get('id')
                 or any((event.get('values') or {}).get(key) != value for key, value in trigger['where'].items())):
             continue

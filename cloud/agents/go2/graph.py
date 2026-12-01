@@ -87,6 +87,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                                allowed_tools: frozenset[str] | None,
                                tool_guard, task_context, publish_reply: bool, selection: dict | None,
                                task_adapter=None) -> dict:
+    if context.manual_behavior:
+        context = replace(context, training_ref=context.manual_behavior['training_ref'],
+                          training_revision=context.manual_behavior['training_revision'])
     # Resolve public requests before registering a run or claiming device work.
     # CHAT is an explicit conversation entry, not a missing hardware tool.
     initial_tool = task_adapter.initial_tool if task_adapter is not None else None
@@ -180,6 +183,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                                 space_id=context.space_id)
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
+        if context.behavior_draft:
+            from cloud.agents.common.training.board import draft_context
+            messages.insert(1, context_message(draft_context(context.behavior_draft)))
         if task_context is not None:
             messages.insert(1, context_message({"task_state": task_context()}))
         emit_agent_event("persona.loaded", trace_id=current.trace_id or current.run_id,
@@ -257,7 +263,13 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             from cloud.agents.common.training.tools import prepare_training_application
             from cloud.go2.service import run_training_behavior
             try:
-                prepared = await prepare_training_application(arguments, context)
+                if context.manual_behavior:
+                    prepared = context.manual_behavior
+                    if (arguments['teaching_id'], arguments['revision']) != (
+                            prepared['training_ref'], prepared['training_revision']):
+                        raise ValueError('manual_behavior_mismatch')
+                else:
+                    prepared = await prepare_training_application(arguments, context)
             except ValueError as exc:
                 return {"result": "rejected", "error": str(exc)}
             if prepared["unit_id"] != "go2":
@@ -269,7 +281,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 prepared, context, run_id=run.run_id + ':' + step_id,
                 **({"availability": training_availability} if training_availability is not None else {}))
             motion_unconfirmed = result.get('result') in {'accepted', 'executing', 'unknown', 'timeout'}
-            return result
+            return {**result, 'final': True} if context.manual_behavior else result
         if name in {"list_training", "propose_training"}:
             from dataclasses import asdict
             from cloud.agents.common.training.tools import execute_training

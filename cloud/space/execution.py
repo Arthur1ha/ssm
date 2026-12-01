@@ -44,6 +44,10 @@ class ExecutionContext:
     training_run_id: str | None = None
     # Issued by the authenticated user gateway, inherited by child tools.
     goal_revision: int = 0
+    # Authenticated visual input. These carry no permission or identity facts.
+    # manual_behavior is constructed by the server from a validated definition.
+    behavior_draft: dict | None = None
+    manual_behavior: dict | None = None
 
 
 SYSTEM_CONTEXT = ExecutionContext("system", "admin", True, origin_kind="system")

@@ -11,7 +11,7 @@ from typing import Callable
 from uuid import uuid4
 
 from pydantic import TypeAdapter
-from cloud.agents.common.training.catalog import catalog_for
+from cloud.agents.common.training.catalog import catalog_for, capability_matches
 from cloud.agents.common.training.models import (
     Identifier, LoadedRequest, ParameterEdit, Proposal, ProposalRequest, Record,
 )
@@ -89,7 +89,7 @@ def _target(unit_id, space_id):
 
 
 def _check_catalog(record, catalog):
-    if record['capability_hash'] != catalog['hash']:
+    if not capability_matches(record, catalog):
         raise TrainingError('capability_changed', 409)
     try:
         validate_definition(record['definition'], catalog)
@@ -175,7 +175,7 @@ def _preview(proposal, data, catalog):
         for inactive, code in ((cancelled, 'proposal_cancelled'), (superseded, 'proposal_superseded'), (expired, 'proposal_expired')):
             if inactive:
                 reasons.append({'code': code})
-        if record['capability_hash'] != catalog['hash']:
+        if not capability_matches(record, catalog):
             reasons.append({'code': 'capability_changed'})
         if (current['revision'] if current else 0) != proposal['request']['expected_revision']:
             reasons.append({'code': 'revision_conflict'})
@@ -206,7 +206,8 @@ def _preview(proposal, data, catalog):
 
 def propose(request: dict, session: dict, *, source_kind='conversation') -> dict:
     _session(session, admin=True)
-    req = ProposalRequest.model_validate(request).model_dump()
+    parsed = ProposalRequest.model_validate(request)
+    req = parsed.model_dump()
     source = session.get('training_source')
     if not isinstance(source, UserText) or source.session_id != session['session_id'] or not isinstance(source.text, str) or not source.text.strip() or len(source.text) > 4000:
         raise TrainingError('trusted_user_text_required')
@@ -214,6 +215,9 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
     catalog = catalog_for(card)
     if req['capability_hash'] != catalog['hash']:
         raise TrainingError('capability_changed', 409)
+    if req['layout'] is not None:
+        from cloud.agents.common.training.board import validate_layout
+        req['layout'] = validate_layout(req['layout'], card)
     now = _now()
     with store.partition_lock(req['unit_id'], space_id=session['space_id'], write=True) as data:
         previous = None
@@ -240,11 +244,17 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
             else:
                 record['definition'] = req['definition']
                 record['effect_text'] = req['effect_text']
+                if 'layout' in parsed.model_fields_set:
+                    record['layout'] = req['layout']
+                elif previous:
+                    record['layout'] = deepcopy(previous['record'].get('layout'))
         else:
             record = {'schema_version': 2, 'teaching_id': previous['record']['teaching_id'] if previous else 'trn_' + uuid4().hex,
                       'unit_id': req['unit_id'], 'space_id': session['space_id'], 'name': req['name'],
                       'effect_text': req['effect_text'],
                       'source_text': source.text, 'revision': 1, 'definition': req['definition'],
+                      'layout': req['layout'] if 'layout' in parsed.model_fields_set or not previous
+                                else deepcopy(previous['record'].get('layout')),
                       'desired_status': 'enabled', 'capability_hash': catalog['hash'],
                       'loaded_revision': None, 'history': [], 'created_at': now, 'updated_at': now}
         if req['operation'] != 'remove':
@@ -348,7 +358,7 @@ def confirm(proposal_id: str, expected_revision: int, session: dict, *, capabili
         if proposal_id in data['confirmed_proposals']:
             return deepcopy(data['confirmed_proposals'][proposal_id])
         catalog = catalog_for(_target(unit_id, session['space_id']))
-        if record['capability_hash'] != catalog['hash']:
+        if not capability_matches(record, catalog):
             raise TrainingError('capability_changed', 409)
         if proposal['request']['operation'] != 'remove':
             _check_catalog(record, catalog)
@@ -386,7 +396,8 @@ def update_parameters(teaching_id: str, request: dict, session: dict) -> dict:
         raise TrainingError('teaching_removed', 409)
     if current['revision'] != patch['expected_revision']:
         raise TrainingError('revision_conflict', 409)
-    if current['capability_hash'] != patch['capability_hash'] or catalog['hash'] != patch['capability_hash']:
+    if (not capability_matches(current, catalog)
+            or patch['capability_hash'] not in {current['capability_hash'], catalog['hash']}):
         raise TrainingError('capability_changed', 409)
     definition = deepcopy(current['definition'])
 
@@ -466,6 +477,9 @@ def update_parameters(teaching_id: str, request: dict, session: dict) -> dict:
         raise TrainingError('invalid_parameter_value', details=str(exc)) from exc
     if definition == current['definition']:
         return {**current, **_explain(current, catalog)}
+    # The explicit edit produces a new version against today's catalog. The
+    # old immutable version and its original fingerprint remain in history.
+    patch['capability_hash'] = catalog['hash']
     actions = []
     for step in definition['steps']:
         names = list(dict.fromkeys(catalog.get('presentation', {}).get('actions', {}).get(
@@ -538,7 +552,7 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
             reasons = []
             if record['desired_status'] != 'enabled':
                 reasons.append({'code': record['desired_status']})
-            if record['capability_hash'] != catalog['hash']:
+            if not capability_matches(record, catalog):
                 reasons.append({'code': 'capability_changed'})
             if not loaded:
                 reasons.append({'code': 'awaiting_load'})
@@ -685,6 +699,9 @@ def evaluate_execution(card, current, action, params, context, records, completi
         return result
     catalog = catalog_for(card)
     records = list(records)
+    manual = getattr(context, 'manual_behavior', None)
+    if manual and manual.get('transient') and manual.get('unit_id') == card['unit_id']:
+        records.append(manual['record'])
     try:
         selected, selected_index = _selected_application(records, card, catalog, current, action, params, context)
     except (TrainingError, ValueError) as exc:

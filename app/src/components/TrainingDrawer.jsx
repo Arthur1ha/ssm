@@ -24,19 +24,19 @@ function TrainingDrawer({unitId,training,onClose,agents}) {
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, []);
-  const visibleRecords = (agents ? allRecords || [] : records).filter(record => record.desired_status === 'enabled');
+  const visibleRecords = (agents ? allRecords || [] : records).filter(record => record.desired_status !== 'removed');
   const groups = agents ? agents.filter(agent => visibleRecords.some(record => record.unit_id === agent.unit_id))
     : [{unit_id:unitId}];
-  return <div className="training-overlay" onClick={onClose}><section ref={panelRef} className="management-dialog training-drawer" role="dialog" aria-modal="true" aria-label="设备规则" onClick={e => e.stopPropagation()}>
-    <header><h2>设备规则</h2><button type="button" className="icon-button" onClick={onClose} aria-label="关闭设备规则"><Icon name="x" size={16}/></button></header>
+  return <div className="training-overlay" onClick={onClose}><section ref={panelRef} className="management-dialog training-drawer" role="dialog" aria-modal="true" aria-label="教导管理" onClick={e => e.stopPropagation()}>
+    <header><h2>教导管理</h2><button type="button" className="icon-button" onClick={onClose} aria-label="关闭教导管理"><Icon name="x" size={16}/></button></header>
     <div className="training-drawer__body">
     {error && <p className="training-error" role="alert">{error}</p>}
-    {visibleRecords.length > 0 && <p className="training-drawer__intro">你在对话中教给设备的规则，可以随时修改或删除。</p>}
-    {!visibleRecords.length && <p className="asset-empty">{agents && !agents.length ? '添加设备后，直接在对话中告诉它你的要求。' : '还没有规则。直接在对话中告诉设备你希望它怎么做。'}</p>}
+    {visibleRecords.length > 0 && <p className="training-drawer__intro">查看教导参数、修改历史，或删除不再需要的教导。</p>}
+    {!visibleRecords.length && <p className="asset-empty">{agents && !agents.length ? '添加设备后，直接在对话中告诉它你的要求。' : '还没有教导。直接在对话中告诉设备你希望它怎么做。'}</p>}
     {groups.map(agent => <section key={agent.unit_id} className="training-device-group">
       {visibleRecords.length > 0 && <div className="training-device-group__heading">
         <h3>{getAgentDisplayName(agent.unit_id)}</h3>
-        <span>{visibleRecords.filter(record => record.unit_id === agent.unit_id || (!agents && !record.unit_id)).length} 条规则</span>
+        <span>{visibleRecords.filter(record => record.unit_id === agent.unit_id || (!agents && !record.unit_id)).length} 份教导</span>
       </div>}
       {visibleRecords.filter(record => record.unit_id === agent.unit_id || (!agents && !record.unit_id)).map(record => {
         const catalog=training.catalogs?.[record.unit_id || unitId] || training.catalog;

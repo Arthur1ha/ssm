@@ -94,7 +94,7 @@ function ChatInput({ onSend, busy, disabled, placeholder, focusKey, avatar }) {
 
   return (
     <div className={`chat-input${avatar ? ' chat-input--companion' : ''}`} style={{
-      flexShrink: 0, padding: '8px 12px',
+      flexShrink: 0, padding: '8px var(--page-gutter, 16px)',
       paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
       background: 'transparent',
     }}>

@@ -36,6 +36,47 @@ def _same_origin_asset(value: object, label: str) -> None:
         raise ValueError(f"{label} must be a same-origin absolute path")
 
 
+def _validate_velocity_control(transition: dict, transitions: list[dict]) -> None:
+    control = transition['velocity_control']
+    if (not transition.get('action') or not transition.get('training_disabled')
+            or transition.get('safety') or transition.get('composable_skill')
+            or transition.get('completion') != 'unavailable' or transition['src'] == transition['dst']):
+        raise ValueError('velocity_control requires a non-teachable physical entry')
+    if not isinstance(control, dict) or set(control) != {'action', 'prepare_action', 'stop_action', 'params_schema', 'directions'}:
+        raise ValueError('invalid velocity_control declaration')
+    if control['action'] != 'velocity':
+        raise ValueError('unsupported velocity_control action')
+    actions = {edge.get('action') for edge in transitions}
+    if any(not isinstance(control[key], str) or control[key] not in actions for key in ('prepare_action', 'stop_action')):
+        raise ValueError('velocity_control must reference declared preparation and stop actions')
+    schema, directions = control['params_schema'], control['directions']
+    if (not isinstance(schema, dict) or schema.get('type') != 'object'
+            or schema.get('additionalProperties') is not False
+            or set(schema.get('required', [])) != {'direction', 'speed'}
+            or not isinstance(schema.get('properties'), dict) or set(schema['properties']) != {'direction', 'speed'}):
+        raise ValueError('velocity_control requires direction/speed parameters')
+    direction, speed = schema['properties']['direction'], schema['properties']['speed']
+    if (not isinstance(direction, dict) or direction.get('type') != 'string'
+            or not isinstance(directions, dict) or not directions
+            or not isinstance(direction.get('enum'), list) or not direction['enum']
+            or any(not isinstance(key, str) or not key for key in direction['enum'])
+            or set(direction['enum']) != set(directions) or direction.get('default') not in directions):
+        raise ValueError('velocity_control direction choices must match declared vectors')
+    finite = lambda value: type(value) in (int, float) and math.isfinite(value)
+    if (not isinstance(speed, dict) or speed.get('type') != 'number'
+            or any(not finite(speed.get(key)) for key in ('minimum', 'maximum', 'default'))
+            or not 0 < speed['minimum'] <= speed['default'] <= speed['maximum']):
+        raise ValueError('velocity_control requires bounded speed and a valid default')
+    for vector in directions.values():
+        if (not isinstance(vector, dict) or set(vector) != {'vx', 'vy', 'vyaw', 'max_speed'}
+                or any(not finite(vector[key]) for key in vector)
+                or sum(vector[axis] != 0 for axis in ('vx', 'vy', 'vyaw')) != 1
+                or any(vector[axis] not in (-1, 0, 1) for axis in ('vx', 'vy', 'vyaw'))
+                or not speed['minimum'] <= vector['max_speed'] <= speed['maximum']
+                or speed['default'] > vector['max_speed']):
+            raise ValueError('velocity_control requires single-axis vectors and bounded directional speeds')
+
+
 def _validate_region(sm: dict) -> None:
     _required_string(sm.get("state_field"), "state_machine.state_field")
     if "diagram_group" in sm:
@@ -61,9 +102,19 @@ def _validate_region(sm: dict) -> None:
         for field in ("training_events", "training_fixed_params"):
             if field in transition and (not isinstance(transition[field], list) or any(not isinstance(item, str) or not item for item in transition[field])):
                 raise ValueError(f"transition.{field} must be a string array")
-        for field in ("graph_hidden", "safety", "available_only", "dispatch_only", "training_disabled"):
+        for field in ("graph_hidden", "safety", "available_only", "dispatch_only", "training_disabled", "composable_skill"):
             if field in transition and type(transition[field]) is not bool:
                 raise ValueError(f"transition.{field} must be a boolean")
+        if 'completion_state' in transition and transition['completion_state'] not in states:
+            raise ValueError('transition.completion_state must reference a declared state')
+        if 'skill_id' in transition:
+            _required_string(transition['skill_id'], 'transition.skill_id')
+        if any(field in transition for field in ('skill_id', 'completion_state')) and not transition.get('composable_skill'):
+            raise ValueError('skill completion metadata requires composable_skill')
+        if transition.get('composable_skill') and (not transition.get('skill_id')
+                or transition.get('completion') != 'task_result' or not transition.get('completion_state')
+                or transition.get('safety') or transition.get('training_disabled')):
+            raise ValueError('composable task requires its skill and real completion declaration')
         for field in ("availability_key", "completion", "trigger_condition", "event_label", "guard_label"):
             if field in transition:
                 _required_string(transition[field], f"transition.{field}")
@@ -71,6 +122,8 @@ def _validate_region(sm: dict) -> None:
             raise ValueError("transition.required_actor must be admin or visitor")
         if not transition.get("action") and any(field in transition for field in ("required_actor", "availability_key", "available_only", "dispatch_only")):
             raise ValueError("automatic transitions cannot declare action controls")
+        if 'velocity_control' in transition:
+            _validate_velocity_control(transition, sm['transitions'])
     for field in ("available_actions_field", "blocked_actions_field", "manual_available_actions_field",
                   "manual_blocked_actions_field", "execution_field", "last_execution_field", "freshness_field", "until_field"):
         if field in sm:
@@ -184,6 +237,8 @@ def normalize_card(payload: dict) -> dict:
     for skill in skills:
         if not isinstance(skill, dict):
             raise ValueError("skill must be an object")
+        if 'composable' in skill and type(skill['composable']) is not bool:
+            raise ValueError('skill.composable must be a boolean')
         if 'parameter_labels' in skill and (not isinstance(skill['parameter_labels'], dict)
                 or any(not isinstance(key, str) or not isinstance(value, str) or not value.strip()
                        for key, value in skill['parameter_labels'].items())):
@@ -211,6 +266,15 @@ def normalize_card(payload: dict) -> dict:
         if not isinstance(sm, dict):
             raise ValueError("state_machine must be an object")
         _validate_state_machine(sm)
+        by_skill = {skill['id']: skill for skill in skills}
+        for region in sm['regions']:
+            for edge in region['transitions']:
+                if not edge.get('composable_skill'):
+                    continue
+                skill = by_skill.get(edge['skill_id'])
+                if (skill is None or not skill.get('composable')
+                        or skill['invoke']['action'] != edge.get('action')):
+                    raise ValueError('composable transition must reference its declared public skill and action')
     for axis in card.get("modes", []):
         if not isinstance(axis, dict) or not isinstance(axis.get("options"), list):
             raise ValueError("mode axis requires options")

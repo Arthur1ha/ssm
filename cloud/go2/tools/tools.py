@@ -132,10 +132,15 @@ async def go2_navigate_to(name: str) -> dict:
             "error" if result["status"] == "failed" else result["status"], **result}
 
 
-async def go2_navigate_to_coordinate(x: float, y: float) -> dict:
+async def go2_navigate_to_coordinate(x: float, y: float,
+                                    localization_session_id: str | None = None) -> dict:
     if not go2.is_connected:
         raise RuntimeError("Go2 未连接")
     context = current_context()
+    if ((context.training_ref and not localization_session_id)
+            or localization_session_id is not None and localization_session_id != getattr(go2, '_odom_session_id', None)):
+        return {'result': 'blocked', 'error': 'localization_session_changed',
+                'message': '地图定位会话已变化，请重新设置此行为的坐标。'}
     control_lease.acquire(context)
     from cloud.go2.navigation.navigator import navigator
     result = await navigator.go_to_coordinate(x, y, owner_session_id=context.session_id)
@@ -221,7 +226,10 @@ async def go2_navigate_to_visible_target(target: str, decision_reason: str | Non
     if remaining is not None and remaining <= 0:
         return result
     with search_request(search_id, deadline, max_advance_m=remaining):
-        searched = await execute_tool('go2_find_object', {'target': target}, context=context)
+        parent_params = {'target': target, **({'decision_reason': decision_reason} if decision_reason is not None else {}),
+                         **({'max_advance_m': max_advance_m} if max_advance_m is not None else {})}
+        searched = await execute_tool('go2_find_object', {'target': target}, context=context,
+                                     training_parent=('VISUAL_NAVIGATE', parent_params))
     if max_advance_m is not None:
         searched = {**searched, 'max_advance_m': max_advance_m,
                     'arrived': searched.get('result') == 'ok' and searched.get('outcome') == 'nearby'}

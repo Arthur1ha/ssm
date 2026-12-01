@@ -1,0 +1,392 @@
+/* Editable behavior projections. Device Cards and the training catalog own all
+ * executable capabilities; positions and loose materials never become steps. */
+(function (root) {
+  'use strict';
+  const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
+  const unique = values => [...new Set(values)];
+  const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
+  const transition = (catalog, id) => (catalog?.transitions || []).find(item => item.id === id);
+  const endState = edge => edge?.completion_state || edge?.dst;
+  const stateKey = (field, value) => `${field}:${value}`;
+  const getRegions = card => card?.state_machine?.regions || [];
+  const primaryRegion = card => getRegions(card).find(region => region.id === card?.state_machine?.primary_region)
+    || getRegions(card).find(region => region.states?.length);
+  function stateSpec(card, catalog, field, value) {
+    const region = getRegions(card).find(item => item.state_field === field);
+    const view = region?.views?.[value] || {};
+    return {key: stateKey(field, value), field, value, region: region?.id,
+      label: view.label || catalog?.state_fields?.[field]?.labels?.[value] || value,
+      description: view.description || '', group: region?.label || catalog?.state_fields?.[field]?.label || ''};
+  }
+  // Nodes always reference Card states. An editing phase never supplies a
+  // physical state or a synthetic device event.
+  const isPhaseNode = () => false;
+  function admissionState(node) {
+    return node ? {field:node.field,value:node.value} : null;
+  }
+  function states(card, catalog) {
+    const region = primaryRegion(card);
+    if (!region) return [];
+    // The authoring view shows states users can connect with declared actions.
+    // Movement telemetry and transient action poses stay inside their skills.
+    const endpoints = new Set((catalog?.transitions || [])
+      .filter(edge=>edge.trainable && edge.action && edge.region===region.id)
+      .flatMap(edge=>[edge.src,endState(edge)]));
+    return (region.states || []).filter(value => endpoints.has(value))
+      .map(value => stateSpec(card,catalog,region.state_field,value));
+  }
+  function declaredTransition(card, edge) {
+    return getRegions(card).flatMap(region => region.transitions || []).find(item => item.id === edge?.id);
+  }
+  function capabilityLabel(card, catalog, edge) {
+    const declared = declaredTransition(card, edge);
+    const skill = (card?.skills || []).find(item => item.id === edge?.skill_id || item.invoke?.action === edge?.action);
+    return edge?.label || declared?.label || catalog?.presentation?.actions?.[edge?.action] || skill?.name || edge?.action || '能力待同步';
+  }
+  function schemaDefaults(schema, requiredOnly = true) {
+    const result = {};
+    for (const [key, field] of Object.entries(schema?.properties || {})) {
+      if (field.readOnly || field.const !== undefined) continue;
+      if (field.default !== undefined && (!requiredOnly || (schema.required || []).includes(key))) result[key] = copy(field.default);
+      else if ((schema.required || []).includes(key)) {
+        if (field.enum?.length) result[key] = field.enum[0];
+        else if (field.type === 'boolean') result[key] = true;
+      }
+    }
+    return result;
+  }
+  function stepFor(edge, params = {}, alternatives) {
+    const defaults={...schemaDefaults(edge.params_schema), ...copy(params)};
+    for (const key of edge.fixed_params || []) delete defaults[key];
+    return {transition_ids: alternatives || [edge.id], conditions: [], defaults, goal_state: null};
+  }
+  function stepEdges(step, catalog) {
+    return (step?.transition_ids || []).map(id => transition(catalog, id)).filter(Boolean);
+  }
+  function stepEnd(step, catalog) {
+    const edge = stepEdges(step, catalog)[0];
+    return edge ? {field: edge.state_field, value: endState(edge)} : null;
+  }
+  function capabilities(card, catalog) {
+    const grouped = new Map();
+    const declaredIds = new Set(getRegions(card).flatMap(region => region.transitions || []).map(edge => edge.id));
+    const order = new Map(getRegions(card).flatMap(region => region.transitions || []).map((edge, index) => [edge.id, index]));
+    const ordered = [...(catalog?.transitions || [])].sort((a, b) => (order.get(a.id) ?? 10000) - (order.get(b.id) ?? 10000));
+    for (const edge of ordered) {
+      if (!edge.trainable || !edge.action) continue;
+      const kind = edge.skill_id || edge.kind === 'skill' || !declaredIds.has(edge.id) ? 'skill' : 'action';
+      if(kind==='action' && edge.region!==primaryRegion(card)?.id)continue;
+      const key = `${kind}:${edge.action}:${JSON.stringify(edge.selector_params || {})}`;
+      if (!grouped.has(key)) grouped.set(key, {id: key, kind, label: capabilityLabel(card, catalog, edge),
+        action: edge.action, skill_id: edge.skill_id, transitions: [], schema: copy(edge.params_schema || {type: 'object', properties: {}}),
+        fixed: copy(edge.fixed_params || []),
+        bindings:Object.fromEntries(Object.entries(edge.params_schema?.properties || {}).filter(([key,spec])=>spec.readOnly && catalog?.bindings?.[key]!=null).map(([key])=>[key,catalog.bindings[key]])),
+        parameterLabels: catalog?.presentation?.parameters?.[edge.action] || {}});
+      grouped.get(key).transitions.push(edge);
+    }
+    // Use the same base projection for manual-only controls. The training
+    // catalog deliberately excludes these, but the device capability shelf
+    // must still explain every command available on the base board.
+    const controls=baseGraph(card,catalog);
+    for(const choice of controls.edges.flatMap(edge=>edge.alternatives || [])) {
+      if(choice.controlSpec.trainable)continue;
+      const key=`action:${choice.controlSpec.action}:${JSON.stringify(choice.controlSpec.selector_params || {})}`;
+      if(!grouped.has(key))grouped.set(key,{id:key,kind:'action',label:choice.label,
+        action:choice.controlSpec.action,manualOnly:true,transitions:[],schema:copy(choice.controlSpec.params_schema),
+        fixed:copy(choice.controlSpec.fixed_params || []),parameterLabels:catalog?.presentation?.parameters?.[choice.controlSpec.action] || {}});
+      grouped.get(key).transitions.push(copy(choice.controlSpec));
+    }
+    const all = [...grouped.values()];
+    // Named and coordinate navigation share one card, with a declared variant
+    // selector. Other navigation skills retain their own target semantics.
+    const navigation = all.filter(item => item.kind === 'skill' && item.transitions.some(edge => {
+      const skill = (card?.skills || []).find(row => row.id === edge.skill_id || row.invoke?.action === edge.action);
+      const keys = Object.keys(edge.params_schema?.properties || {});
+      return skill?.tags?.includes('navigation') && (keys.includes('name') || keys.includes('x') && keys.includes('y'));
+    }));
+    let entries = all;
+    if (navigation.length > 1) {
+      entries = all.filter(item => !navigation.includes(item));
+      entries.push({...navigation[0], id: 'group:navigation', label: '导航', variants: navigation.map(item=>({...item,variantLabel:'x' in (item.schema?.properties || {})?'坐标':'地点'}))});
+    }
+    const events = (catalog?.events || []).filter(event => (catalog?.transitions || []).some(edge => edge.trainable && edge.events?.includes(event.id)))
+      .map(event => {
+        const schema=copy(event.params_schema || {type:'object',properties:Object.fromEntries(Object.entries(event.fields || {}).map(([key,type])=>[key,{type}])),required:Object.keys(event.fields || {})});
+        for(const [key,field] of Object.entries(schema.properties || {}))if(field.type==='boolean' && ['detected','recognized'].includes(key))field.readOnly=true;
+        return {...copy(event),kind:'event',label:event.name || event.id,schema,
+          availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
+          parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
+      });
+    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户指令',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
+    for(const [predicate,label] of [['detected','看到'],['recognized','识别到']]) {
+      const family=events.filter(event=>event.fields?.[predicate]==='boolean' && event.id.startsWith('vision.'));
+      if(!family.length)continue;
+      family.forEach(event=>used.add(event.id));
+      eventCards.push({...family[0],id:`group:vision:${predicate}`,label,
+        available:family.some(event=>event.available!==false),
+        availabilityReason:family.every(event=>event.available===false)?family[0].availabilityReason:'',
+        variants:family.map(event=>({...event,variantLabel:event.label.replace(/^(看到|识别到)/,'') || event.label}))});
+    }
+    eventCards.push(...events.filter(event=>!used.has(event.id)));
+    return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
+  }
+  function eventDefaults(event) {
+    const where = schemaDefaults(event?.schema || event?.params_schema || {properties: {}}, false);
+    for (const [key, type] of Object.entries(event?.fields || {})) if (where[key] === undefined && type === 'boolean') where[key] = true;
+    return where;
+  }
+  function definitionFor(steps, trigger = null) {
+    return {steps: copy(steps), origins: trigger ? ['user_delegated', 'agent_autonomous'] : ['user_delegated'],
+      cooldown_s: null, trigger: copy(trigger), situation: null, emotion: null};
+  }
+  function optionsBetween(catalog, source, target, {base=false,states=null} = {}) {
+    if (!source || !target) return [];
+    const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
+      ? edge.dst : endState(edge);
+    return (catalog?.transitions || []).filter(edge => edge.trainable && edge.state_field === source.field
+      && edge.src === source.value && edge.state_field === target.field && destination(edge) === target.value);
+  }
+  function nodeFor(card, catalog, field, value, id, x, y) {
+    return {id, ...stateSpec(card, catalog, field, value), x, y};
+  }
+  function controlStates(card,catalog) {
+    const region=primaryRegion(card);if(!region)return [];
+    const transient=new Set((region.transitions || []).filter(edge=>edge.trigger==='action_completed').map(edge=>edge.src));
+    const endpoints=new Set();
+    for(const raw of region.transitions || []){
+      if(!raw.action || raw.safety || transient.has(raw.src))continue;
+      const spec=transition(catalog,raw.id),target=spec?endState(spec):raw.completion_state || raw.dst;
+      endpoints.add(raw.src);
+      // A finite task enters its declared physical state before reaching its
+      // completion state. Keep both stable endpoints available to the board.
+      for(const value of [raw.dst,target])if(value && !transient.has(value))endpoints.add(value);
+    }
+    return (region.states || []).filter(value=>!transient.has(value) && endpoints.has(value))
+      .map(value=>stateSpec(card,catalog,region.state_field,value));
+  }
+  function baseGraph(card, catalog) {
+    const specs=controlStates(card,catalog);
+    const nodes=specs.map((spec,index)=>({...spec,id:`base_${index}`,x:100+index*220,y:230}));
+    const region=primaryRegion(card),groups=new Map();
+    for(const raw of region?.transitions || []){
+      // Safety actions stay available through the independent stop control.
+      if(!raw.action || raw.safety)continue;
+      if(raw.action==='EnterMoveControl')continue; // Prepared by the native velocity control.
+      // Velocity refreshes and stop requests are data/control operations, not
+      // another editable movement event. Real stop feedback supplies the return.
+      if(raw.src==='moving' && raw.dst==='moving' && ['Move','StopMove'].includes(raw.action))continue;
+      const completion=(region.transitions || []).find(edge=>edge.src===raw.dst && edge.trigger==='action_completed');
+      const spec=copy(transition(catalog,raw.id)) || {id:raw.id,action:raw.action,src:raw.src,dst:raw.dst,
+        completion_state:raw.completion_state || completion?.dst || raw.dst,region:region.id,state_field:region.state_field,
+        params_schema:copy((card?.skills || []).find(skill=>skill.invoke?.action===raw.action)?.params_schema || {type:'object',properties:{},additionalProperties:false}),fixed_params:raw.training_fixed_params || [],
+        selector_params:Object.fromEntries((raw.training_fixed_params || []).map(key=>[key,raw.params?.[key]])),trainable:false};
+      if(raw.velocity_control){
+        spec.params_schema=copy(raw.velocity_control.params_schema);
+        spec.trainable=false;
+      }
+      // The base graph explains the command's physical destination. The
+      // completion state remains inside the original teaching definition for
+      // chaining, and is only a display fallback for compact transient poses.
+      const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst)
+        || nodes.find(node=>node.value===endState(spec));
+      if(!source || !target)continue;
+      const params={...schemaDefaults(spec.params_schema),...copy(raw.params || {})};
+      for(const [key,field] of Object.entries(spec.params_schema?.properties || {}))
+        if(field.readOnly && catalog?.bindings?.[key]!=null)params[key]=catalog.bindings[key];
+      const choice={id:raw.id,label:capabilityLabel(card,catalog,spec),controlTransition:copy(raw),controlSpec:copy(spec),controlParams:params,
+        definition:spec.trainable?definitionFor([stepFor(spec,params)]):null,via:[]};
+      const key=`${source.id}:${target.id}`;
+      if(!groups.has(key))groups.set(key,{...copy(choice),id:`base_edge_${groups.size}`,source:source.id,target:target.id,
+        name:choice.label,alternatives:[],base:true,dirty:false});
+      groups.get(key).alternatives.push(choice);
+    }
+    for(const edge of groups.values()){
+      const native=edge.alternatives.find(choice=>choice.controlTransition.velocity_control);
+      if(!native)continue;
+      Object.assign(edge,copy(native),{id:edge.id,source:edge.source,target:edge.target,name:native.label,
+        alternatives:[native,...edge.alternatives.filter(choice=>choice!==native)]});
+    }
+    // Device feedback explains a physical return path, never an editable
+    // event/action card. A command already represents a shared direction.
+    const links=(region?.transitions || []).filter(raw=>!raw.action && !raw.safety).flatMap(raw=>{
+      const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst);
+      if(!source || !target || groups.has(`${source.id}:${target.id}`))return [];
+      return [{id:`base_link_${raw.id}`,source:source.id,target:target.id,label:raw.label,
+        observationTransition:copy(raw),readOnly:true}];
+    });
+    return {nodes,edges:[...groups.values()],links,materials:[],kind:'base',dirty:false};
+  }
+  function restoreLayout(graph, layout) {
+    if (!layout || !Array.isArray(layout.nodes)) return graph;
+    const finite=value=>typeof value==='number' && Number.isFinite(value) && Math.abs(value)<=100000;
+    const sides=new Set(['top','right','bottom','left']);
+    for (const node of graph.nodes) {
+      const saved=layout.nodes.find(item=>item.id===node.id && item.field===node.field && item.value===node.value);
+      if (saved && finite(saved.x) && finite(saved.y)) {node.x=saved.x;node.y=saved.y;}
+    }
+    for (const edge of graph.edges) {
+      const saved=Array.isArray(layout.edges) && layout.edges.find(item=>item.id===edge.id);
+      if (!saved) continue;
+      if (sides.has(saved.sourcePort)) edge.sourcePort=saved.sourcePort;
+      if (sides.has(saved.targetPort)) edge.targetPort=saved.targetPort;
+      if (['left','right'].includes(saved.inputSide)) edge.inputSide=saved.inputSide;
+      if (['left','right'].includes(saved.outputSide) && saved.outputSide!==edge.inputSide) edge.outputSide=saved.outputSide;
+      if (saved.position && finite(saved.position.x) && finite(saved.position.y)) edge.position=copy(saved.position);
+    }
+    return graph;
+  }
+  function graphFromRecord(card, catalog, record) {
+    const definition = copy(record?.definition || record?.after?.definition);
+    if (!definition?.steps?.length) return baseGraph(card, catalog);
+    const nodes = [], via = [];
+    const firstEdges=stepEdges(definition.steps[0],catalog);
+    const first=firstEdges.find(edge=>edge.state_field===record?.display_source?.field && edge.src===record?.display_source?.value) || firstEdges[0];
+    if (!first) return {nodes:[],materials:[],kind:record?.proposal_id && !record?.confirmed?'proposal':'saved',dirty:false,
+      error:'教导中的能力已变化，请展开动作重新选择。',
+      edges:[{id:'behavior_main',source:null,target:null,via:[],definition,
+        name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
+        ...recordIdentity(record),base:false,dirty:false}]};
+    let current = nodeFor(card,catalog,first.state_field,first.src,'behavior_start',120,230);
+    const sources=new Map();
+    for (const edge of firstEdges) {
+      const spec=stateSpec(card,catalog,edge.state_field,edge.src);
+      sources.set(stateKey(spec.field,spec.value),{field:spec.field,value:spec.value,label:spec.label});
+    }
+    current.sourceAlternatives=[...sources.values()];
+    nodes.push(current);
+    for (const [index,step] of definition.steps.entries()) {
+      const edge=stepEdges(step,catalog)[0];
+      if (!edge) continue;
+      const last=nodes[nodes.length-1];
+      if (current.field!==edge.state_field || current.value!==endState(edge) || last!==current) {
+        current=nodeFor(card,catalog,edge.state_field,endState(edge),`behavior_step_${index}`,last.x+220,230);
+        nodes.push(current);via.push(current.id);
+      }
+    }
+    if (via[via.length-1]===current.id) via.pop();
+    const graph={nodes,materials:[],kind:record?.proposal_id && !record?.confirmed?'proposal':'saved',dirty:false,
+      edges:[{id:'behavior_main',source:nodes[0].id,target:current.id,via,definition,
+        name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
+        ...recordIdentity(record),base:false,dirty:false}]};
+    return restoreLayout(graph,record?.layout || record?.after?.layout);
+  }
+  function recordIdentity(record) {
+    return {teaching_id:record?.teaching_id || record?.after?.teaching_id,
+      revision:record?.revision || record?.after?.revision,
+      expected_revision:record?.confirmed ? record?.after?.revision ?? record?.revision ?? 0
+        : record?.expected_revision ?? record?.revision ?? record?.after?.revision ?? 0,
+      proposal_id:record?.confirmed || record?.cancelled || record?.superseded || record?.expired ? undefined : record?.proposal_id};
+  }
+  function compatibleStep(group, previous, params = {}) {
+    if(group?.manualOnly)return null;
+    let selected = group?.transitions || [];
+    if (previous) selected = selected.filter(edge => edge.state_field !== previous.field || edge.src === previous.value);
+    if (!selected.length) return null;
+    const first = selected[0];
+    selected = selected.filter(edge => edge.state_field === first.state_field && edge.action === first.action
+      && JSON.stringify(edge.selector_params) === JSON.stringify(first.selector_params));
+    return stepFor(first,{...(group.bindings || {}),...params}, selected.map(edge => edge.id));
+  }
+  function appendStep(definition, group, params, catalog) {
+    const end = stepEnd(definition.steps[definition.steps.length - 1], catalog);
+    const step = compatibleStep(group, end, params);
+    if (!step) throw new Error('这个动作无法从上一步的结束状态接续，请先加入所需的姿态动作。');
+    return {...copy(definition), steps: [...copy(definition.steps), step]};
+  }
+  function setTrigger(definition, event, where, catalog) {
+    if(event?.manual || event?.id==='manual')event=null;
+    const first = stepEdges(definition.steps[0], catalog);
+    if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
+    const result = copy(definition);
+    result.trigger = event ? {event_id: event.id, where: copy(where || eventDefaults(event))} : null;
+    if (event && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
+    return result;
+  }
+  function parameterIssues(schema, params, fixed = {}, prefix = '') {
+    const issues = [];
+    const merged = {...fixed, ...params};
+    for (const key of schema?.required || []) if (merged[key] === undefined || merged[key] === '') issues.push(schema.properties?.[key]?.readOnly
+      ? '请先连接并等待定位后设置坐标。' : `${prefix}${schema.properties?.[key]?.title || key}需要填写`);
+    for (const [key, value] of Object.entries(merged)) {
+      const field = schema?.properties?.[key];
+      if (!field) { if (schema?.additionalProperties === false) issues.push(`${prefix}${key}不是当前能力参数`); continue; }
+      const label = field.title || key;
+      if ((field.type === 'number' || field.type === 'integer') && (typeof value !== 'number' || !Number.isFinite(value)
+          || field.type === 'integer' && !Number.isInteger(value))) issues.push(`${prefix}${label}需要有效数字`);
+      else if (typeof value === 'number' && (field.minimum != null && value < field.minimum || field.maximum != null && value > field.maximum
+          || field.exclusiveMinimum != null && value <= field.exclusiveMinimum
+          || field.exclusiveMaximum != null && value >= field.exclusiveMaximum)) issues.push(`${prefix}${label}超出允许范围`);
+      else if (field.type === 'string' && (typeof value !== 'string' || field.minLength != null && value.length < field.minLength || field.maxLength != null && value.length > field.maxLength)) issues.push(`${prefix}${label}格式不正确`);
+      else if (field.type === 'boolean' && typeof value !== 'boolean') issues.push(`${prefix}${label}需要选择是或否`);
+      if (field.enum && !field.enum.includes(value)) issues.push(`${prefix}${label}需要选择有效选项`);
+    }
+    return unique(issues);
+  }
+  function definitionIssues(definition, catalog) {
+    if (!definition?.steps?.length) return ['请添加要执行的动作或技能。'];
+    const issues = [], known = {};
+    if (definition.steps.length > 12) issues.push('一条行为最多包含 12 个步骤。');
+    for (const [index, step] of definition.steps.entries()) {
+      const edges = stepEdges(step, catalog);
+      if (!edges.length || edges.length !== step.transition_ids.length || edges.some(edge => !edge.trainable)) {
+        issues.push(`第 ${index + 1} 步的能力已变化，请重新选择。`); continue;
+      }
+      const first = edges[0];
+      const parameters=step.defaults || {},properties=first.params_schema?.properties || {};
+      if(properties.direction && properties.distance_m && properties.angle_deg) {
+        const turning=String(parameters.direction || '').startsWith('turn_');
+        if(parameters[turning?'angle_deg':'distance_m']==null)issues.push(`第 ${index+1} 步：请填写${turning?'转向角度':'移动距离'}。`);
+        if(parameters[turning?'distance_m':'angle_deg']!=null)issues.push(`第 ${index+1} 步：平移距离与转向角度不能同时填写。`);
+      }
+      if (known[first.state_field] && !edges.some(edge => edge.src === known[first.state_field]) && step.goal_state !== known[first.state_field]) issues.push(`第 ${index + 1} 步无法从上一步的结束状态接续。`);
+      for (const edge of edges) issues.push(...parameterIssues(edge.params_schema, step.defaults || {}, edge.selector_params || {}, `第 ${index + 1} 步：`));
+      if (index === 0 && definition.trigger && edges.some(edge => !edge.events?.includes(definition.trigger.event_id))) issues.push('当前首步骤不支持所选事件。');
+      known[first.state_field] = endState(first);
+    }
+    if (definition.trigger) {
+      const event = (catalog?.events || []).find(item => item.id === definition.trigger.event_id);
+      if (!event) issues.push('触发事件已变化，请重新选择。');
+      else {
+        const schema = event.params_schema || {properties: Object.fromEntries(Object.entries(event.fields || {}).map(([key, type]) => [key, {type}])), required: Object.keys(event.fields || {})};
+        issues.push(...parameterIssues(schema, definition.trigger.where || {}, {}, '事件：'));
+      }
+    }
+    return unique(issues);
+  }
+  function stepGroup(card, catalog, step) {
+    const edge = stepEdges(step, catalog)[0];
+    if (!edge) return null;
+    const items = capabilities(card, catalog);
+    return [...items.actions, ...items.skills].flatMap(item => item.variants || [item])
+      .find(item => item.transitions.some(row => row.id === edge.id));
+  }
+  function replaceStep(definition, index, group, params, catalog) {
+    const result = copy(definition);
+    const previous = index ? stepEnd(result.steps[index - 1], catalog) : null;
+    const step = compatibleStep(group, previous, params);
+    if (!step) throw new Error('这个动作无法接续前一步。');
+    // Selecting a different action is an explicit structural edit. Old guards
+    // remain user constraints; an old explicit posture goal must not migrate.
+    step.conditions = copy(result.steps[index].conditions || []);
+    result.steps[index] = step;
+    return result;
+  }
+  function edgePayload(edge, catalog) {
+    if(edge?.readOnly || edge?.observation)return {definition:null,name:edge.name,dirty:false,complete:false,
+      readOnly:true,issues:['这是设备真实反馈，只用于展示状态变化。']};
+    const issues = definitionIssues(edge?.definition, catalog);
+    return {definition: copy(edge?.definition), name: edge?.name || '新的教导',
+      teaching_id: edge?.teaching_id, revision: edge?.revision,
+      expected_revision: edge?.expected_revision ?? edge?.revision ?? 0,
+      proposal_id: edge?.proposal_id, supersedes_proposal_id: edge?.proposal_id,
+      transition_id: edge?.definition?.steps?.[0]?.transition_ids?.[0],
+      dirty: !!edge?.dirty, complete: !issues.length, issues};
+  }
+  const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
+    isPhaseNode,admissionState,restoreLayout,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, definitionFor,
+    optionsBetween, nodeFor, controlStates, baseGraph, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
+    parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
+  root.BehaviorDraft = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);

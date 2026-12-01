@@ -44,7 +44,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ToolSpec("go2_status", "查询设备连接和姿态", _schema({}), timeout_s=3),
         ToolSpec("go2_tag_location", "保存当前地点名称", _schema({"name": _string(minLength=1)}, ("name",)), persists=True, timeout_s=5),
         ToolSpec("go2_navigate_to", "导航到已保存的命名地点", _schema({"name": _string(minLength=1)}, ("name",)), motion=True, timeout_s=70, result_rule="device"),
-        ToolSpec("go2_navigate_to_coordinate", "导航到当前 odom 会话内的临时坐标", _schema({"x": {"type": "number"}, "y": {"type": "number"}}, ("x", "y")), motion=True, timeout_s=70, result_rule="device"),
+        ToolSpec("go2_navigate_to_coordinate", "导航到当前 odom 会话内的临时坐标；编排必须绑定目录中的 localization_session_id，重连后重新设置坐标", _schema({"x": {"type": "number"}, "y": {"type": "number"}, "localization_session_id": _string(minLength=1, maxLength=128, readOnly=True)}, ("x", "y")), motion=True, timeout_s=70, result_rule="device"),
         ToolSpec("go2_navigate_to_visible_target", "接近当前画面中的目标，target保留具体物品及位置特征。工具自行定位、导航、停稳并复核；仅ok且复核通过才确认安全接近，不表示触碰或精确到达。max_advance_m可限制本次推进米数，arrived=false仅是进展，arrived=true才表示抵达。目标测距不可用时工具可自行降级找物并保留原始回执；outcome=nearby、found=true且stop.result=ok确认已在附近，不表示精确测距。decision_reason可说明本轮观察为何支持候选，游戏中须提供，依据进过程详情，无需额外发言。未知或受阻结果不通过其他移动工具绕过，按原任务查询。", _schema({"target": _string(minLength=1, maxLength=100), "decision_reason": _string(minLength=1, maxLength=300), "max_advance_m": _number(exclusiveMinimum=0)}, ("target",)), motion=True, timeout_s=SEARCH_TOOL_TIMEOUT_S, result_rule="device"),
         ToolSpec("go2_find_object", "在当前定位会话地图的可达范围内寻找target所述地面物品并走到附近，遵守已有范围边界。工具自行选择观察点、靠近和停稳复核，无需用户提供房间名称、坐标或执行步长；仅用户明确指定且无法确定房间时澄清。outcome区分未启动not_started、暂未识别not_seen、见过但未接近seen_not_reached、已接近nearby；nearby且found=true、stop.result=ok表示已在同一目标附近，不代表精确测距或可以触碰。未检查区域不能据此断言没有目标。按message报告实际受阻原因，终态后不承诺自动继续搜索。", _schema({"target": _string(minLength=1, maxLength=100)}, ("target",)), roles=("admin", "visitor"), motion=True, timeout_s=SEARCH_TOOL_TIMEOUT_S, result_rule="device"),
         ToolSpec("go2_push_cargo", "同一货物的观察、接近与明确推送，operation为assess（默认）、approach或push。有目的地时先assess取得当前观察，再由本Go2 Graph判断：货物已在身前且目标大致在可推送方向就push；尚远才approach；只有明显会推偏时才用现有go2_move做必要的相对转向或平移，完成并停稳后push。不要追视觉估算的世界坐标，不要求精确共线，不为几厘米误差重复换位。工具不自动追加转向、横移或站位导航。assess仅观察并返回assessed/final=false；approach按当前观察建议距离接近并停稳，返回approached/final=false；接近后再assess判断能否推，已经接近不重复approach。调整动作使用final=false继续原目标；明确push沿用本单观察及真实调整回执，直接向前推，不强制再观察，不因货物贴近画面底部、裁切或地面接触处不可见而后退或拒绝。首次雷达优先，失败才降级视觉，整单固定定位来源；货物与目的地由执行器绑定，措辞变化或参数省略不更换对象。接近和普通调整沿用完整共享地图避障；仅明确推送由执行器关闭机载避障并读回确认，在该前进步骤跳过云端地图障碍拦截，结束恢复原设置，模型不得声明避障开关。cargo保留货物位置与外观；用户指定目的地时必须传destination，省略destination保留基础推物测试。distance_m省略时按本次观察估算，明确提供时保留请求距离。directional_push_attempted=true、confirmation=directional_move_and_stop且stop.result=ok表示方向推送尝试完成，应结束，不追加后退复查或重推；这不证明货物位移或送达。delivered=true且confirmation=cargo_near_destination_and_stopped才确认原本就在目的地附近；motion_performed=false表示本次未移动。受阻保留原原因，未知结果按原request_id核对，不换ID重发。", _schema({"cargo": _string(minLength=1, maxLength=150), "destination": _string(minLength=1, maxLength=150), "distance_m": _number(exclusiveMinimum=0), "operation": _string(enum=["assess", "approach", "push"], default="assess")}, ("cargo",)), motion=True, timeout_s=240, result_rule="device"),
@@ -135,18 +135,28 @@ CARD_SKILLS = {
         "name": "导航到命名地点",
         "tags": ["navigation", "robot"],
         "invoke": {"action": "NAVIGATE"},
+        "composable": True,
+    },
+    "go2_navigate_coordinate": {
+        "tool_name": "go2_navigate_to_coordinate",
+        "name": "导航到当前地图坐标",
+        "tags": ["navigation", "robot"],
+        "invoke": {"action": "NAVIGATE_COORDINATE"},
+        "composable": True,
     },
     "go2_visual_navigate": {
         "tool_name": "go2_navigate_to_visible_target",
         "name": "视觉目标导航",
         "tags": ["navigation", "vision", "motion", "robot"],
         "invoke": {"action": "VISUAL_NAVIGATE"},
+        "composable": True,
     },
     "go2_find_object": {
         "tool_name": "go2_find_object",
         "name": "单房间找物并接近",
         "tags": ["search", "navigation", "vision", "motion", "robot"],
         "invoke": {"action": "FIND_OBJECT"},
+        "composable": True,
     },
     "go2_recognize_person": {
         "tool_name": "go2_recognize_person",
@@ -159,6 +169,7 @@ CARD_SKILLS = {
         "name": "按距离移动或按角度转向",
         "tags": ["motion", "robot"],
         "invoke": {"action": "MOVE"},
+        "composable": True,
     },
     "go2_observe": {
         "tool_name": "go2_observe",
@@ -209,6 +220,8 @@ def get_card_skill(skill_id: str) -> dict | None:
         if spec is None:
             raise RuntimeError(f"Card skill {skill_id} references missing tool {tool_name}")
         result["params_schema"] = deepcopy(spec.params_schema)
+        if skill_id == 'go2_navigate_coordinate':
+            result['params_schema']['required'].append('localization_session_id')
         result["description"] = spec.description
     return result
 

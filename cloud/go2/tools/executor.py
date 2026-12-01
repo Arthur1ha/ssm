@@ -157,7 +157,8 @@ def check_direct_motion(command: str | None, params: dict, context: ExecutionCon
             session_tasks.cancel(previous.owner_session_id)
 
 
-async def _training_preflight(command, params, context, *, reserve=False, dispatch_only=False):
+async def _training_preflight(command, params, context, *, reserve=False, dispatch_only=False,
+                              delegated=False):
     if command == 'StopMove' or (command == 'LIFE' and params.get('action') == 'stop_explore'):
         return {'allowed': True, 'params': params, 'training_refs': [], 'reasons': [], 'transition_id': None}
     from cloud.agents.common.effects import current_effect
@@ -186,13 +187,16 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                     unit_id='go2', transition_id=transition_id,
                     teaching_id=record['teaching_id'], since=service.teaching_baseline(record),
                     origin_kind=context.origin_kind,
-                    trigger_ref=record['teaching_id'] if record['definition']['trigger'] else None)
+                    trigger_ref=record['teaching_id'] if record['definition']['trigger'] else None,
+                    exclude_identity=effect[1])
             checked = service.evaluate_execution(
                 card, current, command, params, context, data['records'].values(), history,
                 state_fresh=(bool(go2.is_connected) if command == 'LIFE' else fresh_body))
             if checked['allowed'] and reserve:
                 if command != 'LIFE':
-                    check_direct_motion(command, checked['params'], context, dispatch_only=dispatch_only)
+                    check_direct_motion(command if command in ACTIONS else 'Move',
+                                        checked['params'] if command in ACTIONS else {}, context,
+                                        dispatch_only=dispatch_only)
                 if checked['training_refs']:
                     if effect is None:
                         raise ValueError('training_effect_identity_missing')
@@ -201,7 +205,7 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                         'teaching_ids': [ref['teaching_id'] for ref in checked['training_refs']],
                         'origin_kind': context.origin_kind, 'session_id': context.session_id,
                         'trigger_ref': context.trigger_ref, 'request_params': params,
-                        'dispatch_params': checked['params']})
+                        'dispatch_params': checked['params']}, **({'delegated': True} if delegated else {}))
             return checked
 
 
@@ -343,7 +347,7 @@ def normalize_result(name: str, raw: object) -> dict:
     if isinstance(raw, dict):
         result = dict(raw)
         status = result.get("result", "error")
-        if status not in {"ok", "accepted", "executing", "blocked", "rejected", "timeout", "cancelled", "error", "needs_clarification", "disabled"}:
+        if status not in {"ok", "accepted", "executing", "unknown", "blocked", "rejected", "timeout", "cancelled", "error", "needs_clarification", "disabled"}:
             result["result"] = "error"
             result["error"] = "unknown_result_status"
         return result
@@ -358,7 +362,8 @@ def normalize_result(name: str, raw: object) -> dict:
 
 async def execute_tool(name: str, params: dict | None = None, *, context: ExecutionContext | None = None,
                        request_id: str | None = None,
-                       observation_after: float | None = None) -> dict:
+                       observation_after: float | None = None,
+                       training_parent: tuple[str, dict] | None = None) -> dict:
     context = context or current_context()
     spec = get_tool_spec(name)
     if spec is None:
@@ -382,6 +387,40 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
                 from cloud.go2.service import prepare_user_interaction
                 await prepare_user_interaction(context)
             check_motion_preconditions(name, params, context)
+            from cloud.go2.tools.registry import CARD_SKILLS
+            action = next(((skill.get('invoke') or {}).get('action')
+                           for skill in CARD_SKILLS.values()
+                           if skill.get('tool_name') == name and skill.get('composable')), None)
+            if action:
+                requested_params = dict(params)
+                admission_context = context
+                if training_parent is not None:
+                    parent_action, parent_params = training_parent
+                    if (name != 'go2_find_object' or parent_action != 'VISUAL_NAVIGATE'
+                            or params.get('target') != parent_params.get('target')):
+                        raise ValueError('invalid_training_delegation')
+                    parent_checked = await _training_preflight(parent_action, parent_params, context)
+                    if not parent_checked['allowed']:
+                        return _audit(name, context, {'result': 'blocked',
+                            'error': 'training_precondition', 'reasons': parent_checked['reasons']})
+                    # The original visual step authorizes this implementation
+                    # fallback; independently check all global search guards.
+                    from dataclasses import replace
+                    admission_context = replace(context, training_ref=None, training_revision=None,
+                        training_overrides=None, training_step_index=None, trigger_ref=None,
+                        trigger_revision=None, trigger_step_index=None, trigger_transition_id=None,
+                        manual_behavior=None)
+                checked = await _training_preflight(action, params, admission_context)
+                if not checked['allowed']:
+                    return _audit(name, context, {'result': 'blocked',
+                        'error': 'training_precondition', 'reasons': checked['reasons']})
+                params = checked['params']
+                checked = await _training_preflight(action, requested_params, admission_context, reserve=True,
+                                                    delegated=training_parent is not None)
+                if not checked['allowed']:
+                    return _audit(name, context, {'result': 'blocked',
+                        'error': 'training_precondition', 'reasons': checked['reasons']})
+                params = checked['params']
         elif name != "go2_status" and not go2.is_connected and name in {"go2_observe", "go2_recognize_person", "go2_set_led"}:
             raise ValueError("Go2 未连接")
     except LeaseConflict as exc:
@@ -411,7 +450,15 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
                 raw = await asyncio.wait_for(fn(**params, after_received_at=observation_after),
                                              timeout=spec.timeout_s)
             elif inspect.iscoroutinefunction(fn):
-                raw = await asyncio.wait_for(fn(**params), timeout=spec.timeout_s)
+                if request_id and name in {'go2_find_object', 'go2_navigate_to_visible_target'}:
+                    from hashlib import sha256
+                    from cloud.agents.go2.workflows.search import search_request
+                    stable_id = 'search_' + sha256((context.session_id + ':' + request_id).encode()).hexdigest()[:32]
+                    with search_request(stable_id, min(context.expires_at or time.time() + spec.timeout_s,
+                                                        time.time() + spec.timeout_s)):
+                        raw = await asyncio.wait_for(fn(**params), timeout=spec.timeout_s)
+                else:
+                    raw = await asyncio.wait_for(fn(**params), timeout=spec.timeout_s)
             elif spec.motion:
                 # A timed-out worker thread could keep moving the robot after
                 # we reported a terminal result. Motion stays on this task.
@@ -419,6 +466,13 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
             else:
                 raw = await asyncio.wait_for(invoke_blocking(lambda: fn(**params)), timeout=spec.timeout_s)
         result = normalize_result(name, raw)
+        from cloud.go2.tools.registry import CARD_SKILLS
+        finite_action = next(((skill.get('invoke') or {}).get('action')
+                              for skill in CARD_SKILLS.values()
+                              if skill.get('tool_name') == name and skill.get('composable')), None)
+        if finite_action:
+            from cloud.go2.service import finite_training_result
+            result = finite_training_result(finite_action, params, result)
     except asyncio.TimeoutError:
         result = {"result": "timeout", "error": "tool_timeout"}
     except asyncio.CancelledError:

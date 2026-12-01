@@ -8,7 +8,7 @@ from math import cos, pi, sin
 from cloud.cards.validation import normalize_card
 
 from cloud.go2.connection import go2
-from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, TRANSIENT_STATES, fsm_transitions, body_views, velocity_schema
+from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, TRANSIENT_STATES, VELOCITY_LIMITS, fsm_transitions, body_views, velocity_schema
 from cloud.go2.state import LIFE_VIEWS, STATE_REASON_LABELS, life_transitions
 
 GO2_CARD_TOPIC = "ssm/agents/go2/card"
@@ -50,6 +50,7 @@ def _publish_go2_state() -> None:
             "available_life_actions", "life_blocked_reasons", "pending_action", "ts",
             "last_action", "body_observation_source", "body_observed_at",
             "available_manual_actions", "blocked_manual_actions",
+            "localization_session_id",
             "body_telemetry_fresh", "exploration_enabled", "exploration_owner", "last_transition",
         )
         state = {key: snapshot[key] for key in fields if key in snapshot}
@@ -70,7 +71,31 @@ def _go2_state_machine() -> dict:
     for src, edges in topology.items():
         for trigger, dst in edges.items():
             if trigger == "Move":
-                continue  # 有速度的 Move 属于数据面；图上只显示控制状态入口。
+                if src != 'standing':
+                    continue  # Refresh frames do not create another board event.
+                directions = {
+                    'forward': (1, 0, 0), 'backward': (-1, 0, 0),
+                    'left': (0, 1, 0), 'right': (0, -1, 0),
+                    'turn_left': (0, 0, 1), 'turn_right': (0, 0, -1),
+                }
+                transitions.append({
+                    'src': src, 'dst': dst, 'trigger': trigger, 'action': trigger,
+                    'label': '移动', 'params': {}, 'training_disabled': True,
+                    'completion': 'unavailable', 'trigger_condition': '收到方向和速度的移动指令。',
+                    'velocity_control': {
+                        'action': 'velocity', 'prepare_action': 'EnterMoveControl', 'stop_action': 'StopMove',
+                        'params_schema': {'type': 'object', 'properties': {
+                            'direction': {'type': 'string', 'enum': list(directions), 'default': 'forward',
+                                          'x-enum-labels': {'forward': '前进', 'backward': '后退', 'left': '左移',
+                                                            'right': '右移', 'turn_left': '左转', 'turn_right': '右转'}},
+                            'speed': {'type': 'number', 'minimum': .1, 'maximum': max(VELOCITY_LIMITS.values()), 'default': .3},
+                        }, 'required': ['direction', 'speed'], 'additionalProperties': False},
+                        'directions': {key: dict(zip(('vx', 'vy', 'vyaw'), axes),
+                                                max_speed=VELOCITY_LIMITS['z' if axes[2] else 'y' if axes[1] else 'x'])
+                                       for key, axes in directions.items()},
+                    },
+                })
+                continue
             if trigger == "StopMove" and src not in interruptible_states:
                 continue  # Safety STOP remains available without promising interruption.
             spec = ACTIONS[trigger]
@@ -110,6 +135,20 @@ def _go2_state_machine() -> dict:
         observed_transition("moving", "standing", "motion_stationary", "停止移动",
                             "设备确认机器狗已停止移动。"),
     ])
+    # Finite public tasks share the real moving state. Their accepted/start
+    # state is distinct from their measured completion and standing recovery.
+    for skill in card_skills():
+        if not skill.get('composable'):
+            continue
+        action = skill['invoke']['action']
+        transitions.append({
+            'src': 'standing', 'dst': 'moving', 'trigger': action,
+            'action': action, 'label': skill['name'], 'params': {},
+            'skill_id': skill['id'], 'composable_skill': True,
+            'completion': 'task_result', 'completion_state': 'standing',
+            'trigger_condition': '收到' + skill['name'] + '指令。',
+            'training_events': list(TRAINING_OBSERVATIONS),
+        })
     for src in BODY_STATES:
         transitions.append({
             "src": src, "dst": src,

@@ -222,6 +222,18 @@ def validate_training_selection(selection, session, *, unit_id=None):
         raise HTTPException(status_code=422, detail='invalid_training_selection') from exc
 
 
+def validate_behavior_input(value, session, *, unit_id, editing=False):
+    if value is None:
+        return None
+    from cloud.agents.common.training import service
+    from cloud.agents.common.training.board import validate_draft
+    try:
+        card = service._target(unit_id, session.get('space_id', DEFAULT_SPACE_ID))
+        return validate_draft(value, card, actor=session['actor'] if editing else 'admin')
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(422, detail='invalid_behavior_draft: ' + str(exc)) from exc
+
+
 class IntentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(..., min_length=1, max_length=4000)
@@ -752,7 +764,13 @@ def _run_lamp_chat(agent, unit_id: str, message: str, session: dict[str, Any],
         session["session_id"], session["actor"], session["actor"] == "admin",
         DEFAULT_SPACE_ID, "user_delegated", int(session["expires_at"]),
         goal_revision=session.get("goal_revision", 0),
+        behavior_draft=session.get('_behavior_draft'),
     )
+    if session.get('_manual_behavior_input'):
+        from cloud.agents.common.training.board import prepare_manual
+        from dataclasses import replace
+        context = replace(context, manual_behavior=prepare_manual(
+            session['_manual_behavior_input'], _configured_card(unit_id), context))
     def dispatch(uid, action, params, _context, source, *, task_id=None):
         return _dispatch_mqtt_task(uid, action, params, session, source=source,
                                    task_id=task_id)
@@ -762,13 +780,17 @@ def _run_lamp_chat(agent, unit_id: str, message: str, session: dict[str, Any],
 
 
 async def execute_lamp_chat(unit_id: str, message: str, session: dict[str, Any],
-                            *, run_id: str | None = None, resume: bool = False, selection=None) -> dict[str, Any]:
+                            *, run_id: str | None = None, resume: bool = False, selection=None,
+                            behavior_draft=None) -> dict[str, Any]:
     """理解灯的对话，并在即时命令时等待 ESP32 的执行结果。"""
     if not message.strip():
         raise HTTPException(status_code=400, detail="chat requires message")
     if run_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
         raise HTTPException(status_code=400, detail="invalid run_id")
     selection = validate_training_selection(selection, session, unit_id=unit_id)
+    if behavior_draft is not None:
+        session = {**session, '_behavior_draft': validate_behavior_input(
+            behavior_draft, session, unit_id=unit_id, editing=True)}
     card = _configured_card(unit_id)
     if unit_id != os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led") or card is None:
         raise HTTPException(status_code=404, detail="unit is not available in the current space")
@@ -888,18 +910,23 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         if params.get("axis") != "autonomy" or not params.get("value"):
             raise HTTPException(status_code=400, detail="set_mode requires axis=autonomy and value")
         return await _internal_request("/api/go2/autonomy", "PUT", session, {"mode": params["value"]})
-    if normalized == "chat":
+    if normalized in {"chat", "run_behavior"}:
         from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
-        message = str(params.get("message") or "")
+        behavior = (validate_behavior_input(params, session, unit_id='go2')
+                    if normalized == 'run_behavior' else None)
+        draft = validate_behavior_input(params.get('behavior_draft'), session, unit_id='go2', editing=True)
+        message = ('执行白板行为：' + behavior['name'] if behavior
+                   else str(params.get("message") or ""))
         if not message.strip():
             raise HTTPException(status_code=400, detail="chat requires message")
-        task_id = str(params.get("task_id") or ("go2_" + uuid.uuid4().hex))
+        task_id = str(request_id or params.get("task_id") or ("go2_" + uuid.uuid4().hex))
         if len(task_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
             raise HTTPException(status_code=400, detail="invalid task_id")
         session = await begin_user_goal(session, task_id)
         return await _internal_request("/api/go2/chat", "POST", session, {
             "message": message, "task_id": task_id,
             "selection": validate_training_selection(params.get("selection"), session, unit_id="go2"),
+            'manual_behavior': behavior, 'behavior_draft': draft,
             "deadline": min(float(session["expires_at"]), deadline or time.time() + SEARCH_SERVER_TIMEOUT_S,
                             time.time() + SEARCH_SERVER_TIMEOUT_S),
         })
@@ -992,12 +1019,17 @@ async def create_command(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "result": {"result": "ok", "mode": agent.get_autonomy_mode()}}
 
-    if req.action.lower() == "chat":
-        message = str(req.params.get("message") or "")
+    if req.action.lower() in {"chat", "run_behavior"}:
+        manual = req.action.lower() == 'run_behavior'
+        behavior = validate_behavior_input(req.params, session, unit_id=unit_id) if manual else None
+        if manual:
+            session = {**session, '_manual_behavior_input': behavior}
+        message = '执行白板行为：' + behavior['name'] if manual else str(req.params.get("message") or "")
         result = await execute_lamp_chat(unit_id, message, session,
-                                         run_id=req.params.get("run_id"),
+                                         run_id=req.request_id if manual else req.params.get("run_id"),
                                          resume=req.params.get("resume") is True,
-                                         selection=req.params.get("selection"))
+                                         selection=req.params.get("selection"),
+                                         behavior_draft=req.params.get('behavior_draft'))
         return {"ok": True, "result": result}
 
     from cloud.api.main import _esp32_state
@@ -1091,7 +1123,10 @@ async def resume_go2_command_task(task_id: str, req: CommandRequest,
     from cloud.api.activity import user_intervention
     await user_intervention()
     return await _internal_request(f"/api/go2/tasks/{task_id}/resume", "POST", session,
-                                   {"message": message, "selection": validate_training_selection(req.params.get("selection"), session, unit_id="go2")})
+                                   {"message": message,
+                                    "selection": validate_training_selection(req.params.get("selection"), session, unit_id="go2"),
+                                    'behavior_draft': validate_behavior_input(req.params.get('behavior_draft'),
+                                        session, unit_id='go2', editing=True)})
 
 
 @router.get("/api/commands/{unit_id}/tasks/{task_id}")

@@ -1,5 +1,12 @@
 /* Device controls retain the backend action-result and dispatch-only semantics. */
 const commandBus = {
+  executeBehavior(unitId, draft, options = {}) {
+    const requestId = draft.run_id || `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`;
+    const params = {definition:draft.definition, capability_hash:draft.capability_hash,
+      ...(draft.name ? {name:draft.name} : {})};
+    return this.command(unitId, 'run_behavior', params, {...options, requestId});
+  },
+
   async command(unitId, action, params = {}, options = {}) {
     // The existing transport owns execution; this only projects its lifecycle.
     // High-rate velocity frames do not start a new character reaction each time.
@@ -7,9 +14,10 @@ const commandBus = {
     if (!presentation || ['vx', 'vy', 'vyaw'].some(key => Object.hasOwn(params, key)))
       return this._command(unitId, action, params, options);
     const chat = action === 'chat';
-    const requestId = chat ? params.resume_run_id || params.task_id || params.run_id ||
+    const graphRun = chat || action === 'run_behavior';
+    const requestId = options.requestId || (graphRun ? params.resume_run_id || params.task_id || params.run_id ||
       `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`
-      : `control_${crypto.randomUUID().replaceAll('-', '')}`;
+      : `control_${crypto.randomUUID().replaceAll('-', '')}`);
     const requestParams = chat ? { ...params, [unitId === 'go2' ? 'task_id' : 'run_id']: requestId } : params;
     presentation.beginRequest(unitId, requestId, {kind:chat ? 'chat' : 'command', behavior:chat ? 'thinking' : 'working'});
     try {
@@ -24,9 +32,11 @@ const commandBus = {
 
   async _command(unitId, action, params = {}, options = {}) {
     const go2Chat = unitId === 'go2' && action === 'chat';
-    const deviceChat = action === 'chat' && !go2Chat;
-    const taskId = go2Chat ? (params.resume_run_id || params.task_id || `go2_${crypto.randomUUID().replaceAll('-', '')}`) : null;
-    const lampRunId = deviceChat ? (params.run_id || `lamp_${crypto.randomUUID().replaceAll('-', '')}`) : null;
+    const behavior = action === 'run_behavior';
+    const go2Run = unitId === 'go2' && (go2Chat || behavior);
+    const deviceChat = (action === 'chat' || behavior) && !go2Run;
+    const taskId = go2Run ? (options.requestId || params.resume_run_id || params.task_id || `go2_${crypto.randomUUID().replaceAll('-', '')}`) : null;
+    const lampRunId = deviceChat ? (options.requestId || params.run_id || `lamp_${crypto.randomUUID().replaceAll('-', '')}`) : null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? (deviceChat ? 60000 : 30000));
     try {
@@ -34,9 +44,11 @@ const commandBus = {
         ? `/api/commands/go2/tasks/${encodeURIComponent(params.resume_run_id)}/resume`
         : `/api/commands/${encodeURIComponent(unitId)}`;
       const data = await apiClient.request(endpoint, {
-        method: 'POST', keepalive: options.keepalive === true, body: go2Chat && params.resume_run_id ? { action, params: { message: params.message, ...(params.selection ? {selection:params.selection} : {}) } } :
+        method: 'POST', keepalive: options.keepalive === true, body: go2Chat && params.resume_run_id ? { action, params: { message: params.message,
+          ...(params.selection ? {selection:params.selection} : {}), ...(params.behavior_draft ? {behavior_draft:params.behavior_draft} : {}) } } :
           { action, params: go2Chat ? { ...params, task_id: taskId } :
-            deviceChat ? { ...params, run_id: lampRunId } : params }, signal: controller.signal,
+            deviceChat && !behavior ? { ...params, run_id: lampRunId } : params,
+            ...(behavior ? {request_id:taskId || lampRunId} : {}) }, signal: controller.signal,
       });
       if (data?.result && typeof data.result === 'object') {
         if (unitId === 'go2' && data.result.result === 'executing' && data.result.task_id) return this.waitForGo2Task(data.result.task_id);
@@ -59,7 +71,7 @@ const commandBus = {
       }
       return data;
     } catch (error) {
-      if (go2Chat && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
+      if (go2Run && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
         return this.waitForGo2Task(taskId, error.name === 'AbortError' ? 90000 : 15000);
       }
       if (deviceChat && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {

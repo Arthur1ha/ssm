@@ -75,16 +75,31 @@ def propose_training(request: BrowserProposal | ProposalRequest, session: dict =
     if 'training_source' in session:
         if isinstance(request, BrowserProposal):
             raise HTTPException(422, {'code': 'model_cannot_supply_user_text'})
-        return _call(service.propose, request.model_dump(), session)
+        return _call(service.propose, request.model_dump(exclude_unset=True), session)
     if not isinstance(request, BrowserProposal):
         raise HTTPException(422, {'code': 'user_text_required'})
     context = {**session, 'training_source': service.UserText(session_id=session['session_id'], text=request.user_text)}
-    return _call(service.propose, request.model_dump(exclude={'user_text'}), context)
+    return _call(service.propose, request.model_dump(exclude={'user_text'}, exclude_unset=True), context)
 
 
 @router.get('/api/training/proposals')
 def proposal_history(unit_id: str | None = None, session: dict = Depends(require_admin)):
     return _call(service.list_proposals, session, unit_id=unit_id)
+
+
+@router.post('/api/training/board/proposals', status_code=201)
+def propose_visual_training(request: ProposalRequest, session: dict = Depends(require_admin_csrf)):
+    """A deliberate visual edit has its own audit source, not a user utterance."""
+    from cloud.agents.common.training.board import validate_draft
+    if request.definition is None or request.operation == 'remove':
+        raise HTTPException(422, {'code': 'visual_definition_required'})
+    card = _call(service._target, request.unit_id, session['space_id'])
+    _call(validate_draft, {'definition': request.definition.model_dump(),
+        'layout': request.layout.model_dump(exclude_none=True) if request.layout is not None else None,
+        'capability_hash': request.capability_hash, 'name': request.name or '行为编排'}, card)
+    context = {**session, 'training_source': service.UserText(
+        session_id=session['session_id'], text='通过行为白板编排：' + (request.name or '行为编排'))}
+    return _call(service.propose, request.model_dump(exclude_unset=True), context, source_kind='visual_edit')
 
 
 @router.patch('/api/training/{teaching_id}/parameters')

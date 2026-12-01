@@ -17,7 +17,7 @@ function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator
   const pendingGroup = busy && latestRequest?.requestId != null
     ? rows.find(row => row.entry.type === 'process_group' && row.entry.requestId === latestRequest.requestId)?.entry : null;
 
-  return <div className="chat-messages" style={{ padding: '0 16px' }}>
+  return <div className="chat-messages" style={{ padding: '0 var(--page-gutter, 16px)' }}>
       {rows.map(({ entry: e, index: i }) => {
         if (e.type === 'rule') return <div key={e.id} className="chat-rule-message" style={{maxWidth:340,marginBottom:10}}>
           <TrainingPreview proposal={e.proposal} error={training?.proposalErrors?.[e.proposal.proposal_id]}

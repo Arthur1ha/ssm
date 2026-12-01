@@ -1,0 +1,76 @@
+/* The same compact materials as the HTML prototype, using the system surfaces. */
+.behavior-workspace {
+  --behavior-state: #b3d3fa;
+  --behavior-state-line: #517eae;
+  --behavior-state-surface: #192a3c;
+  --behavior-event: #e8cb8f;
+  --behavior-event-line: #91764a;
+  --behavior-event-surface: #30291d;
+  --behavior-action: #d3bceb;
+  --behavior-action-line: #80639b;
+  --behavior-action-surface: #2b2037;
+}
+.behavior-workspace .functional-icon {
+  display: block; width: 14px; height: 14px; flex: 0 0 14px;
+  overflow: visible; vertical-align: middle;
+}
+.behavior-workspace .behavior-capability {
+  display: inline-flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: center; justify-content: flex-start;
+  gap: 4px 7px; min-height: 32px; width: max-content; max-width: none; padding: 3px 8px;
+  border: 1px solid var(--behavior-action-line); border-left-width: 3px; border-radius: 4px;
+  color: var(--behavior-action); background: var(--behavior-action-surface);
+  font: 13px/1.5 var(--font-sans); white-space: nowrap;
+}
+.behavior-workspace .behavior-capability--state {
+  border-color: var(--behavior-state-line); border-left-width: 1px; border-bottom-width: 3px;
+  border-radius: 8px; color: var(--behavior-state); background: var(--behavior-state-surface);
+}
+.behavior-workspace .behavior-capability--event {
+  border-color: var(--behavior-event-line); border-left-width: 1px; border-radius: 3px 13px 13px 3px;
+  color: var(--behavior-event); background: var(--behavior-event-surface);
+}
+.behavior-workspace .behavior-capability--skill { border-style: solid; border-radius: 5px; }
+.behavior-material__heading { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-height: 25px; white-space: nowrap; }
+.behavior-workspace .behavior-capability__label { font-size: 13px; line-height: 1.5; }
+.behavior-workspace .behavior-material__variant,
+.behavior-workspace .behavior-trigger > select {
+  flex: 0 0 auto; width: auto; max-width: none; min-height: 25px; padding: 1px 4px;
+  border: 1px solid var(--behavior-event-line); border-radius: 4px;
+  color: inherit; background: var(--behavior-event-surface); font: 13px var(--font-sans);
+}
+.behavior-workspace .behavior-capability--skill > .behavior-material__variant {
+  border-color: var(--behavior-action-line); background: var(--behavior-action-surface);
+}
+.behavior-workspace .behavior-param { display: inline-flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; min-height: 25px; max-width: none; font-size: 11px; white-space: nowrap; }
+.behavior-workspace .behavior-param > span { color: #b6a2c8; font-size: 11px; white-space: nowrap; }
+.behavior-workspace .behavior-param--implicit > span { display: none; }
+.behavior-workspace .behavior-param :is(input,select) {
+  flex: 0 0 auto; min-width: 0; min-height: 25px; padding: 1px 4px; max-width: none; border: 1px solid var(--behavior-action-line);
+  border-radius: 4px; color: var(--behavior-action); background: var(--behavior-action-surface);
+  font: 13px/1.4 var(--font-sans); touch-action: auto; user-select: text;
+}
+.behavior-workspace .behavior-param select { width: auto; max-width: none; }
+.behavior-workspace .behavior-param input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+.behavior-workspace .behavior-param input[type="number"]::-webkit-inner-spin-button,
+.behavior-workspace .behavior-param input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.behavior-workspace .behavior-capability--event .behavior-param :is(input,select) {
+  border-color: var(--behavior-event-line); color: var(--behavior-event); background: var(--behavior-event-surface);
+}
+.behavior-workspace .behavior-step {
+  gap: 4px 5px; padding: 3px 6px; border-color: var(--behavior-action-line);
+  border-left-width: 3px; border-radius: 5px; color: var(--behavior-action); background: var(--behavior-action-surface);
+}
+.behavior-workspace .behavior-step--skill { border-style: solid; }
+.behavior-workspace .behavior-step > select {
+  min-height: 25px; width: auto; min-width: 54px; max-width: 150px;
+  padding: 1px 4px; border: 0; background: transparent; color: inherit; font-size: 13px;
+}
+.behavior-workspace .behavior-trigger > select,
+.behavior-workspace .behavior-material__variant { field-sizing: content; }
+.behavior-workspace .behavior-trigger > select[data-field="event"] { border-color: transparent; background: transparent; }
+.behavior-workspace .behavior-capability--loose { max-width: none; }
+.behavior-workspace .behavior-material__availability { flex: 0 0 auto; max-width: none; white-space: nowrap; }
+@media (max-width: 640px) {
+  .behavior-workspace .behavior-capability { flex-wrap: nowrap; max-width: none; }
+  .behavior-workspace .behavior-param :is(input,select) { font-size: 16px; }
+}

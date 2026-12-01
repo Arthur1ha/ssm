@@ -12,6 +12,10 @@
   <link rel="stylesheet" href="styles/app.css">
   <link rel="stylesheet" href="styles/process.css">
   <link rel="stylesheet" href="styles/avatars.css">
+  <link rel="stylesheet" href="styles/behavior.css">
+  <link rel="stylesheet" href="styles/behavior-materials.css">
+  <link rel="stylesheet" href="styles/device-workspace.css">
+  <link rel="stylesheet" href="styles/teaching-library.css">
   <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
@@ -29,6 +33,7 @@
 <body>
   <!-- Plain JS globals (load before React) -->
   <script src="src/utils/stateMachine.js"></script>
+  <script src="src/utils/behaviorDraft.js"></script>
   <script src="src/utils/agentMeta.js"></script>
   <script src="src/utils/color.js"></script>
   <script src="src/utils/stateSnapshot.js"></script>
@@ -54,9 +59,11 @@
   <script type="text/babel" src="src/components/SpacePeopleDrawer.jsx"></script>
   <script type="text/babel" src="src/hooks/useSendIntent.js"></script>
   <script type="text/babel" src="src/hooks/useTraining.js"></script>
+  <script type="text/babel" src="src/hooks/useContinuousVelocity.js"></script>
   <script type="text/babel" src="src/pages/TransitionInspector.jsx"></script>
   <script type="text/babel" src="src/components/TrainingPreview.jsx"></script>
   <script type="text/babel" src="src/components/TrainingDrawer.jsx"></script>
+  <script type="text/babel" src="src/components/TeachingLibrary.jsx"></script>
   <script type="text/babel" src="src/components/RunProcess.jsx"></script>
   <script type="text/babel" src="src/components/ChatMessages.jsx"></script>
   <script type="text/babel" src="src/components/ChatPanel.jsx"></script>
@@ -73,6 +80,8 @@
   <script type="text/babel" src="src/pages/StateVisual.jsx"></script>
   <script type="text/babel" src="src/pages/FsmGraph.jsx"></script>
   <script type="text/babel" src="src/pages/HierarchicalFsmBoard.jsx"></script>
+  <script type="text/babel" src="src/components/BehaviorMaterials.jsx"></script>
+  <script type="text/babel" src="src/components/BehaviorWorkspace.jsx"></script>
   <script type="text/babel" src="src/components/AgentPersonalitySettings.jsx"></script>
   <script type="text/babel" src="src/components/Go2AssetsDrawer.jsx"></script>
   <script type="text/babel" src="src/pages/FsmDevicePage.jsx"></script>
