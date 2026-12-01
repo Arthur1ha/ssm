@@ -369,7 +369,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     : offline ? '未连接' : stateHealth === 'reconnecting' ? '状态同步中' : '在线';
   const safetyTransitions = regions.flatMap(region => (region.transitions || [])
     .filter(t => t.safety && t.action && t.src === runtimeState[region.state_field]));
-  // Missing posture feedback must never remove the independent stop control.
   const safetyAction = safetyTransitions[0] || (connected
     ? regions.flatMap(region => region.transitions || []).find(t => t.safety && t.action) : null);
   const effectiveModeVals = { ...modeVals };
@@ -632,8 +631,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       {cardLoaded && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
         current={current} liveState={runtimeState} connected={connected} offline={offline}
         stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
-        report={reportExecution} onTransition={dispatchTransition} execution={execution}
-        safetyAction={safetyAction}/>}
+        report={reportExecution} onTransition={dispatchTransition} execution={execution}/>}
       <div className="device-page__body">
       {/* ── Card 驱动的设备白板。 ── */}
       {cardLoaded && (
@@ -730,7 +728,7 @@ window.FsmDevicePage = FsmDevicePage;
 /* Live controls stay outside the editable behavior graph. Every mode and
  * movement request still uses the Card transition and the original gate. */
 function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connected,
-  offline,stale,actor,busy,isGo2,report,onTransition,execution,safetyAction}) {
+  offline,stale,actor,busy,isGo2,report,onTransition,execution}) {
   const primary=primaryStateRegion(sm);
   const regions=stateMachineRegions(sm);
   const ordered=widgets.map((widget,index)=>({...widget,_index:index}))
@@ -796,8 +794,6 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
       <div className="device-overview__heading">
         <span>{isGo2 ? '运行模式' : '设备实况'}</span>
         <span className="device-overview__posture">{primary?.label || '状态'}：{posture}</span>
-        {isGo2 && safetyAction && <button type="button" className="btn btn--danger device-overview__stop"
-          disabled={offline || !connected} onClick={()=>onTransition(safetyAction)}>{safetyAction.label || '停止移动'}</button>}
       </div>
       {modeNodes.length>0 && <>
         <div className="device-overview__mode-options" role="group" aria-label="运行模式">
@@ -942,7 +938,7 @@ function DeviceManagementPanel({ open, onClose, title, children }) {
 
 function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offline, connected, safetyAction, onSafety, isGo2, isLamp, actor, unitId, onGo2Settings, onLampSettings, onCapabilities }) {
   return <DeviceManagementPanel open={open} onClose={onClose} title="管理">
-      {safetyAction && <button type="button" className="btn btn--danger device-settings-safety"
+      {!isGo2 && safetyAction && <button type="button" className="btn btn--danger device-settings-safety"
         onClick={onSafety} disabled={offline || !connected}>{safetyAction.label}</button>}
       {actor === 'admin' && modes.map(axis => <section key={axis.id} className="device-settings-axis">
         <h3>{axis.label}</h3>

@@ -291,7 +291,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await waitText('已撤销添加');
     await page.hover('.toast');
     await page.waitForSelector('.toast',{hidden:true,timeout:3500});
-    // Resizing keeps the same conversation/composer, with a readable desktop width.
+    // Resizing keeps the same conversation/composer in the shared workspace frame.
     await page.type('.space-page [aria-label="聊天消息"]', '保留这段草稿');
     await page.evaluate(() => { window.responsiveInput=document.querySelector('.space-page [aria-label="聊天消息"]'); });
     for (const [width,height] of [[320,568],[360,740],[390,844],[430,932],[932,430],[1023,768],[1024,768],[1366,768],[1440,900],[1920,1080]]) {
@@ -299,12 +299,22 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       await page.waitForFunction(() => Math.abs(document.querySelector('.space-page').getBoundingClientRect().height-visualViewport.height)<1);
       const layout=await page.evaluate(() => {
         const panel=document.querySelector('.space-page > .chat-panel').getBoundingClientRect();
+        const content=document.querySelector('.chat-panel__content').getBoundingClientRect();
+        const composer=document.querySelector('.chat-input');
+        const header=document.querySelector('.space-header');
         const input=document.querySelector('.space-page [aria-label="聊天消息"]');
         return {left:panel.left,right:panel.right,width:panel.width,bottom:input.getBoundingClientRect().bottom,
+          contentWidth:content.width,composerWidth:composer.getBoundingClientRect().width,
+          gutter:parseFloat(getComputedStyle(composer).paddingLeft),headerPadding:parseFloat(getComputedStyle(header).paddingLeft),
           documentWidth:document.documentElement.scrollWidth,same:input===responsiveInput,draft:input.value};
       });
       assert(layout.left>=0 && layout.right<=width && layout.documentWidth<=width, `Home overflow at ${width}×${height}`);
-      assert(layout.width<=960 && Math.abs(layout.left-(width-layout.width)/2)<1, 'Home conversation must be centered and limited in width');
+      assert.equal(layout.width,Math.min(width,1600),'Home must use the device workspace width');
+      assert(Math.abs(layout.left-(width-layout.width)/2)<1,'Home workspace must be centered');
+      assert.equal(layout.contentWidth,layout.width,'Home conversation must fill the workspace');
+      assert.equal(layout.composerWidth,layout.width,'Home composer must fill the workspace');
+      assert.equal(layout.gutter,width>=1024?24:16,'Home must use the shared responsive gutter');
+      assert(Math.abs(layout.headerPadding-layout.left-layout.gutter)<1,'Home header must align with the composer');
       assert(layout.bottom<=height && layout.same && layout.draft==='保留这段草稿', 'Resizing must keep the visible composer and its draft');
     }
     // Simulate the visual viewport shrinking/panning independently of the layout

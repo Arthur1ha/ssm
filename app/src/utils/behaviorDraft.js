@@ -137,7 +137,24 @@
   function eventDefaults(event) {
     const where = schemaDefaults(event?.schema || event?.params_schema || {properties: {}}, false);
     for (const [key, type] of Object.entries(event?.fields || {})) if (where[key] === undefined && type === 'boolean') where[key] = true;
-    return where;
+    return eventSelection(event,where);
+  }
+  // Commit real enum defaults alongside their display, including dependent
+  // source/field/value choices. Never manufacture a choice for an empty list.
+  function eventSelection(event, where = {}) {
+    const result=copy(where || {});
+    for(let pass=0;pass<4;pass++) {
+      const schema=eventSpec(event,result)?.schema || {};
+      let changed=false;
+      for(const key of schema.required || []) {
+        const spec=schema.properties?.[key];
+        if(result[key]===undefined && spec?.enum?.length) {
+          result[key]=copy(spec.enum[0]);changed=true;
+        }
+      }
+      if(!changed)break;
+    }
+    return result;
   }
   function eventGroups(items) {
     const groups=[{id:'user',label:'用户触发',items:[]},{id:'local',label:'本机感知',items:[]},
@@ -156,8 +173,7 @@
       if(kind==='daily')properties.time={type:'string',title:'时间',format:'time',pattern:'^(?:[01]\\d|2[0-3]):[0-5]\\d$'};
       else if(kind==='once')properties.at={type:'string',title:'日期时间',format:'datetime-local',pattern:'^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d$'};
       else if(kind==='delay')properties.minutes={type:'number',title:'分钟',exclusiveMinimum:0};
-      properties.timezone={type:'string',title:'时区',format:'time-zone',enum:unique(['Asia/Shanghai',zone]),
-        'x-enum-labels':{'Asia/Shanghai':'北京时间',[zone]:zone==='Asia/Shanghai'?'北京时间':zone}};
+      properties.timezone={type:'string',readOnly:true,default:zone};
       return {...event,schema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false}};
     }
     if (!event || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(event.id)) return event;
@@ -215,7 +231,7 @@
       if(value===undefined)delete updated.params[key.slice(7)];else updated.params[key.slice(7)]=value;
       if(!Object.keys(updated.params).length)delete updated.params;
     } else if(value===undefined)delete updated[key];else updated[key]=value;
-    return updated;
+    return eventSelection(event,updated);
   }
   function definitionFor(steps, trigger = null) {
     return {steps: copy(steps), origins: trigger ? ['user_delegated', 'agent_autonomous'] : ['user_delegated'],
@@ -251,7 +267,7 @@
     const nodes=specs.map((spec,index)=>({...spec,id:`base_${index}`,x:100+index*220,y:230}));
     const region=primaryRegion(card),groups=new Map();
     for(const raw of region?.transitions || []){
-      // Safety actions stay available through the independent stop control.
+      // Controls marked as safety actions are not composable behaviors.
       if(!raw.action || raw.safety)continue;
       if(raw.action==='EnterMoveControl')continue; // Prepared by the native velocity control.
       // Velocity refreshes and stop requests are data/control operations, not
@@ -387,7 +403,7 @@
     const first = stepEdges(definition.steps[0], catalog);
     if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
     const result = copy(definition);
-    result.trigger = event ? {event_id: event.id, where: copy(where || eventDefaults(event))} : null;
+    result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
     if(event?.id==='peer.message' && event.situation!==undefined)result.situation=event.situation || null;
     if (event && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
     return result;
@@ -485,7 +501,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

@@ -17,6 +17,7 @@ def robot_at_stand():
     robot.is_connected = True
     robot.runtime.body('standing', confirmation='observed')
     robot._sport_state_observed_at = time.monotonic()
+    robot._robot_state = {'velocity': [0, 0, 0], 'yaw_speed': 0}
     publish = AsyncMock(return_value={'data': {'header': {'status': {'code': 0}}}})
     sticks = MagicMock()
     robot._conn = SimpleNamespace(datachannel=SimpleNamespace(pub_sub=SimpleNamespace(
@@ -26,6 +27,44 @@ def robot_at_stand():
     robot._native_motion_mode = 'mcf'
     robot.read_motion_mode = AsyncMock(return_value={'result': 'ok', 'name': 'mcf'})
     return robot, publish, sticks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('posture', ['standing', 'sitting', 'lying'])
+async def test_idle_velocity_cleanup_never_sends_native_stop_or_changes_posture(posture):
+    robot, rpc, packets = robot_at_stand()
+    robot.runtime.body(posture, confirmation='observed')
+    robot._move_control_active = True
+    epoch = robot._motion_epoch
+    result = robot.stop_velocity()
+    packets.assert_not_called()
+    rpc.assert_not_awaited()
+    assert result['confirmation'] == 'local' and result['stop_sent'] is False
+    assert robot.body_state == posture and not robot._move_control_active
+    assert robot._motion_epoch > epoch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('condition', ['moving', 'unknown', 'pending', 'unobserved',
+                                      'drifting', 'turning', 'missing_yaw', 'stale'])
+async def test_unconfirmed_motion_still_sends_immediate_native_stop(condition):
+    robot, _, packets = robot_at_stand()
+    if condition in {'moving', 'unknown'}:
+        robot.runtime.body('moving' if condition == 'moving' else None, confirmation='unknown')
+    elif condition == 'pending':
+        robot.pending_action = {'command': 'Hello', 'request_id': 'inflight', 'phase': 'accepted'}
+    elif condition == 'unobserved':
+        robot.runtime.commit('missing_feedback', body_telemetry_fresh=False)
+    elif condition == 'drifting':
+        robot._robot_state['velocity'] = [.1, 0, 0]
+    elif condition == 'turning':
+        robot._robot_state['yaw_speed'] = .3
+    elif condition == 'missing_yaw':
+        robot._robot_state['yaw_speed'] = None
+    else:
+        robot._sport_state_observed_at = time.monotonic() - 1
+    assert robot.stop_velocity()['stop_sent'] is True
+    assert packets.call_args.kwargs['data']['header']['identity']['api_id'] == 1003
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,10 @@ def robot(monkeypatch, tmp_path):
 
     robot._conn = SimpleNamespace(datachannel=SimpleNamespace(pub_sub=SimpleNamespace(
         publish_request_new=publish, publish_without_callback=lambda *a, **kw: None)))
+    # This suite isolates posture preparation; connection gait setup has its
+    # own checks and must not add mode/gait RPCs to the asserted body sequence.
+    robot._native_motion_connection = robot._classic_walk_connection = robot._conn
+    robot._native_motion_mode = 'mcf'
     lease = ControlLease()
     for name in ('cloud.go2.router', 'cloud.go2.service', 'cloud.go2.tools.executor'):
         module = importlib.import_module(name)
@@ -145,13 +149,15 @@ async def test_retry_shares_task_and_never_repeats_physical_commands(robot):
 
 
 @pytest.mark.asyncio
-async def test_emergency_stop_cancels_preparation_and_prevents_target(robot, monkeypatch):
-    from cloud.go2.router import emergency_stop
+async def test_task_cancellation_cancels_preparation_and_prevents_target(robot, monkeypatch):
     from cloud.go2.tasks import chat_tasks
     router = importlib.import_module('cloud.go2.router')
-    monkeypatch.setattr(router, '_configure_vision_consumers', MagicMock())
+    async def stop_task(context):
+        robot.stop_velocity()
+        return {'result': 'ok', 'physical_stop': 'confirmed'}
+    monkeypatch.setattr(router, '_stop_task_motion', stop_task)
     record = await start(robot, 'Hello')
-    await emergency_stop(USER)
+    await router.go2_task_cancel(record.task_id, USER)
     await chat_tasks.wait(record, 1)
     assert record.task.cancelled(), record.result
     assert robot.sent == [ACTIONS['RiseSit'].api_id]

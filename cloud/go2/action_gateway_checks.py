@@ -185,21 +185,6 @@ async def test_ordinary_stop_cannot_claim_interruption_of_new_actions(robot, com
     robot.send_command.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_emergency_stop_remains_reachable_with_uninterruptible_pending_action(robot, monkeypatch):
-    router = import_module("cloud.go2.router")
-    from cloud.go2.navigation.navigator import navigator
-
-    robot.runtime.body(None, confirmation="unknown")
-    robot.pending_action = {"command": "FrontJump", "phase": "accepted"}
-    robot.stop_velocity = MagicMock()
-    monkeypatch.setattr(navigator, "stop", MagicMock())
-    monkeypatch.setattr(router, "_configure_vision_consumers", MagicMock())
-    result = await router.emergency_stop(context=VISITOR)
-    assert result["ok"] is True
-    robot.stop_velocity.assert_called_once_with()
-    assert robot.body_state is None
-    assert robot.pending_action["command"] == "FrontJump"
 
 
 @pytest.mark.asyncio
@@ -256,13 +241,10 @@ def test_card_capabilities_and_topology_derive_from_same_catalog():
         assert transition["label"] == action.label
         assert transition["dst"] in graph["views"]
     # No static edge promises that an unverified acrobatic action can be stopped
-    # into a known standing posture. The safety endpoint remains reachable.
+    # into a known standing posture.
     for state in ("content", "finger_heart", "pouncing", "jumping"):
         assert not any(t["src"] == state and t["trigger"] == "StopMove"
                        for t in graph["transitions"])
-    stops = {t["src"]: t for t in graph["transitions"] if t.get("safety")}
-    assert stops["sitting"]["dst"] == "sitting"
-    assert stops["jumping"]["dst"] == "jumping"
-    assert "unknown" not in stops
+    assert not any(t.get('action') == 'STOP' for t in graph['transitions'])
     assert "unknown" not in graph["views"]
     assert all(edge["src"] != "unknown" and edge["dst"] != "unknown" for edge in graph["transitions"])

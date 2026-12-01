@@ -1,13 +1,11 @@
 /* Follow training-prototype.html: full-width board above the conversation. */
 .device-page--behavior {
-  --device-content-width: 1600px;
   --device-content-padding: var(--page-content-padding);
 }
 .device-page--behavior .device-page__header { padding-inline: var(--device-content-padding); }
 .device-page--behavior .device-page__body {
   --page-content-padding: var(--page-gutter);
   --device-content-padding: var(--page-gutter);
-  max-width: var(--device-content-width);
   display: flex;
   flex-direction: column;
   grid-template-columns: none;
@@ -127,7 +125,6 @@
   color: var(--color-text-dim);
   overflow-wrap: anywhere;
 }
-.device-overview__stop { margin-left: auto; min-height: 30px; padding: 4px 10px; font-size: var(--text-caption); }
 .device-overview__mode-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -216,10 +213,6 @@
 }
 
 @media (min-width: 1024px) {
-  .device-page--behavior {
-    --page-gutter: 24px;
-    --device-content-padding: max(24px, calc((100% - var(--device-content-width)) / 2 + 24px));
-  }
   .device-page--behavior .device-page__body {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

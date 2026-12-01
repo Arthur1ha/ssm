@@ -51,7 +51,7 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
                                   or (action == 'LIFE' and edge['src'] != edge['dst'])),
                 'parent': ({'state_field': region_fields.get(region['parent']['region']),
                             'state': region['parent']['state']} if region.get('parent') else None),
-                'trainable': bool(action and not edge.get('safety') and not edge.get('training_disabled') and action not in ('STOP', 'StopMove')),
+                'trainable': bool(action and not edge.get('safety') and not edge.get('training_disabled') and action != 'StopMove'),
                 'selector_params': {key: edge.get('params', {}).get(key) for key in edge.get('training_fixed_params', [])},
                 'params_schema': schema, 'fixed_params': deepcopy(edge.get('training_fixed_params', [])), 'conditions': list(fields),
                 'events': [event_id for event_id in edge.get('training_events', []) if event_id in {e['id'] for e in events}]}

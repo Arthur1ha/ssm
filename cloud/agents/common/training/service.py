@@ -715,7 +715,7 @@ def _selected_application(records, card, catalog, current, action, params, conte
 def evaluate_execution(card, current, action, params, context, records, completion_history, *, state_fresh=True):
     """Every device boundary enforces current matching step guards and defaults."""
     result = {'allowed': True, 'params': dict(params), 'reasons': [], 'training_refs': [], 'transition_id': None}
-    if action in {'STOP', 'StopMove'}:
+    if action == 'StopMove':
         return result
     catalog = catalog_for(card)
     records = list(records)

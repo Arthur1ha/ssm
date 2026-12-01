@@ -76,7 +76,7 @@ const timerMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCar
   timezone:'Asia/Shanghai',at:'2026-12-02T09:30'}}}));
 assert.match(timerMarkup,/定时触发/);
 assert.match(timerMarkup,/type="datetime-local"/);
-assert.match(timerMarkup,/北京时间/);
+assert.doesNotMatch(timerMarkup,/北京时间|data-field="timezone"|请选择/);
 assert.doesNotMatch(timerMarkup,/source_unit_id|data-field="minutes"/);
 const sharedEvent={id:'device.action_started',kind:'event',label:'动作开始',schema:{properties:{}},sources:[{
   unit_id:'lamp',name:'智能灯',online:true,actions:[{action:'BLINK',label:'闪烁',events:['device.action_started'],
@@ -86,6 +86,7 @@ const sourceValue={params:{source_unit_id:'lamp',action:'BLINK',params:{r:0,g:0,
 const sharedMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:sharedEvent,value:sourceValue}));
 assert.match(sharedMarkup,/behavior-capability--event/,'Shared sources use the original event card style.');
 assert.match(sharedMarkup,/智能灯/);assert.match(sharedMarkup,/闪烁/);
+assert.doesNotMatch(sharedMarkup,/请选择/);
 assert.match(sharedMarkup,/data-field="params\.b"/,'Source action filters remain editable inline.');
 let sharedUpdate;
 const sharedCard=BehaviorCapabilityCard({item:sharedEvent,value:sourceValue,onChange:value=>{sharedUpdate=value;}});

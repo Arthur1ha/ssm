@@ -10,7 +10,7 @@ from cloud.go2.connection.remote_signaling import RemoteConnection as UnitreeWeb
 from unitree_webrtc_connect.constants import RTC_TOPIC, OBSTACLES_AVOID_API, DATA_CHANNEL_TYPE
 
 from cloud.go2.connection.fsm import Go2FSM, CommandBlocked
-from cloud.go2.actions import (VELOCITY_LIMITS, ACTIONS, SPORT_COMMANDS, LED_COLORS, LED_DEFAULT_COLOR,
+from cloud.go2.actions import (VELOCITY_LIMITS, ACTIONS, SPORT_COMMANDS, STABLE_BODY_STATES, LED_COLORS, LED_DEFAULT_COLOR,
                                LED_DEFAULT_DURATION, LED_MAX_DURATION)
 from cloud.go2.connection.sensors import Go2Sensors
 from cloud.go2.connection.video import Go2Video
@@ -907,7 +907,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
 
     def move_velocity(self, vx: float, vy: float, vyaw: float, *, deadman_s: float | None = None,
                       source='velocity') -> dict:
-        """Stream physical velocities through Sport Move; zero sends StopMove.
+        """Stream physical velocities; zero retires the current velocity control.
 
         Navigation and manual control use the same m/s and rad/s interface.
         Wireless sticks are mode-dependent and do not implement that contract.
@@ -922,8 +922,9 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         )
         if self._command_lock.locked() and any((vx, vy, vyaw)):
             raise CommandBlocked("command_in_flight")
-        self._write_velocity(vx, vy, vyaw, source=source, deadman_s=deadman_s)
-        return {"result": "accepted", "confirmation": "transport", "body_state": target}
+        sent = self._write_velocity(vx, vy, vyaw, source=source, deadman_s=deadman_s)
+        return {"result": "accepted", "confirmation": "transport" if sent else "local",
+                "body_state": target, **({"stop_sent": sent} if not active else {})}
 
     def _write_velocity(self, vx, vy, vyaw, *, source, deadman_s=None, manual_tick=False):
         """Single physical writer after the caller's ownership/body checks.
@@ -933,10 +934,26 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         This method does not await and cannot interleave two physical writes.
         """
         active = any((vx, vy, vyaw))
+        yaw_speed = self._robot_state.get('yaw_speed')
+        observed_at = getattr(self, '_sport_state_observed_at', None)
+        stationary = (observed_at is not None and 0 <= time.monotonic() - observed_at <= .5
+                      and type(yaw_speed) in (int, float) and math.isfinite(yaw_speed)
+                      and self._planar_moving(self._robot_state.get('velocity'), yaw_speed) is False)
+        # Native StopMove can raise a seated Go2. A software release is not
+        # permission to change an already confirmed, stationary posture. Keep
+        # sending immediately for a live stream, observed motion, a pending
+        # body action or missing physical evidence; receipt alone never proves
+        # that those have stopped.
+        send = (active or self._velocity_command_active
+                or self._manual_velocity_connection is not None
+                or self.body_state not in STABLE_BODY_STATES
+                or self.pending_action is not None or bool(self.body_ready_reason())
+                or not stationary)
         if not manual_tick:
             self._cancel_manual_velocity()
-        self._publish_velocity(vx, vy, vyaw, source=source)
-        self._finish_pending("cancelled", "velocity_override")
+        if send:
+            self._publish_velocity(vx, vy, vyaw, source=source)
+            self._finish_pending("cancelled", "velocity_override")
         self._motion_epoch += 1
         was_active = self._velocity_command_active
         self._velocity_command_active = active
@@ -956,9 +973,10 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             self._velocity_timer = None
         if not manual_tick and deadman_s and active:
             self._velocity_timer = asyncio.get_running_loop().call_later(deadman_s, self._expire_velocity)
+        return send
 
     def stop_velocity(self) -> dict:
-        """紧急停止和会话清理同时退出遥控状态。"""
+        """Retire velocity control; preserve a confirmed idle body posture."""
         stopped_state = self.body_state if self.body_state in {"standing", "lying", "sitting"} else None
         result = self.move_velocity(0, 0, 0)
         self._move_control_active = False

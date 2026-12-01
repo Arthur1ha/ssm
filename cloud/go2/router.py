@@ -927,40 +927,6 @@ async def nav_stop(context: ExecutionContext = Depends(require_intervening_servi
     return {"ok": True, "stopped": stopped}
 
 
-@router.post("/stop")
-async def emergency_stop(context: ExecutionContext = Depends(require_service_context)):
-    context = _normalize_context(context)
-    # The zero-velocity packet precedes activity teardown, navigation cleanup
-    # and any RPC/observation waits. It remains available without posture data.
-    if go2.is_connected:
-        go2.stop_velocity()
-    owner = control_lease.snapshot()
-    if owner is not None:
-        session_tasks.cancel(owner.owner_session_id)
-    from cloud.peers.gateway import cancel_pending
-    cancel_pending(origin_kind="agent_autonomous", reason="user_takeover")
-    from cloud.go2.navigation.navigator import navigator
-    navigator.stop()
-    activity_owner = get_activity_mode_owner()
-    _configure_vision_consumers("manual")
-    if context.origin_kind == "user_delegated" and context.expires_at > time.time():
-        from cloud.api.activity import user_intervention
-        cleanup = asyncio.create_task(user_intervention(), name="go2-emergency-activity-cleanup")
-        session_tasks.track(context.session_id, cleanup)
-        def report_cleanup(done):
-            # Keep the prior activity owner through teardown so its existing
-            # mode adapter can release the corresponding software lease.
-            if get_activity_mode_owner() == activity_owner:
-                clear_activity_mode_owner()
-            if not done.cancelled() and done.exception() is not None:
-                logging.error("[Go2/Safety] activity cleanup failed: %s", done.exception())
-        cleanup.add_done_callback(report_cleanup)
-    else:
-        clear_activity_mode_owner()
-    logging.warning("[Go2/Safety] emergency stop requested by %s (%s)", context.session_id, context.actor)
-    return {"ok": True, "result": "accepted", "mode": "manual", "physical_stop": "unknown"}
-
-
 @router.get("/control/lease")
 async def go2_control_lease(context=Depends(require_authenticated_read)):
     lease = control_lease.snapshot()

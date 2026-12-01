@@ -129,21 +129,26 @@ async def test_go2_chat_task_id_is_forwarded_and_query_uses_session(client, monk
 
 
 @pytest.mark.asyncio
-async def test_state_machine_emergency_stop_uses_safety_endpoint(client, monkeypatch):
+async def test_custom_stop_is_rejected_without_dispatch_or_new_goal(client, monkeypatch):
     csrf = await login_admin(client)
-    captured = {}
+    from cloud.space.user_goals import get_goal_registry
+    before = get_goal_registry().current()
+    captured = []
 
     async def fake_request(path, method, session, body=None):
-        captured.update(path=path, method=method, actor=session["actor"])
-        return {"ok": True, "mode": "manual"}
+        captured.append(path)
+        return {"result": "accepted"}
 
     monkeypatch.setattr(intents, "_internal_request", fake_request)
     response = await client.post(
         "/api/commands/go2", json={"action": "STOP", "params": {}}, headers=csrf,
     )
-    assert response.status_code == 200
-    assert captured == {"path": "/api/go2/stop", "method": "POST", "actor": "admin"}
-    assert response.json()["result"]["ok"] is True
+    assert response.status_code == 400
+    assert captured == []
+    assert get_goal_registry().current() == before
+    assert (await client.post('/api/emergency-stop', headers=csrf)).status_code == 404
+    from cloud.go2.router import router as go2_router
+    assert not any(route.path == '/api/go2/stop' for route in go2_router.routes)
 
 
 

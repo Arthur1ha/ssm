@@ -164,10 +164,10 @@ const html = fs.readFileSync('app/index.html','utf8');
       'Device feedback must not appear as an authoring card');
     assert.equal(await page.$('.behavior-optional'),null,'All editable parameters are directly visible');
     assert.equal(await page.$eval('.teaching-library__toggle',node=>node.getAttribute('aria-expanded')),'false');
-    assert.ok(await page.$('.device-overview__stop'),'Independent stop remains outside the whiteboard');
+    assert.equal(await page.$('.device-overview__stop'),null,'The retired custom stop button is absent');
     assert.equal(await page.$$eval('[data-direct-control]',nodes=>nodes.some(node=>node.textContent.includes('紧急制停'))),false,
       'Safety commands must not enter the board action groups');
-    console.log('PASS: real product loader, no feedback cards or collapsed parameters, independent stop and no entry side effects.');
+    console.log('PASS: real product loader, no feedback cards or collapsed parameters, no custom stop and no entry side effects.');
     if(process.argv.includes('--visual-events')) {
       await page.click('[data-capability-tab="events"]');
       const seeing='.behavior-shelf [data-behavior-capability="group:vision"]';
@@ -659,9 +659,15 @@ const html = fs.readFileSync('app/index.html','utf8');
           input:document.querySelector('.chat-input').getBoundingClientRect().width,
           header:parseFloat(getComputedStyle(document.querySelector('.space-header')).paddingLeft),
           inputPadding:parseFloat(getComputedStyle(document.querySelector('.chat-input')).paddingLeft)}));
-        assert.equal(home.width,width,'The home frame must fill the window independently of the device workspace');
-        assert.equal(home.content,Math.min(width,1120),'Home conversation must expand with the window up to its reading limit');
+        assert.equal(home.width,Math.min(width,1600),'Home must use the shared workspace width');
+        assert.equal(home.content,home.width,'Home conversation must fill the workspace');
         assert.equal(home.input,home.content,'The home composer must align with conversation content');
+        for(const frame of deviceFrames) {
+          assert.equal(home.width,frame.body.width,'Home and device pages must share the same content width');
+          assert.equal(home.input,frame.input.width,'Home and device composers must share the same width');
+          assert.equal(home.header,frame.header,'Home and device headers must share the same gutter');
+          assert.equal(home.inputPadding,frame.inputPadding,'Home and device composers must share the same gutter');
+        }
         if(directory)await page.screenshot({path:path.join(directory,`home-${width}.png`)});
       }
       assert.deepEqual(errors,[]);

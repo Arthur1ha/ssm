@@ -114,7 +114,7 @@ def check_direct_motion(command: str | None, params: dict, context: ExecutionCon
         if command != "StopMove":
             raise ValueError("body_action_pending_confirmation")
         if running is None or not running.interruptible:
-            raise ValueError("action_interrupt_not_confirmed; use emergency stop if needed")
+            raise ValueError("action_interrupt_not_confirmed")
     if command:
         action = ACTIONS.get(command)
         if action is None:

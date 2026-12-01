@@ -926,10 +926,9 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
                             time.time() + SEARCH_SERVER_TIMEOUT_S),
         })
 
-    canonical = action.upper() if action.upper() in {"SPORT", "NAVIGATE", "VISUAL_NAVIGATE", "FIND_OBJECT", "RECOGNIZE_PERSON", "STOP"} else action
+    canonical = action.upper() if action.upper() in {"SPORT", "NAVIGATE", "VISUAL_NAVIGATE", "FIND_OBJECT", "RECOGNIZE_PERSON"} else action
     ensure_go2_action(canonical)
-    session = await begin_user_goal(session, request_id or "cmd_" + uuid.uuid4().hex,
-                                    prepare=canonical != "STOP")
+    session = await begin_user_goal(session, request_id or "cmd_" + uuid.uuid4().hex)
     if canonical == "SPORT":
         return await _internal_request("/api/go2/commands", "POST", session, {"cmd": params.get("cmd", ""), "params": params.get("params", {}),
                                        **({"prepare_standing": params["prepare_standing"]} if "prepare_standing" in params else {}), **correlation})
@@ -952,8 +951,6 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         })
     if canonical == "RECOGNIZE_PERSON":
         return await _internal_request("/api/go2/identity/recognize", "POST", session, {})
-    if canonical == "STOP":
-        return await _internal_request("/api/go2/stop", "POST", session, {})
     return await _internal_request("/api/go2/commands", "POST", session, {"action": action, "params": params, **correlation})
 
 
@@ -985,8 +982,6 @@ async def create_command(
             "tag_location", "delete_location", "set_home", "set_personality",
         }:
             audit_event("go2_asset_updated", session, action=req.action)
-        if req.action.upper() == "STOP":
-            audit_event("emergency_stop", session, reason="device_state_machine")
         if isinstance(result, dict) and result.get("result") == "executing":
             response.status_code = status.HTTP_202_ACCEPTED
         return {"ok": True, "result": result}
@@ -1147,18 +1142,6 @@ async def cancel_go2_command_task(task_id: str, session: dict[str, Any] = Depend
     from cloud.api.activity import user_intervention
     await user_intervention()
     return await _internal_request(f"/api/go2/tasks/{task_id}/cancel", "POST", session, {})
-
-
-@router.post("/api/emergency-stop")
-async def emergency_stop(session: dict[str, Any] = Depends(require_csrf)):
-    session = await begin_user_goal(session, "stop_" + uuid.uuid4().hex, prepare=False)
-    from cloud.api.activity import user_intervention
-    await user_intervention()
-    from cloud.peers.gateway import cancel_pending
-    cancel_pending(origin_kind="agent_autonomous", reason="user_takeover")
-    result = await _internal_request("/api/go2/stop", "POST", session, {})
-    audit_event("emergency_stop", session, reason="user_request")
-    return {"ok": True, "result": result}
 
 
 @router.get("/api/events")

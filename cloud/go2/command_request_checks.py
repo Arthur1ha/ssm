@@ -417,51 +417,6 @@ async def test_http_heartbeat_is_non_intervening_but_new_motion_uses_boundary(de
     robot.send_command.assert_awaited_once_with('Hello', {}, dispatch_only=True)
 
 
-@pytest.mark.asyncio
-async def test_http_emergency_stop_precedes_blocked_activity_cleanup_without_pose(device, monkeypatch):
-    import httpx
-    from fastapi import FastAPI
-    from cloud.go2 import router, service
-    from cloud.go2.navigation import navigator as navigation
-    from cloud.api import activity
-    from cloud.peers import gateway
-    robot, _ = device
-    user = ExecutionContext('emergency-user', 'visitor', False, expires_at=int(time.time()) + 60)
-    robot.runtime.body(None, confirmation='unknown')
-    robot.pending_action = {'command': 'FrontJump', 'phase': 'accepted'}
-    monkeypatch.setattr(service, '_activity_mode_owner', 'act_emergency')
-    order = []
-    entered, release = asyncio.Event(), asyncio.Event()
-    async def delayed_cleanup():
-        assert router.get_activity_mode_owner() == 'act_emergency'
-        order.append('cleanup')
-        entered.set()
-        await release.wait()
-    monkeypatch.setattr(activity, 'user_intervention', delayed_cleanup)
-    monkeypatch.setattr(robot, 'stop_velocity', lambda: order.append('zero'))
-    monkeypatch.setattr(navigation.navigator, 'stop', lambda: order.append('navigation'))
-    monkeypatch.setattr(router, '_configure_vision_consumers', lambda _mode: order.append('mode'))
-    monkeypatch.setattr(gateway, 'cancel_pending', lambda **_kwargs: order.append('peers'))
-    app = FastAPI()
-    app.include_router(router.router)
-    async def verified_context():
-        return user
-    app.dependency_overrides[router.require_service_context] = verified_context
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            result = await asyncio.wait_for(client.post('/api/go2/stop'), timeout=.5)
-        assert result.status_code == 200
-        assert result.json() == {'ok': True, 'result': 'accepted', 'mode': 'manual', 'physical_stop': 'unknown'}
-        assert order[0] == 'zero'
-        await asyncio.wait_for(entered.wait(), timeout=.5)
-        assert not release.is_set()
-        robot.send_command.assert_not_awaited()
-    finally:
-        cleanup_tasks = tuple(router.session_tasks._tasks.get(user.session_id, ()))
-        release.set()
-        if cleanup_tasks:
-            await asyncio.gather(*cleanup_tasks)
-        assert router.get_activity_mode_owner() is None
 
 
 @pytest.mark.asyncio

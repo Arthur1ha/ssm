@@ -82,12 +82,12 @@ assert(!controls.some(choice=>choice.controlTransition.action==='EnterMoveContro
 assert(!controls.some(choice=>['Move','StopMove'].includes(choice.controlTransition.action)
   && choice.controlTransition.src==='moving' && choice.controlTransition.dst==='moving'),'Velocity refreshes and stop requests cannot add movement self-loops.');
 assert(!controls.some(choice=>choice.controlTransition.safety || choice.controlTransition.action==='STOP'),
-  'Independent safety controls must not be projected into ordinary board relationships.');
+  'Retired custom stop controls must not be projected into board relationships.');
 assert(controls.every(choice=>choice.controlTransition.id===choice.id),'Control commands retain exact Card transition identity.');
 const region=card.state_machine.regions.find(region=>region.id===card.state_machine.primary_region);
 const displayedStates=new Set(initial.nodes.map(node=>node.value));
-assert(region.transitions.some(raw=>raw.safety && raw.action==='STOP'),
-  'Filtering the board must preserve the Card declaration for the independent stop button.');
+assert(!region.transitions.some(raw=>raw.action==='STOP'),
+  'The Card must not declare the retired custom stop command.');
 const expectedControls=region.transitions.filter(raw=>raw.action && !raw.safety && displayedStates.has(raw.src)
   && raw.action!=='EnterMoveControl'
   && !(raw.src==='moving' && raw.dst==='moving' && ['Move','StopMove'].includes(raw.action)));

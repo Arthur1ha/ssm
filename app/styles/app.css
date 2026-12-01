@@ -80,9 +80,8 @@
   --space-lg:  16px;
   --space-xl:  20px;
 
-  /* Workspaces use the window; conversations keep a readable line length. */
-  --page-content-width: 100%;
-  --conversation-content-width: 1120px;
+  /* Home and device workspaces share the same centered content frame. */
+  --page-content-width: 1600px;
   --page-gutter: 16px;
   --page-content-padding: var(--page-gutter);
 }
@@ -1206,11 +1205,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 
 /* One conversation tree across window sizes: only its available space changes. */
 .space-page > .chat-panel { width: min(100%, var(--page-content-width)); align-self: center; }
-.space-page > .chat-panel .chat-panel__content,
-.space-page > .chat-panel .chat-panel__footer > .chat-input,
-.space-page > .chat-panel .chat-panel__footer > .chat-suggestions {
-  width: min(100%, var(--conversation-content-width)); margin-inline: auto;
-}
 .chat-panel__content, .chat-panel__footer { min-width: 0; }
 .chat-panel__content { overflow-wrap: anywhere; }
 @media (max-height: 450px) {
@@ -1221,7 +1215,10 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
   padding-right: env(safe-area-inset-right, 0px);
 }
 @media (min-width: 1024px) {
-  :root { --page-gutter: clamp(16px, 1.5vw, 32px); }
+  :root {
+    --page-gutter: 24px;
+    --page-content-padding: max(var(--page-gutter), calc((100% - var(--page-content-width)) / 2 + var(--page-gutter)));
+  }
   .space-page > .chat-panel .chat-panel__content { padding-top: 12px; }
   .device-page__body {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 40%);

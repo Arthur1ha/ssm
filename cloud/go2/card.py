@@ -97,7 +97,7 @@ def _go2_state_machine() -> dict:
                 })
                 continue
             if trigger == "StopMove" and src not in interruptible_states:
-                continue  # Safety STOP remains available without promising interruption.
+                continue  # Do not promise interruption of non-interruptible actions.
             spec = ACTIONS[trigger]
             condition = f"收到{spec.label}指令。"
             if spec.expected_state and not spec.execution_state and spec.completion == "joint_posture":
@@ -148,13 +148,6 @@ def _go2_state_machine() -> dict:
             'completion': 'task_result', 'completion_state': 'standing',
             'trigger_condition': '收到' + skill['name'] + '指令。',
             'training_events': list(TRAINING_OBSERVATIONS),
-        })
-    for src in BODY_STATES:
-        transitions.append({
-            "src": src, "dst": src,
-            "trigger": "EMERGENCY_STOP", "label": "紧急制停",
-            "action": "STOP", "params": {}, "safety": True,
-            "trigger_condition": "收到紧急制停指令。",
         })
     state_machine = {
         "connection_field": "connected",

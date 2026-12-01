@@ -1061,7 +1061,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {selectedEventGroup.variants.map(option=><option key={option.id} value={option.id}>{option.variantLabel || option.label}{option.availabilityReason?'（当前不可触发）':''}</option>)}
         </select>}
         {event?.availabilityReason && <span className="behavior-event-unavailable" title={event.availabilityReason}>当前不可触发</span>}
-        {event && <BehaviorParameterFields compact schema={event.schema} values={B.eventValues(event,definition.trigger.where)}
+        {event && <BehaviorParameterFields compact eventFields schema={event.schema} values={B.eventValues(event,definition.trigger.where)}
           labels={event.parameterLabels} disabled={!canEdit} onChange={(key,value)=>{
             const updated=B.copy(definition);updated.trigger.where=B.updateEventParams(event,updated.trigger.where,key,value);
             updateDefinition(item.id,updated);

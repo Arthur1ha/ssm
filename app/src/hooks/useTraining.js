@@ -101,9 +101,9 @@ function trainingVisionTarget(trigger) {
 }
 function trainingSharedEventText(trigger,catalog) {
   if(trigger?.event_id==='system.timer') {
-    const rule=trigger.where || {},zone=rule.timezone==='Asia/Shanghai'?'北京时间':rule.timezone || '北京时间';
-    if(rule.kind==='daily')return `每天 ${rule.time || '待选择时间'}（${zone}）`;
-    if(rule.kind==='once')return `${(rule.at || '待选择日期时间').replace('T',' ')}（${zone}）`;
+    const rule=trigger.where || {};
+    if(rule.kind==='daily')return `每天 ${rule.time || '待选择时间'}`;
+    if(rule.kind==='once')return (rule.at || '待选择日期时间').replace('T',' ');
     if(rule.kind==='delay')return `确认此版本后 ${rule.minutes ?? '待填写'} 分钟`;
     return '定时触发';
   }

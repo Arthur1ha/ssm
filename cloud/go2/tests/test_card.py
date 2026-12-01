@@ -208,20 +208,15 @@ def test_state_machine_has_action_states_not_executing():
     )
 
 
-def test_emergency_stop_is_a_safety_transition_to_real_state():
+def test_card_exposes_native_motion_without_custom_stop_transitions():
     router_mod, _ = _load_card_with_stub()
     from cloud.go2.card import _go2_state_machine
     sm = next(region for region in _go2_state_machine()["regions"] if region["id"] == "body")
     assert "emergency_stop" not in sm["states"]
-    stops = {t["src"]: t for t in sm["transitions"] if t.get("safety")}
-    assert set(stops) == set(sm["states"])
-    assert all(t["action"] == "STOP" and t["label"] == "紧急制停" for t in stops.values())
-    assert all("display_node" not in t for t in stops.values())
+    assert not any(t.get('action') == 'STOP' or t.get('trigger') == 'EMERGENCY_STOP'
+                   for t in sm['transitions'])
+    assert any(t.get('action') == 'StopMove' for t in sm['transitions'])
     assert "emergency_stop" not in sm["views"]
-    assert stops["moving"]["dst"] == "moving"
-    assert stops["standing"]["dst"] == "standing"
-    assert stops["lying"]["dst"] == "lying"
-    assert stops["sitting"]["dst"] == "sitting"
 
 
 def test_video_widget_states_drop_executing():

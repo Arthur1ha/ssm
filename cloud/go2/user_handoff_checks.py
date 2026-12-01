@@ -26,6 +26,7 @@ def handoff(monkeypatch, tmp_path):
     robot.is_connected = True
     robot.runtime.body('standing', confirmation='observed')
     robot._sport_state_observed_at = time.monotonic()
+    robot._robot_state = {'velocity': [0, 0, 0], 'yaw_speed': 0}
     robot._conn = SimpleNamespace(datachannel=SimpleNamespace(pub_sub=SimpleNamespace(
         publish_request_new=AsyncMock(), publish_without_callback=MagicMock())))
     lease, tasks = ControlLease(), SessionTasks()
@@ -149,9 +150,27 @@ async def test_zero_velocity_can_confirm_stop_without_claiming_standing(handoff,
     h.lease.acquire(ExecutionContext('old', 'visitor', False))
     task = asyncio.create_task(h.service.prepare_user_goal(next_goal()))
     await asyncio.sleep(.02)
+    assert not task.done()
+    h.robot._conn.datachannel.pub_sub.publish_without_callback.assert_not_called()
     stationary(h.robot)
     assert (await task)['physical_stop'] == 'confirmed'
     assert h.robot.body_state == posture
+    h.robot._conn.datachannel.pub_sub.publish_without_callback.assert_not_called()
+    assert h.lease.snapshot() is None
+
+
+@pytest.mark.asyncio
+async def test_idle_seated_handoff_without_new_telemetry_keeps_lease(handoff):
+    h = handoff
+    h.robot.runtime.body('sitting', confirmation='observed')
+    original = h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    stationary(h.robot)
+    result = await h.service.prepare_user_goal(next_goal())
+    assert result['physical_stop'] == 'unknown'
+    assert h.lease.snapshot().generation == original.generation
+    assert not h.lease.release('old', generation=original.generation)
+    assert h.robot.body_state == 'sitting'
+    h.robot._conn.datachannel.pub_sub.publish_without_callback.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -187,23 +206,8 @@ async def test_duplicate_handoff_does_not_stop_new_same_session_control(handoff)
     assert h.robot._conn.datachannel.pub_sub.publish_without_callback.call_count == packets
 
 
-@pytest.mark.asyncio
-async def test_emergency_stop_remains_available_while_handoff_is_unconfirmed(handoff, monkeypatch):
-    h = handoff
-    router = importlib.import_module('cloud.go2.router')
-    gateway = importlib.import_module('cloud.peers.gateway')
-    h.lease.acquire(ExecutionContext('old', 'visitor', False))
-    assert (await h.service.prepare_user_goal(next_goal()))['physical_stop'] == 'unknown'
-    monkeypatch.setattr(router, 'go2', h.robot)
-    monkeypatch.setattr(router, 'control_lease', h.lease)
-    monkeypatch.setattr(router, 'session_tasks', h.tasks)
-    monkeypatch.setattr(router, '_configure_vision_consumers', MagicMock())
-    monkeypatch.setattr(gateway, 'cancel_pending', MagicMock())
-    packets = h.robot._conn.datachannel.pub_sub.publish_without_callback.call_count
-    result = await router.emergency_stop(ExecutionContext('user', 'visitor', False))
-    assert result['result'] == 'accepted' and result['physical_stop'] == 'unknown'
-    assert h.robot._conn.datachannel.pub_sub.publish_without_callback.call_count > packets
-    assert h.lease.snapshot() is not None
+
+
 
 
 @pytest.mark.asyncio

@@ -82,7 +82,7 @@ const zero=write=>write.action==='velocity'&&!active(write);
     assert.equal(invalid.writes.length,0,'Invalid native parameters never prepare or dispatch movement.');
   }
   // Execute the page's actual safety dispatch, with an unresolved zero-speed
-  // receipt. The independent safety action must never queue behind it.
+  // receipt. Native movement stop must never queue behind it.
   const pageSource=fs.readFileSync('app/src/pages/FsmDevicePage.jsx','utf8');
   const dispatchSource=pageSource.slice(pageSource.indexOf('  const dispatchTransition = async t => {'),
     pageSource.indexOf('  /* A triangle submits'));
@@ -92,9 +92,9 @@ const zero=write=>write.action==='velocity'&&!active(write);
     setExecution(){},setMessages(){},setControlBusy(){},reportExecution(){},stateCommandFeedback(){return '';},
     commandBus:{async command(unit,action){order.push(action);return accepted;}},apiErrorText:()=>''});
   vm.runInContext(dispatchSource+'\nwindow.dispatch=dispatchTransition;',pageContext);
-  let finished=false;pageContext.window.dispatch({action:'STOP',safety:true}).then(()=>{finished=true;});await flush();
-  assert.deepEqual(order,['zero','STOP'],'Independent STOP dispatch follows zero transmission without awaiting its receipt.');
-  assert(finished,'A hanging velocity receipt cannot hold up the independent safety request.');
+  let finished=false;pageContext.window.dispatch({action:'StopMove',safety:true}).then(()=>{finished=true;});await flush();
+  assert.deepEqual(order,['zero','StopMove'],'Native stop dispatch follows zero transmission without awaiting its receipt.');
+  assert(finished,'A hanging velocity receipt cannot hold up native movement stop.');
   // Editing a native control must not leave a non-trainable transition ID in
   // the next chat's teaching selection; retain normal trainable selections.
   const workspaceSource=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8');

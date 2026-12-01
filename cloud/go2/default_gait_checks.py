@@ -107,8 +107,12 @@ async def test_unconfirmed_gait_blocks_move_and_keeps_stop_available(reply):
     assert robot._classic_walk_connection is None
     assert [c.args[1]['api_id'] for c in rpc.await_args_list] == [2049]
     packets.assert_not_called()
-    robot.move_velocity(0, 0, 0)
-    assert packets.call_args.kwargs['data']['header']['identity']['api_id'] == 1003
+    released = robot.move_velocity(0, 0, 0)
+    assert released['confirmation'] == 'local' and released['stop_sent'] is False
+    packets.assert_not_called()  # Rejected Move never started a velocity stream.
+    rpc.return_value = {'data': {'header': {'status': {'code': 0}}}}
+    assert (await robot.send_command('StopMove'))['result'] == 'accepted'
+    assert rpc.await_args.args[1]['api_id'] == 1003
 
 
 @pytest.mark.asyncio

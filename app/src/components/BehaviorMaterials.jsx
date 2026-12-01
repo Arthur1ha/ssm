@@ -71,7 +71,7 @@ function BehaviorKindIcon({kind='event',className=''}) {
   </svg>;
 }
 
-function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[],compact=false,disabled=false}) {
+function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[],compact=false,disabled=false,eventFields=false}) {
   const required=new Set(schema.required || []);
   for(const [key,dependencies] of Object.entries(schema.dependentRequired || {}))
     if(values[key]!==undefined)dependencies.forEach(dependency=>required.add(dependency));
@@ -83,6 +83,8 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[
     const numeric=['integer','number'].includes(spec.type),text=['name','target','question'].includes(key);
     const placeholder=text?label:required.has(key)?'填写':'默认';
     const select=!!spec.enum || spec.type==='boolean';
+    const options=spec.enum || [true,false];
+    const emptyOption=!(eventFields && required.has(key) && options.length);
     const selectedLabel=value===''?(required.has(key)?'请选择':'默认'):BehaviorMaterials.valueLabel(value,spec);
     const change=event=>{
       const raw=event.target.value;
@@ -95,8 +97,8 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[
       <span>{label}</span>
       {select ? <select aria-label={label} data-field={key}
         value={String(value)} disabled={disabled} style={{width}} onChange={change}>
-        <option value="">{required.has(key)?'请选择':'默认'}</option>
-        {(spec.enum || [true,false]).map(option=><option key={String(option)} value={String(option)}>{BehaviorMaterials.valueLabel(option,spec)}</option>)}
+        {emptyOption && <option value="">{eventFields?'不限':required.has(key)?'请选择':'默认'}</option>}
+        {options.map(option=><option key={String(option)} value={String(option)}>{BehaviorMaterials.valueLabel(option,spec)}</option>)}
       </select> : <input aria-label={label} data-field={key} type={numeric?'number':['time','datetime-local'].includes(spec.format)?spec.format:'text'}
         inputMode={numeric?'decimal':undefined} step={spec.type==='integer'?1:numeric?'any':undefined}
         min={spec.minimum} max={spec.maximum} minLength={spec.minLength} maxLength={spec.maxLength}
@@ -111,7 +113,8 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[
 
 function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
   const selectedVariant=item.variants?.find(option=>option.id===value?.variant) || item.variants?.[0] || item;
-  const params=value?.params || (item.kind==='event'?BehaviorDraft.eventDefaults(selectedVariant):{});
+  const rawParams=value?.params || (item.kind==='event'?BehaviorDraft.eventDefaults(selectedVariant):{});
+  const params=item.kind==='event' && BehaviorDraft.eventSelection?BehaviorDraft.eventSelection(selectedVariant,rawParams):rawParams;
   const variant=item.kind==='event' && BehaviorDraft.eventSpec?BehaviorDraft.eventSpec(selectedVariant,params):selectedVariant;
   const fieldValues=item.kind==='event' && BehaviorDraft.eventValues?BehaviorDraft.eventValues(variant,params):params;
   const name=BehaviorMaterials.label(item);
@@ -148,7 +151,7 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
       {item.variants.map(option=><option key={option.id} value={option.id}>{(/[\u3400-\u9fff]/.test(option.variantLabel || option.label || '')
         ? option.variantLabel || option.label : '可选方式')+(option.available===false?'（当前不可触发）':'')}</option>)}
     </select>}
-    <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact
+    <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact eventFields={item.kind==='event'}
       fixed={variant.fixed} onChange={update} disabled={disabled}/>
     {variant.id==='system.timer' && params.kind==='delay' && <span className="behavior-material__availability">确认此版本后开始计时</span>}
     {variant.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
