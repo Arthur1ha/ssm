@@ -22,6 +22,7 @@ class TriggerMap:
         self._last_led_snapshot = None
         self._recent_results = []  # bounded QoS-1 duplicate suppression
         self._task_correlation = {}  # only active task IDs; terminal payload caches IDs
+        self._state_task_id = None
 
         self._led_query_pfx = "ssm/task_query/{}/".format(UNIT_LED)
         self._led_task_pfx = "ssm/task/{}/".format(UNIT_LED)
@@ -184,14 +185,20 @@ class TriggerMap:
             self._task_correlation[task_id] = correlation
         action     = p.get("action") if isinstance(p, dict) else None
         params     = p.get("params", {}) if isinstance(p, dict) else {}
+        previous_state_task = self._state_task_id
+        self._state_task_id = task_id
         try:
             ok = self._exec_led(action, params) if action else False
         except (ValueError, TypeError) as exc:
+            self._state_task_id = previous_state_task
             self._publish_result(task_id, session_id, "blocked", str(exc))
             return
         except Exception as exc:
+            self._state_task_id = previous_state_task
             self._publish_result(task_id, session_id, "error", str(exc))
             return
+        if not ok:
+            self._state_task_id = previous_state_task
         if ok and action == "BLINK" and self._blink_config[3] > 0:
             self._pending_blink = (task_id, session_id)
             self._publish_result(task_id, session_id, "executing")
@@ -239,6 +246,8 @@ class TriggerMap:
                    "b": values[2], "brightness": values[3], "ts": unix_time(),
                    "last_on": {"r": self._last_on[0], "g": self._last_on[1],
                                "b": self._last_on[2], "brightness": self._last_on[3]}}
+        if self._state_task_id:
+            payload["task_id"] = self._state_task_id
         if state == State.BLINKING:
             payload["count"] = values[4]
         self._mqtt.publish("ssm/agents/{}/state".format(UNIT_LED), payload, retain=True)

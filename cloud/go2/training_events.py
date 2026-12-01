@@ -496,7 +496,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def __init__(self) -> None:
         super().__init__()
-        self._face_listener = _ObservationTeachingListener('vision.face_presence')
         self._owner_listener = _ObservationTeachingListener('vision.owner_recognized')
         self._stranger_listener = _ObservationTeachingListener('vision.stranger_recognized')
         self._target_listeners: dict[str, _TargetTeachingListener] = {}
@@ -513,7 +512,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
             worker._coordinator = self
 
     def _workers(self):
-        return (self, self._face_listener, self._owner_listener,
+        return (self, self._owner_listener,
                 self._stranger_listener, *self._target_listeners.values())
 
     def configure(self, **kwargs) -> None:
@@ -521,7 +520,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
         super().configure(**kwargs)
         if not self._enabled or previous_epoch != self._device_epoch:
             self._last_target_frame = None
-        self._face_listener.configure(**kwargs)
         self._owner_listener.configure(**kwargs)
         self._stranger_listener.configure(**kwargs)
         for worker in self._target_listeners.values():
@@ -529,7 +527,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def interrupt(self) -> None:
         super().interrupt()
-        self._face_listener.interrupt()
         self._owner_listener.interrupt()
         self._stranger_listener.interrupt()
         self._target_generation += 1
@@ -546,8 +543,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
     def allows(self, context: ExecutionContext) -> bool:
         if context.trigger_observation_id == 'vision.owner_recognized':
             return self._owner_listener.allows(context)
-        if context.trigger_observation_id == 'vision.face_presence':
-            return self._face_listener.allows(context)
         if context.trigger_observation_id == 'vision.stranger_recognized':
             return self._stranger_listener.allows(context)
         if context.trigger_observation_id == 'vision.target_presence':
@@ -559,7 +554,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def execution_rejection(self, context: ExecutionContext) -> str:
         sources = {'vision.owner_recognized': self._owner_listener,
-                   'vision.face_presence': self._face_listener,
                    'vision.stranger_recognized': self._stranger_listener}
         worker = sources.get(context.trigger_observation_id)
         if context.trigger_observation_id == 'vision.target_presence':
@@ -570,7 +564,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def on_vision_frame(self, frame: dict) -> None:
         super().on_vision_frame(frame)
-        self._face_listener.on_vision_frame(frame)
         self._owner_listener.on_vision_frame(frame)
         self._stranger_listener.on_vision_frame(frame)
 
@@ -633,6 +626,22 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._owner_listener.on_identity_event(event)
         self._stranger_listener.on_identity_event(event)
 
+    def identity_demand(self) -> tuple:
+        """Only current enabled visual teachings request background identity."""
+        if (not self._enabled or not go2.is_connected
+                or go2.state_snapshot().get('epoch') != self._device_epoch):
+            return ()
+        records = self._read_visual_teachings()
+        signatures = tuple(sorted(
+            (record['teaching_id'], record['revision'], record['definition']['trigger']['event_id'])
+            for record in records
+            if record['definition']['trigger']['event_id'] in IDENTITY_OBSERVATIONS
+            and record['definition']['trigger']['where'].get('recognized') is True))
+        if not signatures:
+            return ()
+        return (self._generation, self._device_epoch,
+                get_goal_registry().current()['revision'], signatures)
+
     def _target_sample_finished(self, task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
             logger.warning('Go2 teaching target observation failed: %s', type(task.exception()).__name__)
@@ -640,20 +649,31 @@ class PersonTeachingListener(_ObservationTeachingListener):
             self._target_schedule.cancel()
             self._target_sample_task = None
 
-    def _read_target_signatures(self) -> dict[str, tuple]:
+    def _read_visual_teachings(self) -> list[dict]:
+        """One demand source for people, identity and described objects."""
         catalog = catalog_for(_build_go2_card())
-        targets: dict[str, list[tuple[str, int]]] = {}
+        records = []
         for record in list_records('go2', space_id=self._context.space_id):
             trigger = record['definition'].get('trigger') or {}
             if (record.get('desired_status') != 'enabled'
                     or not capability_matches(record, catalog)
-                    or trigger.get('event_id') != 'vision.target_presence'):
+                    or 'agent_autonomous' not in record['definition'].get('origins', [])
+                    or trigger.get('event_id') not in IDENTITY_OBSERVATIONS | {
+                        'vision.person_presence', 'vision.target_presence'}):
                 continue
             try:
                 validate_definition(record['definition'], catalog)
             except ValueError:
                 continue
-            targets.setdefault(trigger['where']['target'], []).append((record['teaching_id'], record['revision']))
+            records.append(record)
+        return records
+
+    def _read_target_signatures(self) -> dict[str, tuple]:
+        targets: dict[str, list[tuple[str, int]]] = {}
+        for record in self._read_visual_teachings():
+            trigger = record['definition']['trigger']
+            if trigger['event_id'] == 'vision.target_presence':
+                targets.setdefault(trigger['where']['target'], []).append((record['teaching_id'], record['revision']))
         return {target: tuple(sorted(revisions)) for target, revisions in targets.items()}
 
     def _sync_target_listeners(self, signatures: dict[str, tuple]) -> None:

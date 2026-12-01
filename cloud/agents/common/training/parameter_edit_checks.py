@@ -158,7 +158,6 @@ def visual_editing(editing):
          'fields': {'recognized': 'boolean'}},
         {'id': 'vision.stranger_recognized', 'name': '识别到陌生人', 'fields': {'recognized': 'boolean'}},
         {'id': 'vision.person_presence', 'name': '看到人', 'fields': {'detected': 'boolean'}},
-        {'id': 'vision.face_presence', 'name': '看到人脸', 'fields': {'detected': 'boolean'}},
         {'id': 'vision.target_presence', 'name': '看到目标物体',
          'fields': {'target': 'string', 'detected': 'boolean'}},
     ]
@@ -181,7 +180,6 @@ def visual_editing(editing):
     ('主人', 'vision.owner_recognized', {'recognized': True}),
     ('陌生人', 'vision.stranger_recognized', {'recognized': True}),
     ('人', 'vision.person_presence', {'detected': True}),
-    ('人脸', 'vision.face_presence', {'detected': True}),
 ])
 def test_visual_event_target_uses_server_mapping_and_preserves_rule(visual_editing, target, event_id, where):
     env, old = visual_editing, visual_editing.visual

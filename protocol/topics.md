@@ -90,6 +90,8 @@ Go2 声明 connection、activity、life、body 四区；body 的 `retain_when_in
 
 ### 传感器事件
 
+跨设备教导不新增 MQTT 状态主题或订阅 UI。云端从已有注册表已接受的 `state` 快照、真实传感器 `event` 和经原任务账本核验的执行回执提供事件来源。共享上下文的读取、retained 重放和心跳不会成为新事件。灯的物理状态可附带产生该输出的原 `task_id`；该字段只用于查询同单元已有任务归属，不授予执行权限，自动有限闪烁恢复继续引用原闪烁任务。Go2 的 `pending_action`／`last_action` 保留原业务 `params`、派发时的 `goal_revision`，并可携带服务端绑定的 `trigger_event` 因果事实；新目标或新连接不能把晚到旧回执重新归到当前运行。事件及教导契约见 [agent-card.md](agent-card.md)。
+
 传感器是灯智能体的感知输入，不参与 Agent Card 发现；云端灯大脑继续订阅它们的 `state/event`。PWA 通过 API/SSE 获取设备信息，不直接连接 MQTT。
 
 | Topic | 发布者 | 格式 |

@@ -2,9 +2,11 @@
 
 import json
 import logging
+import math
 import queue
 import threading
 import time
+from copy import deepcopy
 from contextlib import nullcontext
 
 from cloud.esp32.perception import sense as sense_sensors
@@ -57,6 +59,7 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
         tool = (PHYSICAL_ACTIONS.get(resolved['action']) or {}).get('tool', resolved['action'])
         phase = 'observed' if result is not None else 'executing'
         autonomous = context.origin_kind == 'agent_autonomous'
+        occurrence = trusted.trigger_event or {}
         publish_agent_event('agent_progress', agent_id=unit_id,
             session_id='' if autonomous else context.session_id,
             scope='space' if autonomous else 'session', space_id=context.space_id,
@@ -66,6 +69,9 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
             step_id=f'{run_id}:training:{index}',
             event_id=f'{run_id}:training:{index}:{phase}',
             teaching_id=prepared['training_ref'], version=prepared['training_revision'],
+            observation_event_id=occurrence.get('event_id'), observation_id=occurrence.get('id'),
+            trigger_message_id=(occurrence.get('source_request_id')
+                                if occurrence.get('id') == 'peer.message' else None),
             name=prepared['record'].get('name', ''), step_number=index + 1,
             stage=phase, fact_kind='result' if result is not None else 'call',
             result_kind='training', tool=tool,
@@ -135,13 +141,52 @@ class ReactiveMind:
         t = threading.Thread(target=self._loop, daemon=True, name="ESP32Agent")
         t.start()
 
-    def push_sensor_event(self, unit_id: str, payload: dict):
+    def push_sensor_event(self, unit_id: str, payload: dict, *, event_kind: str = 'event'):
+        from cloud.space.user_goals import get_goal_registry
         now = time.time()
         if unit_id.endswith("_sound"):
             self._last_sound_ts = now
-        self._event_queue.put({"unit_id": unit_id, "payload": payload, "enqueue_ts": now,
+        self._event_queue.put({"unit_id": unit_id, "payload": payload, "event_kind": event_kind,
+                               "enqueue_ts": now,
+                               "goal_revision": get_goal_registry().current()['revision'],
                                "autonomy_epoch": self._autonomy_epoch,
                                "eligible_at_arrival": self._should_act()})
+
+    def push_training_event(self, event: dict) -> bool:
+        """Queue a trusted shared fact on the existing lamp sensor worker.
+
+        Peer messages belong to their original conversation invocation and
+        never enter this queue as a second teaching run.
+        """
+        from cloud.agents.common.training.events import SHARED_EVENT_IDS, event_cause
+        from cloud.space.user_goals import get_goal_registry
+        if (not isinstance(event, dict) or event.get('id') not in SHARED_EVENT_IDS - {'peer.message'}
+                or event.get('source_unit_id') == self._find_led_unit()
+                or not isinstance(event.get('source_unit_id'), str) or not event['source_unit_id']
+                or not isinstance(event.get('event_id'), str) or not event['event_id']
+                or type(event.get('ts')) not in (int, float) or not math.isfinite(event['ts'])
+                or type(event.get('deadline')) not in (int, float)
+                or not math.isfinite(event['deadline']) or event['deadline'] <= time.time()):
+            return False
+        if event['id'] == 'system.timer' and (
+                event.get('source_unit_id') != 'system'
+                or event.get('target_unit_id') != self._find_led_unit()
+                or not isinstance(event.get('teaching_id'), str) or not event['teaching_id']
+                or type(event.get('teaching_revision')) is not int or event['teaching_revision'] < 1):
+            return False
+        if event['id'] == 'system.timer' and (not self._should_act() or not self._device_online()):
+            return False
+        try:
+            occurrence = event_cause(event)
+        except ValueError:
+            return False
+        if 'goal_revision' not in occurrence:
+            occurrence['goal_revision'] = get_goal_registry().current()['revision']
+        self._event_queue.put({'kind': 'training_event', 'trigger_event': deepcopy(occurrence),
+                               'enqueue_ts': time.time(), 'autonomy_epoch': self._autonomy_epoch,
+                               'eligible_at_arrival': self._should_act() and (
+                                   occurrence['id'] != 'system.timer' or self._device_online())})
+        return True
 
     def on_activity_started(self, activity_id: str) -> None:
         """Wake the existing worker after activity membership is committed.
@@ -259,11 +304,12 @@ class ReactiveMind:
         try:
             if tool_name in {"list_peers", "get_space_context", "request_peer_skill", "send_message"}:
                 from cloud.esp32.tool_executor import execute_auxiliary
-                from cloud.space.execution import ExecutionContext
+                from cloud.space.execution import ExecutionContext, current_context
                 result = execute_auxiliary(
                     unit_id=led_unit, tool=tool_name, params=params,
                     context=ExecutionContext("lamp-autonomous", "agent", False,
-                                             "main", "agent_autonomous", 0),
+                                             "main", "agent_autonomous", 0,
+                                             goal_revision=current_context().goal_revision),
                     mode_available=self._should_act() and not getattr(self, '_peer_game_id', None),
                 )
                 self._last_reactive_tool_result = result
@@ -278,7 +324,7 @@ class ReactiveMind:
             if tool_name in ("turn_off_led", "set_led_steady", "blink_led"):
                 from cloud.cards.registry import get_registry
                 from cloud.esp32.tool_executor import execute_physical
-                from cloud.space.execution import ExecutionContext
+                from cloud.space.execution import ExecutionContext, current_context
                 card = get_registry().get_card(led_unit)
                 def preflight(current, arguments):
                     if not self._should_act() or getattr(self, '_peer_game_id', None):
@@ -292,14 +338,16 @@ class ReactiveMind:
                         raise PermissionError('peer_game_active_or_autonomy_unavailable')
                     return _dispatch_mqtt_task(
                         _uid, _action, arguments,
-                        {"session_id": "agent_auto", "actor": "agent", "persist": False},
+                        {"session_id": "agent_auto", "actor": "agent", "persist": False,
+                         "goal_revision": _ctx.goal_revision},
                         source="lamp_reactive", task_id=task_id,
                     )
                 result = execute_physical(
                     state=self._state, unit_id=led_unit, action=action,
                     params={k: v for k, v in params.items() if k != "unit_id"},
                     context=ExecutionContext("agent_auto", "agent", False,
-                                             "main", "agent_autonomous", 0),
+                                             "main", "agent_autonomous", 0,
+                                             goal_revision=current_context().goal_revision),
                     dispatch=dispatch, task_id=task_id,
                     source="lamp_reactive", preflight=preflight,
                     card=card,

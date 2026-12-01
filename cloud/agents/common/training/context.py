@@ -31,6 +31,12 @@ TEACHING_GUIDANCE = (
 )
 
 DECISION_GUIDANCE = (TEACHING_GUIDANCE +
+    "用户明确要求定时教导时使用 system.timer：daily 的 time 为 HH:mm，once 的 at 为本地 YYYY-MM-DDTHH:mm，"
+    "delay 的 minutes 从确认当前版本生效时计算；timezone 默认 Asia/Shanghai。定时器由服务端触发，历史错过不补做。"
+    "跨设备教导使用目录中声明的事件类型和 event_sources 的确切来源身份。"
+    "状态条件与刚发生的事件分别理解；读取共享状态或历史消息不产生新事件。"
+    "动作事件的颜色、次数等限制放 trigger.where.params，不能忽略参数差异。"
+    "同伴消息只在当前可信 trigger_event 下应用匹配的事件教导，不能覆盖已确认参数。"
     "training 是本轮重新读取的已确认、已启用教导，结合当前请求、适用情境和真实状态理解。"
     "有适用教导时优先沿用保存的动作与参数，不用通用常识替换用户偏好。"
     "工具可用时用 apply_training，引用上下文中的 unit_id、teaching_id 和 revision；"

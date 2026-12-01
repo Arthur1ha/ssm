@@ -7,6 +7,7 @@ it is never permission to dispatch the call again.
 
 import contextlib
 import contextvars
+from copy import deepcopy
 import fcntl
 from hashlib import sha256
 import json
@@ -70,6 +71,8 @@ class FileEffectLedger:
             view["reservation"] = reservation
             if reservation == "new":
                 view["status"] = "reserved"
+        if isinstance(row.get('effect_params'), dict):
+            view['effect_params'] = deepcopy(row['effect_params'])
         return view
 
     def _read(self, path: Path, identity: tuple[str, ...]) -> dict | None:
@@ -119,10 +122,15 @@ class FileEffectLedger:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def mark_result(self, agent_id: str, thread_id: str, run_id: str, step_id: str, result: dict) -> dict:
+    def mark_result(self, agent_id: str, thread_id: str, run_id: str, step_id: str, result: dict,
+                    *, effect_params: dict | None = None) -> dict:
         identity = self._identity(agent_id, thread_id, run_id, step_id)
         if not isinstance(result, dict):
             raise ValueError("result must be a JSON object")
+        if effect_params is not None:
+            if not isinstance(effect_params, dict):
+                raise ValueError('effect_params must be a JSON object')
+            json.dumps(effect_params, allow_nan=False)
         path, lock_path = self._paths(identity)
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -132,9 +140,18 @@ class FileEffectLedger:
                 raise ValueError("effect_not_reserved")
             if row["result"] is not None and row["result"] != result:
                 raise ValueError("effect_result_conflict")
+            if (effect_params is not None and row.get('effect_params') is not None
+                    and row['effect_params'] != effect_params):
+                raise ValueError('effect_parameters_conflict')
+            changed = False
             if row["result"] is None:
                 row["result"] = result
                 row["observed_at"] = time.time()
+                changed = True
+            if effect_params is not None and row.get('effect_params') is None:
+                row['effect_params'] = deepcopy(effect_params)
+                changed = True
+            if changed:
                 self._write(path, row)
             return self._view(row)
         finally:

@@ -181,6 +181,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
         messages = go2_messages(current, supplement=supplemental,
                                 memory=remembered.text if remembered.fragments else "",
                                 space_id=context.space_id)
+        if context.trigger_event:
+            messages.insert(1, context_message({'trigger_event': context.trigger_event,
+                'instruction': '这是本轮真实收到的事件。符合的已确认事件教导可通过 apply_training 应用；不改写其参数。'}))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:
@@ -278,7 +281,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 runtime.finish_life(interaction_token)
                 interaction_token = None
             result = await run_training_behavior(
-                prepared, context, run_id=run.run_id + ':' + step_id,
+                prepared, prepared.get('execution_context', context), run_id=run.run_id + ':' + step_id,
                 **({"availability": training_availability} if training_availability is not None else {}))
             motion_unconfirmed = result.get('result') in {'accepted', 'executing', 'unknown', 'timeout'}
             return {**result, 'final': True} if context.manual_behavior else result

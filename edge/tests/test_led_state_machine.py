@@ -160,6 +160,7 @@ class LedTest(unittest.TestCase):
         self.assertEqual(self.mqtt.states()[-1]['count'], 2)
         self.assertEqual(self.mqtt.results()[-1]['result'], 'executing')
         self.command('second', 'BLINK', r=0, g=0, b=255, count=1)
+        self.assertEqual(self.mqtt.states()[-1]['task_id'], 'second')
         self.assertNotEqual(old_id, self.bridge._blink_id)
         self.assertEqual(self.mqtt.results()[-2]['result'], 'cancelled')
         self.bridge.on_bsm_event('BLINK_DONE', {'blink_id': old_id})
@@ -169,6 +170,8 @@ class LedTest(unittest.TestCase):
         self.assertEqual(self.pixels.values[0], (0, 30, 0))
         self.assertEqual(self.mqtt.results()[-1]['result'], 'ok')
         self.assertEqual(self.mqtt.states()[-1]['brightness'], 100)
+        self.assertEqual(self.mqtt.states()[-1]['task_id'], 'second',
+                         'Automatic restore retains the exact blink task, not the earlier steady task')
 
     def test_off_blink_and_command_cancellation(self):
         self.command('blink', 'BLINK', count=1)

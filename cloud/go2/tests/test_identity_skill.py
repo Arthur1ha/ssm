@@ -143,6 +143,5 @@ def test_face_absence_clears_recognized_identity(tmp_path):
     person = memory.upsert(known())
     skill._current = skill._recognized(person, 99)
     skill._previous_face_count = 0
-    skill._last_face_seen = 0
     skill.on_vision_frame(frame(0))
     assert skill.current.status == "idle"

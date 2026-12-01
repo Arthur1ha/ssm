@@ -34,6 +34,21 @@ def test_unreserved_result_is_rejected(tmp_path):
         FileEffectLedger(tmp_path).mark_result(*IDENTITY, {"result": "ok"})
 
 
+def test_effect_parameters_are_separate_optional_recovery_metadata(tmp_path):
+    ledger = FileEffectLedger(tmp_path)
+    ledger.reserve(*IDENTITY, 'SET_STEADY', {})
+    result, effective = {'result': 'ok'}, {'r': 1, 'g': 2, 'b': 3, 'brightness': 30}
+    ledger.mark_result(*IDENTITY, result, effect_params=effective)
+    reopened = FileEffectLedger(tmp_path).reserve(*IDENTITY, 'SET_STEADY', {})
+    assert reopened['result'] == result and reopened['effect_params'] == effective
+    with pytest.raises(ValueError, match='parameters_conflict'):
+        ledger.mark_result(*IDENTITY, result, effect_params={**effective, 'r': 9})
+    other = ('lamp', 'thread', 'old', 'step')
+    ledger.reserve(*other, 'SET_STEADY', {})
+    ledger.mark_result(*other, result)
+    assert 'effect_params' not in ledger.read(*other)
+
+
 def test_concurrent_processes_get_only_one_new_reservation(tmp_path):
     code = """
 import sys

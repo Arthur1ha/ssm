@@ -120,22 +120,39 @@ class TencentFaceProvider:
         req.FaceMatchThreshold = FACE_MATCH_THRESHOLD
         req.NeedPersonInfo = 1
         resp = await self._call(self._client.SearchPersons, req)
+        request_id = str(resp.RequestId or "")
+        results = tuple(resp.Results or ())
+        # Only a successfully analyzed face can establish a non-match. In
+        # particular, Tencent returns empty Candidates for quality rejection.
+        if len(results) != 1:
+            raise FaceImageRejected(
+                "no_face" if not results else "multiple_faces",
+                "人脸服务未返回唯一可识别的人脸", request_id,
+            )
+        result = results[0]
+        ret_code = getattr(result, "RetCode", None)
+        if type(ret_code) is not int:
+            raise FaceProviderUnavailable(
+                "invalid_search_response", "人脸服务未返回有效的检测状态", request_id,
+            )
+        if ret_code != 0:
+            raise FaceImageRejected(
+                "face_quality_rejected" if ret_code == -1601 else "face_detection_failed",
+                "当前人脸未通过识别图像检查", request_id,
+            )
         candidates: list[FaceCandidate] = []
-        for result in resp.Results or ():
-            if getattr(result, "RetCode", 0) not in (None, 0):
+        for item in getattr(result, "Candidates", None) or ():
+            person_id = str(getattr(item, "PersonId", "") or "")
+            score = getattr(item, "Score", None)
+            if not person_id or not isinstance(score, (int, float)):
                 continue
-            for item in getattr(result, "Candidates", None) or ():
-                person_id = str(getattr(item, "PersonId", "") or "")
-                score = getattr(item, "Score", None)
-                if not person_id or not isinstance(score, (int, float)):
-                    continue
-                candidates.append(FaceCandidate(
-                    person_id=person_id,
-                    person_name=str(getattr(item, "PersonName", "") or ""),
-                    score=float(score),
-                ))
+            candidates.append(FaceCandidate(
+                person_id=person_id,
+                person_name=str(getattr(item, "PersonName", "") or ""),
+                score=float(score),
+            ))
         candidates.sort(key=lambda item: item.score, reverse=True)
-        return FaceSearchResult(tuple(candidates), str(resp.RequestId or ""))
+        return FaceSearchResult(tuple(candidates), request_id)
 
     async def list_people(self) -> tuple[RemotePerson, ...]:
         from tencentcloud.iai.v20200303 import models

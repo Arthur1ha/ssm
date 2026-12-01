@@ -19,7 +19,7 @@ from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger, use_effect
 from cloud.agents.common.runner import invoke_blocking
 from cloud.agents.common.tool_results import task_result
-from cloud.space.execution import ExecutionContext
+from cloud.space.execution import ExecutionContext, use_context
 
 
 class TeachingState(TypedDict, total=False):
@@ -49,11 +49,18 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     """
     from cloud.agents.common.training import service, store
     from cloud.agents.common.training.catalog import catalog_for, capability_matches
+    from cloud.agents.common.training.events import (
+        SHARED_EVENT_IDS, effective_action_params, event_cause,
+        repeated_event_effect, training_event_scope, validate_trigger_event,
+    )
 
     unit_id = prepared['unit_id']
     reference = prepared['training_ref']
     revision = prepared['training_revision']
     definition = prepared['record']['definition']
+    trigger = definition.get('trigger')
+    shared_trigger = bool(trigger and trigger['event_id'] in SHARED_EVENT_IDS)
+    occurrence = (prepared.get('trigger_event') or context.trigger_event) if shared_trigger else context.trigger_event
     key = sha256('\0'.join((context.space_id, unit_id, context.session_id,
                             run_id, reference, str(revision))).encode()).hexdigest()
     thread_id = 'teaching:' + key
@@ -63,19 +70,33 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     execution = replace(context, training_ref=reference, training_revision=revision,
                         training_overrides=prepared.get('training_overrides') or {},
                         training_run_id=run_id,
+                        trigger_event=event_cause(occurrence),
+                        trigger_ref=reference if shared_trigger else context.trigger_ref,
+                        trigger_revision=revision if shared_trigger else context.trigger_revision,
+                        trigger_observation_id=trigger['event_id'] if shared_trigger else context.trigger_observation_id,
                         manual_behavior=prepared if prepared.get('transient') else context.manual_behavior)
 
     async def step(state: TeachingState) -> TeachingState:
         index = state.get('index', 0)
         receipts = list(state.get('receipts') or [])
         resolved = None
+        effect_params = None
         trusted = replace(execution, training_step_index=index,
                           trigger_step_index=index if execution.trigger_ref else None)
+
+        def preceding_cause():
+            cause = execution.trigger_event
+            for receipt in receipts:
+                params, result = receipt.get('effect_params'), receipt.get('result') or {}
+                if isinstance(params, dict) and result.get('result') == 'ok' and not result.get('skipped'):
+                    cause = event_cause(cause, unit_id=unit_id, action=receipt['action'], params=params)
+            return cause
 
         async def stop(result):
             result = {**result, 'step_index': index, 'step_count': len(receipts)}
             if resolved is not None and after_step is not None:
-                await _call(after_step, resolved, trusted, result)
+                with training_event_scope(execution.trigger_event), use_context(trusted):
+                    await _call(after_step, resolved, trusted, result)
             return {'index': index, 'receipts': receipts, 'stopped': True,
                     'result': result}
 
@@ -110,6 +131,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             catalog = catalog_for(card)
             if not capability_matches(record, catalog):
                 raise ValueError('capability_changed')
+            if shared_trigger:
+                validate_trigger_event(trigger, execution.trigger_event, catalog, now=time.time(), require_fresh=False, record=record)
             current = await _call(snapshot)
             resolved = service.resolve_training_step(
                 record, catalog, index, current, execution.training_overrides or {})
@@ -136,20 +159,44 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     # Reservations without receipts are uncertain, even if the
                     # transport may never have run. Never send again to guess.
                     result = previous or {'result': 'unknown', 'error': 'prior_dispatch_unconfirmed'}
+                    effect_params = reserved.get('effect_params')
+                    if isinstance(effect_params, dict) and result.get('result') == 'ok':
+                        trusted = replace(trusted, trigger_event_admitted=shared_trigger,
+                            trigger_event=event_cause(preceding_cause(), unit_id=unit_id,
+                                                     action=resolved['action'], params=effect_params))
                 else:
-                    with use_effect(ledger, identity):
-                        result = await _call(execute, resolved['action'], resolved['params'],
-                                             trusted, request_id)
+                    try:
+                        if shared_trigger and index == 0:
+                            validate_trigger_event(trigger, execution.trigger_event, catalog, now=time.time(), record=record)
+                        effective = (effective_action_params(card, resolved['action'], resolved['params'], current)
+                                     if execution.trigger_event else resolved['params'])
+                        if shared_trigger and repeated_event_effect(execution.trigger_event, unit_id,
+                                                                  resolved['action'], effective):
+                            raise ValueError('event_effect_cycle')
+                        trusted = replace(trusted, trigger_event_admitted=shared_trigger)
+                        with use_effect(ledger, identity), training_event_scope(
+                                preceding_cause(), unit_id=unit_id,
+                                action=resolved['action'], params=effective) as dispatched_cause:
+                            trusted = replace(trusted, trigger_event=dispatched_cause)
+                            with use_context(trusted):
+                                result = await _call(execute, resolved['action'], resolved['params'],
+                                                     trusted, request_id)
+                        if execution.trigger_event:
+                            effect_params = effective
+                    except ValueError as exc:
+                        result = {'result': 'blocked', 'error': str(exc)}
                     if not isinstance(result, dict) or not result.get('result'):
                         result = {'result': 'unknown', 'error': 'invalid_device_result'}
-                    await invoke_blocking(ledger.mark_result, *identity, result)
+                    await invoke_blocking(ledger.mark_result, *identity, result, effect_params=effect_params)
             result = task_result(result, final=index + 1 >= len(definition['steps']))
             if after_step is not None:
-                await _call(after_step, resolved, trusted, result)
+                with training_event_scope(trusted.trigger_event), use_context(trusted):
+                    await _call(after_step, resolved, trusted, result)
             receipt = {'step_index': index, 'action': resolved['action'],
                        'params': resolved['params'],
                        'transition_id': resolved['transition_id'], 'result': result,
-                       'request_id': request_id}
+                       'request_id': request_id,
+                       **({'effect_params': effect_params} if effect_params is not None else {})}
             if result.get('result') != 'ok':
                 return {'index': index, 'receipts': receipts, 'stopped': True,
                         'pending': receipt,

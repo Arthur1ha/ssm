@@ -107,6 +107,14 @@ def _check_conflicts(record, data):
 
 
 def _commit(data, record, expected_revision, proposal_id):
+    trigger = record.get('definition', {}).get('trigger') or {}
+    if record.get('desired_status') == 'enabled' and trigger.get('event_id') == 'system.timer':
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from cloud.agents.common.training.timers import normalize_timer
+        rule = normalize_timer(trigger['where'])
+        if rule['kind'] == 'once' and datetime.fromisoformat(rule['at']).replace(tzinfo=ZoneInfo(rule['timezone'])).timestamp() <= _now():
+            raise TrainingError('timer_time_must_be_future')
     try:
         return store.commit_locked(data, record, expected_revision=expected_revision, proposal_id=proposal_id)
     except store.StorageError:
@@ -215,6 +223,12 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
     catalog = catalog_for(card)
     if req['capability_hash'] != catalog['hash']:
         raise TrainingError('capability_changed', 409)
+    if (req['operation'] != 'remove' and req.get('definition') is not None
+            and (req['definition'].get('trigger') or {}).get('event_id') == 'system.timer'):
+        try:
+            req['definition'] = validate_definition(req['definition'], catalog)
+        except ValueError as exc:
+            raise TrainingError('invalid_definition', details=str(exc)) from exc
     if req['layout'] is not None:
         from cloud.agents.common.training.board import validate_layout
         req['layout'] = validate_layout(req['layout'], card)
@@ -409,7 +423,6 @@ def update_parameters(teaching_id: str, request: dict, session: dict) -> dict:
             '主人': ('vision.owner_recognized', 'recognized'),
             '陌生人': ('vision.stranger_recognized', 'recognized'),
             '人': ('vision.person_presence', 'detected'),
-            '人脸': ('vision.face_presence', 'detected'),
         }
         positive_fields = {event_id: field for event_id, field in visual_targets.values()}
         positive_fields['vision.target_presence'] = 'detected'
@@ -676,6 +689,13 @@ def _selected_application(records, card, catalog, current, action, params, conte
                 or (context.trigger_observation_id is not None and
                     context.trigger_observation_id != selected['definition']['trigger']['event_id'])):
             raise TrainingError('trigger_authorization_invalid')
+        from cloud.agents.common.training.events import SHARED_EVENT_IDS, validate_trigger_event
+        if selected['definition']['trigger']['event_id'] in SHARED_EVENT_IDS:
+            try:
+                validate_trigger_event(selected['definition']['trigger'], context.trigger_event, catalog,
+                    now=time.time(), require_fresh=not context.trigger_event_admitted, record=selected)
+            except ValueError as exc:
+                raise TrainingError(str(exc)) from exc
     elif context.trigger_ref:
         raise TrainingError('trigger_authorization_invalid')
     overrides = context.training_overrides or {}

@@ -54,18 +54,47 @@ const visibility=renderToStaticMarkup(React.createElement(BehaviorParameterField
 assert.match(visibility,/data-field="speed"/);assert.match(visibility,/data-field="max_advance_m"/);
 assert.doesNotMatch(visibility,/<details|data-field="(?:fixed|readonly|constant|_internal)"/,
   'Always-visible optional parameters keep the original schema and authority filtering.');
-for(const kind of ['state','identity','event','action','skill'])assert.match(renderToStaticMarkup(React.createElement(BehaviorKindIcon,{kind})),/viewBox="0 0 16 16"/);
+for(const kind of ['state','event','action','skill'])assert.match(renderToStaticMarkup(React.createElement(BehaviorKindIcon,{kind})),/viewBox="0 0 16 16"/);
 assert.equal(BehaviorMaterials.parameterLabel('unknown',{},{}),'参数');
 assert.equal(BehaviorMaterials.valueLabel('unknown',{enum:['unknown']}),'选项 1');
 assert.equal(BehaviorMaterials.label({id:'sensor.sound_detected',label:'sensor.sound_detected'}),'检测到声音');
-const eventItem={id:'owner',kind:'event',label:'识别到主人',available:false,
+const eventItem={id:'vision.owner_recognized',kind:'event',label:'识别到主人',available:false,
   availabilityReason:'当前识别服务不可用，暂不能自动触发',schema:{properties:{}},fields:{recognized:'boolean'}};
 const unavailable=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:eventItem,value:{params:{recognized:true}}}));
 assert.match(unavailable,/当前识别服务不可用，暂不能自动触发/);
+assert.match(unavailable,/看到主人/);
+assert.doesNotMatch(unavailable,/识别到主人|icon-identity/,'Saved identity events use the same seeing vocabulary and event icon.');
 assert.doesNotMatch(unavailable,/aria-disabled="true"/,'Future teachings may be edited while recognition is unavailable.');
 let chosen=0;
 const disabledCard=BehaviorCapabilityCard({item:eventItem,value:{params:{}},disabled:true,onChoose:()=>chosen++});
 disabledCard.props.onClick({target:{closest:()=>null}});
 disabledCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefault(){}});
 assert.equal(chosen,0,'A read-only material cannot change a teaching through pointer or keyboard gestures.');
+context.BehaviorDraft=require('../app/src/utils/behaviorDraft.js');
+const timerMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:{
+  id:'system.timer',kind:'event',schema:{properties:{}}},value:{params:{kind:'once',
+  timezone:'Asia/Shanghai',at:'2026-12-02T09:30'}}}));
+assert.match(timerMarkup,/定时触发/);
+assert.match(timerMarkup,/type="datetime-local"/);
+assert.match(timerMarkup,/北京时间/);
+assert.doesNotMatch(timerMarkup,/source_unit_id|data-field="minutes"/);
+const sharedEvent={id:'device.action_started',kind:'event',label:'动作开始',schema:{properties:{}},sources:[{
+  unit_id:'lamp',name:'智能灯',online:true,actions:[{action:'BLINK',label:'闪烁',events:['device.action_started'],
+    params_schema:{type:'object',properties:{r:{type:'integer',minimum:0,maximum:255},
+      g:{type:'integer',minimum:0,maximum:255},b:{type:'integer',minimum:0,maximum:255}}}}]}]};
+const sourceValue={params:{source_unit_id:'lamp',action:'BLINK',params:{r:0,g:0,b:255}}};
+const sharedMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:sharedEvent,value:sourceValue}));
+assert.match(sharedMarkup,/behavior-capability--event/,'Shared sources use the original event card style.');
+assert.match(sharedMarkup,/智能灯/);assert.match(sharedMarkup,/闪烁/);
+assert.match(sharedMarkup,/data-field="params\.b"/,'Source action filters remain editable inline.');
+let sharedUpdate;
+const sharedCard=BehaviorCapabilityCard({item:sharedEvent,value:sourceValue,onChange:value=>{sharedUpdate=value;}});
+React.Children.toArray(sharedCard.props.children).find(child=>child.type===BehaviorParameterFields).props.onChange('params.b',128);
+assert.equal(sharedUpdate.params.params.b,128);
+assert.equal(sharedUpdate.params.source_unit_id,'lamp');
+const messageItem={...sharedEvent,id:'peer.message',label:'收到消息'};
+const messageMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:messageItem,
+  value:{params:{source_unit_id:'lamp'},situation:'希望我提醒'}}));
+assert.match(messageMarkup,/aria-label="消息适用情境"/);
+assert.match(messageMarkup,/希望我提醒/);
 console.log('PASS shared SVGs, always-visible Chinese parameters, content-sized inputs/selects, event availability hints, read-only material guards, and preservation of hidden saved values.');

@@ -115,7 +115,7 @@ def test_global_identity_vision_uses_non_persistent_context(tmp_path, monkeypatc
     seen = []
     monkeypatch.setattr(
         service.identity_skill, "on_vision_frame",
-        lambda _frame: seen.append(current_context()),
+        lambda _frame, **_kwargs: seen.append(current_context()),
     )
     service._on_identity_vision_frame({"faces": {"count": 1}})
     assert seen == [service._IDENTITY_VISION_CONTEXT]

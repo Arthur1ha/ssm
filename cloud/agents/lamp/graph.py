@@ -197,7 +197,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                 return {"result": "rejected", "error": str(exc)}
             if prepared["unit_id"] != unit_id:
                 return {"result": "rejected", "error": "training_target_mismatch"}
-            result = await run_training_behavior(prepared, context,
+            result = await run_training_behavior(prepared, prepared.get('execution_context', context),
                 run_id=run.run_id + ':' + step_id, agent=agent, dispatch=dispatch)
             return {**result, 'final': True} if context.manual_behavior else result
         if name in {"list_training", "propose_training"}:
@@ -274,6 +274,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
         messages = decision_messages(current, agent=agent, unit_id=unit_id,
                                      supplement=text if resume else "", space_id=context.space_id,
                                      lighting_only=lighting_only)
+        if context.trigger_event:
+            messages.insert(1, context_message({'trigger_event': context.trigger_event,
+                'instruction': '这是本轮真实收到的事件。符合的已确认事件教导可通过 apply_training 应用；不改写其参数。'}))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:

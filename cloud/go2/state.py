@@ -193,12 +193,28 @@ class Go2State:
 
     @synchronized
     def commit(self, event, **changes):
-        if not any(self.data.get(k) != v for k, v in changes.items()):
+        changed_fields = [key for key, value in changes.items() if self.data.get(key) != value]
+        if not changed_fields:
             return
+        from cloud.agents.common.training.events import current_training_event
+        from cloud.space.execution import current_context
+        context = current_context()
+        cause = current_training_event()
+        if isinstance(cause, dict):
+            cause.setdefault('goal_revision', context.goal_revision)
         self.data.update(deepcopy(changes))
         self.data['revision'] += 1
         self.data['last_transition'] = dict(event=event, at=time.time(),
-                                            task_id=self.data['life_task_id'])
+            task_id=self.data['life_task_id'], revision=self.data['revision'],
+            changed_fields=changed_fields, trigger_event=cause,
+            goal_revision=context.goal_revision, origin_kind=context.origin_kind)
+        spec = LIFE_ACTION_SPECS.get(event)
+        field = {'activity': 'activity_state', 'life': 'life_state'}.get(spec.region) if spec else None
+        if spec is not None and field in changed_fields and changes.get(field) == spec.target:
+            # This commit is the actual declared LIFE action, not a guess from
+            # whichever task happened most recently.
+            self.data['last_transition']['effect'] = {
+                'action': 'LIFE', 'params': {'action': spec.action}}
         self._local.changed = True
 
     @synchronized

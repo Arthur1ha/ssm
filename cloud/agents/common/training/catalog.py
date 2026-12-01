@@ -3,6 +3,13 @@ from copy import deepcopy
 import hashlib
 import json
 
+from cloud.agents.common.training.events import SHARED_EVENTS, DEVICE_EVENT_IDS, event_sources_for
+from cloud.agents.common.training.timers import TIMER_EVENT
+
+
+def _fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
 
 def transition_id(region, edge):
     identity = [region, edge['src'], edge['dst'], edge['trigger'], edge.get('action', ''),
@@ -10,7 +17,7 @@ def transition_id(region, edge):
     return 'tr_' + hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()[:24]
 
 
-def catalog_for(card: dict) -> dict:
+def catalog_for(card: dict, *, source_cards=None) -> dict:
     machine = card.get('state_machine') or {}
     regions = machine.get('regions', [])
     region_fields = {region['id']: region['state_field'] for region in regions}
@@ -59,24 +66,50 @@ def catalog_for(card: dict) -> dict:
         raise ValueError('duplicate transition identity')
     result = {'unit_id': card['unit_id'], 'transitions': transitions, 'state_fields': fields,
               'events': events, 'limits': {'cooldown_s': {'minimum': 1, 'maximum': 3600}}}
-    result['hash'] = hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-    if added_ids or native_control_ids:
+    predecessors = [deepcopy(result)]
+    if 'training_observations_legacy' in card:
+        legacy = deepcopy(result)
+        legacy['events'] = deepcopy(card['training_observations_legacy'])
+        original = {edge['id']: edge for region in regions for edge in region.get('transitions', [])}
+        for edge in legacy['transitions']:
+            raw = original.get(edge['id'], {})
+            if 'training_events_legacy' in raw:
+                edge['events'] = deepcopy(raw['training_events_legacy'])
+        predecessors.append(legacy)
+    if any(edge['trainable'] for edge in transitions):
+        result['events'].extend(deepcopy(SHARED_EVENTS))
+        for edge in result['transitions']:
+            if edge['trainable']:
+                edge['events'].extend(sorted(DEVICE_EVENT_IDS))
+    predecessors.append(deepcopy(result))
+    if any(edge['trainable'] for edge in transitions):
+        result['events'].append(deepcopy(TIMER_EVENT))
+        for edge in result['transitions']:
+            if edge['trainable']:
+                edge['events'].append('system.timer')
+    predecessors.append(deepcopy(result))
+    result['hash'] = _fingerprint(result)
+    if predecessors:
         # A strictly additive rollout preserves the exact old fingerprint.
         # It grants compatibility only to definitions using the unchanged
         # original transitions; records and their saved versions stay intact.
-        exclusions = {}
+        exclusions, contracts = {}, {}
         # Native controls arrived after composable skills. Preserve both exact
         # deployed catalogs, and restrict each fingerprint to its own old IDs.
-        for removed in (native_control_ids, native_control_ids | added_ids):
-            if not removed:
-                continue
-            legacy = {key: deepcopy(value) for key, value in result.items() if key != 'hash'}
-            legacy['transitions'] = [edge for edge in legacy['transitions'] if edge['id'] not in removed]
-            fingerprint = hashlib.sha256(json.dumps(legacy, sort_keys=True,
-                ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-            exclusions[fingerprint] = sorted(removed)
+        for predecessor in predecessors:
+            for removed in (set(), native_control_ids, native_control_ids | added_ids):
+                legacy = deepcopy(predecessor)
+                legacy['transitions'] = [edge for edge in legacy['transitions'] if edge['id'] not in removed]
+                fingerprint = _fingerprint(legacy)
+                if fingerprint != result['hash']:
+                    exclusions[fingerprint] = sorted(removed)
+                    contracts[fingerprint] = {
+                        'event_ids': [event['id'] for event in legacy['events']],
+                        'transition_events': {edge['id']: edge['events'] for edge in legacy['transitions']
+                                              if edge['trainable']}}
         result['compatible_hashes'] = list(exclusions)
         result['compatible_hash_exclusions'] = exclusions
+        result['compatible_hash_contracts'] = contracts
         result['added_transition_ids'] = sorted(added_ids | native_control_ids)
     # Display names do not change execution capabilities or invalidate saved rules.
     result['presentation'] = {'actions': {
@@ -88,6 +121,7 @@ def catalog_for(card: dict) -> dict:
     token = state.get('localization_session_id')
     if state.get('connected') is True and isinstance(token, str) and token:
         result['bindings'] = {'localization_session_id': token}
+    result['event_sources'] = event_sources_for(card, source_cards)
     return result
 
 
@@ -97,6 +131,21 @@ def capability_matches(record: dict, catalog: dict) -> bool:
         return True
     if record.get('capability_hash') not in catalog.get('compatible_hashes', []):
         return False
+    contract = catalog.get('compatible_hash_contracts', {}).get(record.get('capability_hash'))
+    if contract is not None:
+        definition = record.get('definition') or {}
+        edges = contract['transition_events']
+        if any(edge_id not in edges for step in definition.get('steps', [])
+               for edge_id in step.get('transition_ids', [])):
+            return False
+        trigger = definition.get('trigger')
+        if trigger:
+            if trigger.get('event_id') not in contract['event_ids']:
+                return False
+            first = (definition.get('steps') or [{}])[0]
+            if any(trigger['event_id'] not in edges[edge_id]
+                   for edge_id in first.get('transition_ids', [])):
+                return False
     added = set(catalog.get('compatible_hash_exclusions', {}).get(record.get('capability_hash'),
                                                                catalog.get('added_transition_ids', [])))
     return not any(added.intersection(step.get('transition_ids', []))

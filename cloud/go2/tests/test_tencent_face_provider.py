@@ -84,6 +84,34 @@ async def test_search_request_and_candidates_are_normalized():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("results,error_type,code", [
+    ([SimpleNamespace(RetCode=-1601, Candidates=[])], FaceImageRejected, "face_quality_rejected"),
+    ([SimpleNamespace(RetCode=-9999, Candidates=[])], FaceImageRejected, "face_detection_failed"),
+    ([], FaceImageRejected, "no_face"),
+    ([SimpleNamespace(RetCode=0, Candidates=[])] * 2, FaceImageRejected, "multiple_faces"),
+    ([SimpleNamespace(Candidates=[])], FaceProviderUnavailable, "invalid_search_response"),
+    ([SimpleNamespace(RetCode=None, Candidates=[])], FaceProviderUnavailable, "invalid_search_response"),
+])
+async def test_invalid_face_analysis_is_not_an_empty_success(results, error_type, code):
+    client = FakeClient()
+    client.response = SimpleNamespace(Results=results, RequestId="rejected-search")
+    with pytest.raises(error_type) as exc:
+        await TencentFaceProvider(client, "123456").search_persons(b"jpeg")
+    assert exc.value.code == code
+    assert exc.value.request_id == "rejected-search"
+
+
+@pytest.mark.asyncio
+async def test_valid_face_with_no_candidates_remains_a_successful_nonmatch():
+    client = FakeClient()
+    client.response = SimpleNamespace(
+        Results=[SimpleNamespace(RetCode=0, Candidates=[])], RequestId="nonmatch")
+    found = await TencentFaceProvider(client, "123456").search_persons(b"jpeg")
+    assert found.candidates == ()
+    assert found.request_id == "nonmatch"
+
+
+@pytest.mark.asyncio
 async def test_group_must_be_face_model_3():
     client = FakeClient()
     response = models.GetGroupInfoResponse()

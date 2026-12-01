@@ -17,7 +17,7 @@ class Condition(StrictModel):
 
 class Trigger(StrictModel):
     event_id: StrictStr
-    where: dict[str, Any] = Field(description='只使用目录声明的观察字段。身份事件例如 recognized=true；vision.target_presence 必须为 target=具体可见物体描述、detected=true，目标随教导动态增加')
+    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params，消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
 
 
 class Step(StrictModel):

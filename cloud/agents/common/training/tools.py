@@ -53,6 +53,8 @@ class ProposeTraining(BaseModel):
     看到书本、食物等物体时，用目录中的 vision.target_presence，where={target:具体物体描述,detected:true}；
     目标作为教导参数动态增加，不自造 vision.book 等事件。此观察仅判断画面中可见物体，不能识别人物身份或不可见意图。
     看到陌生人用 vision.stranger_recognized，where={recognized:true}，必须来自本次有效身份识别未匹配登记人员。
+    面向用户统一说“看到人/主人/陌生人/物品”，不区分“看到”和“识别到”；不把人脸检测作为新的独立事件建议。
+    看到人用 vision.person_presence，看到主人用 vision.owner_recognized；后端按已启用身份事件的需求进一步做人脸比对。
     主人和陌生人身份不使用通用目标观察替代；没有相应观察或动作能力时说明缺项，不静默缩减用户目标。
     同一要求更新原教导；补充草案用 supersedes_proposal_id，保留原 operation。
     create/update 给出完整 name 和 effect_text，文字完整对应条件、顺序及参数。
@@ -405,8 +407,19 @@ async def prepare_training_application(
         raise ValueError('training_origin_mismatch')
     catalog = snapshot['catalog']
     definition = validate_definition(record['definition'], catalog)
+    execution_context = None
     if definition['trigger']:
-        raise ValueError('event_training_requires_event')
+        from cloud.agents.common.training.events import SHARED_EVENT_IDS, validate_trigger_event
+        if (definition['trigger']['event_id'] not in SHARED_EVENT_IDS
+                or not isinstance(trusted, ExecutionContext) or trusted.origin_kind != 'agent_autonomous'):
+            raise ValueError('event_training_requires_event')
+        validate_trigger_event(definition['trigger'], trusted.trigger_event, catalog, now=time.time(), record=record)
+        if args['overrides']:
+            raise ValueError('event_training_parameters_fixed')
+        from dataclasses import replace
+        execution_context = replace(trusted, trigger_ref=record['teaching_id'],
+            trigger_revision=record['revision'], trigger_observation_id=definition['trigger']['event_id'],
+            trigger_situation_confirmed=bool(definition.get('situation')), trigger_event_admitted=False)
     if len(definition['steps']) > 1 and args['overrides']:
         raise ValueError('ambiguous_overrides: multi-step parameters must be revised in a complete teaching draft')
     for index in range(len(definition['steps'])):
@@ -414,7 +427,9 @@ async def prepare_training_application(
     return {'unit_id': args['unit_id'], 'record': record, 'catalog': catalog,
             'steps': definition['steps'],
             'training_ref': record['teaching_id'], 'training_revision': record['revision'],
-            'training_overrides': args['overrides']}
+            'training_overrides': args['overrides'],
+            **({'trigger_event': deepcopy(trusted.trigger_event),
+                'execution_context': execution_context} if definition['trigger'] else {})}
 
 
 async def execute_training(name, arguments, context):

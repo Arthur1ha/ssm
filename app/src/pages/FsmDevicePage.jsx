@@ -974,7 +974,7 @@ function DeviceCapabilitiesDrawer({ open, onClose, card }) {
       <div className="device-settings-capabilities">
         <section><h3>设备观察</h3>
           {card?.observations?.length ? card.observations.map(obs =>
-            <p key={obs.id}><strong>{publicCapabilityText(obs.name) || '设备观察'}</strong><small>{obs.available === false ? '当前不可用 · ' : ''}{publicCapabilityText(obs.description) || '设备声明的观察条件'}</small></p>)
+            <p key={obs.id}><strong>{publicCapabilityText(BehaviorMaterials.label(obs)) || '设备观察'}</strong><small>{obs.available === false ? '当前不可用 · ' : ''}{publicCapabilityText(obs.description) || '设备声明的观察条件'}</small></p>)
             : <p><small>该设备暂未声明自动触发条件。</small></p>}
         </section>
         <section><h3>公开技能</h3>

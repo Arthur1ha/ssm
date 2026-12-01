@@ -594,7 +594,7 @@ async def test_provider_identity_reaches_graph_and_original_executor(bound_liste
     skill.add_callback(service._on_identity_event)
     adapter.on_vision_frame(face_frame(1))
     await skill.recognize_now()
-    for worker in (adapter, adapter._face_listener, adapter._owner_listener):
+    for worker in (adapter, adapter._owner_listener):
         await flush(worker)
     robot.send_command.assert_awaited_once_with(action)
     assert adapter._owner_listener.last_result['result'] == 'ok'
@@ -616,7 +616,7 @@ async def test_unconfirmed_identity_never_runs_owner_teaching(bound_listener, mo
     monkeypatch.setattr(events, 'get_text_llm', OwnerSituationModel)
     adapter.on_vision_frame(face_frame(1))
     adapter.on_identity_event(owner_event(**identity))
-    for worker in (adapter, adapter._face_listener, adapter._owner_listener):
+    for worker in (adapter, adapter._owner_listener):
         await flush(worker)
     robot.send_command.assert_not_awaited()
 
@@ -643,7 +643,7 @@ async def test_owner_leaving_or_user_takeover_during_judgment_cannot_dispatch(bo
     assert not adapter.allows(context)
     adapter.on_vision_frame(face_frame(2, False))
     release.set()
-    for worker in (adapter, adapter._face_listener, adapter._owner_listener):
+    for worker in (adapter, adapter._owner_listener):
         await flush(worker)
     robot.send_command.assert_not_awaited()
 
@@ -664,28 +664,14 @@ async def test_inflight_identity_for_departed_face_is_discarded(monkeypatch):
     monkeypatch.setattr(skill, '_get_face_crop', lambda: b'old-face')
     observations = []
     skill.add_callback(lambda event: observations.append(event.current.status))
-    skill.on_vision_frame(face_frame(1))
+    skill.on_vision_frame(face_frame(1), demand=('owner-teaching',))
     await entered.wait()
-    skill.on_vision_frame(face_frame(2, False))
-    skill.on_vision_frame(face_frame(3))
+    skill.on_vision_frame(face_frame(2, False), demand=('owner-teaching',))
+    skill.on_vision_frame(face_frame(3), demand=('owner-teaching',))
     release.set()
     await skill._auto_task
     assert 'recognized' not in observations
     assert skill.current.status == 'idle'
-
-
-@pytest.mark.asyncio
-async def test_same_frame_person_and_face_do_not_queue_two_actions(listener, monkeypatch):
-    adapter, _, _, _, calls = listener
-    f = person_greeting_fixture()
-    face_rule = deepcopy(f['records'][0])
-    face_rule['teaching_id'] = 'face-greeting'
-    face_rule['definition']['trigger']['event_id'] = 'vision.face_presence'
-    monkeypatch.setattr(events, 'list_records', lambda *a, **k: [*f['records'], face_rule])
-    adapter.on_vision_frame(face_frame(1))
-    for worker in adapter._workers():
-        await flush(worker)
-    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

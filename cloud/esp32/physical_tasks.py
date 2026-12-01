@@ -118,6 +118,24 @@ def observed_result(task_id: str) -> dict | None:
     return dict(result) if isinstance(result, dict) else None
 
 
+def reservation_metadata(task_id: str) -> dict | None:
+    """Read bounded internal provenance for an already owned physical task.
+
+    This is not a public task endpoint and never publishes or reserves work.
+    Event adapters use the original parameters and cause, not adjacent state.
+    """
+    try:
+        path = record_path(PHYSICAL_TASKS_DIR, task_id)
+    except ValueError:
+        return None
+    with locked_directory(PHYSICAL_TASKS_DIR):
+        row = read_record(path)
+    if not row:
+        return None
+    return {key: row[key] for key in ('task_id', 'unit_id', 'session_id', 'action',
+            'params', 'created_at', 'result', 'training') if key in row}
+
+
 def get(task_id: str, *, unit_id: str, session_id: str,
         action: str | None = None, request_params: dict | None = None,
         origin_kind: str | None = None) -> dict | None:

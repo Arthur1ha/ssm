@@ -154,6 +154,12 @@ def handle_api_peer_message(messenger, message: dict, state) -> None:
         "peer_" + message["conversation_id"], "visitor", False, "main",
         "agent_autonomous", int(min(message["deadline"], time.time() + 300)),
     )
+    from dataclasses import replace
+    from cloud.peers.turns import peer_message_event
+    occurrence = peer_message_event(message)
+    from cloud.space.user_goals import get_goal_registry
+    revision = message.get('_goal_revision', get_goal_registry().current()['revision'])
+    context = replace(context, trigger_event=occurrence, goal_revision=revision)
     if context.expires_at <= time.time():
         messenger.send_result(message["message_id"], "cancelled", reason="message_expired")
         return

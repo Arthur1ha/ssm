@@ -82,6 +82,7 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
                                 run_id: str, availability=None) -> dict:
     """Execute a confirmed Go2 behavior through the original state boundaries."""
     from cloud.agents.common.training.workflow import run_training_workflow
+    from cloud.agents.common.training.events import training_event_scope
     from cloud.go2.actions import SPORT_COMMANDS
     from cloud.go2.tools.executor import execute_tool
     from cloud.go2.tools.registry import CARD_SKILLS
@@ -104,6 +105,7 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
     last_step = None
     completed_steps = 0
     step_inflight = False
+    lifecycle_event = prepared.get('trigger_event') or context.trigger_event
 
     def publish_step(resolved, trusted, *, result=None, phase=None):
         from cloud.api.intents import publish_agent_event
@@ -154,7 +156,8 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
             return {'result': 'blocked', 'error': reason(trusted) if callable(reason)
                     else 'autonomy_unavailable'}
         if resolved['action'] == 'LIFE' and resolved['params'].get('action') == 'request_rest' and own_life:
-            go2.runtime.finish_life(own_life)
+            with use_context(trusted), training_event_scope(lifecycle_event):
+                go2.runtime.finish_life(own_life)
             own_life = None
         if resolved['step_index'] == 0:
             publish_step(resolved, trusted, phase='observation')
@@ -192,7 +195,8 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         return result
 
     async def after_step(resolved, trusted, result):
-        nonlocal own_life, completed_steps, step_inflight
+        nonlocal own_life, completed_steps, step_inflight, lifecycle_event
+        lifecycle_event = trusted.trigger_event or lifecycle_event
         step_inflight = False
         if result.get('result') == 'ok':
             completed_steps = resolved['step_index'] + 1
@@ -249,7 +253,8 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         renewal.cancel()
         await asyncio.gather(renewal, return_exceptions=True)
         if own_life is not None:
-            go2.runtime.finish_life(own_life)
+            with use_context(context), training_event_scope(lifecycle_event):
+                go2.runtime.finish_life(own_life)
         if _training_behaviors.get(run_id) is entry:
             _training_behaviors.pop(run_id, None)
         if last_result.get('result') not in {'accepted', 'executing', 'timeout', 'unknown'}:
@@ -331,7 +336,7 @@ async def set_activity_mode(mode: str, activity_id: str) -> dict:
         raise
     return {"ok": get_autonomy_mode() == mode, "mode": get_autonomy_mode(), "owner": activity_id}
 
-# Continuous identity vision is global device activity, not an administrator
+# Demand-driven identity vision is global device activity, not an administrator
 # request. It must inherit a non-persistent context. Explicit admin-triggered
 # recognition still uses that request's trusted context and may be remembered.
 _IDENTITY_VISION_CONTEXT = ExecutionContext(
@@ -377,13 +382,20 @@ def _on_identity_event(event: IdentityEvent) -> None:
 
 
 def _on_identity_vision_frame(frame) -> None:
-    """Run the global identity frame consumer with persistence disabled.
+    """Extend person observations only when enabled teachings need identity.
 
     The identity skill creates an async task here. Context variables are copied
     into that task, so the later identity-event callback remains non-persistent.
     """
     with use_context(_IDENTITY_VISION_CONTEXT):
-        identity_skill.on_vision_frame(frame)
+        try:
+            demand = person_teachings.identity_demand()
+        except Exception:
+            logging.exception('[Go2/Vision] failed to read identity observation demand')
+            demand = ()
+        identity_skill.on_vision_frame(
+            frame, demand=demand,
+            demand_is_current=lambda: person_teachings.identity_demand() == demand)
 
 
 identity_skill.add_callback(_on_identity_event)

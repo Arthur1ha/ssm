@@ -65,6 +65,22 @@ async def test_manual_send_ignores_old_unconfirmed_action_but_keeps_rejection(ma
 
 
 @pytest.mark.asyncio
+async def test_dispatch_context_stays_on_original_action_after_user_goal_changes(manual_robot, monkeypatch):
+    from cloud.go2.tools.executor import execute_action
+    from cloud.space.execution import use_context
+    robot, _, _ = manual_robot
+    monkeypatch.setattr('cloud.space.user_goals.get_goal_registry', lambda: SimpleNamespace(check=lambda _revision: None))
+    monkeypatch.setattr('cloud.api.activity.user_intervention', AsyncMock())
+    original = ExecutionContext('original-user', 'visitor', False, goal_revision=23)
+    result = await execute_action('Hello', context=original, dispatch_only=True)
+    assert result['result'] == 'accepted'
+    with use_context(ExecutionContext('new-user', 'visitor', False, goal_revision=24)):
+        record = robot.state_snapshot()['last_action']
+        assert record['goal_revision'] == 23
+        assert record['trigger_event'] is None
+
+
+@pytest.mark.asyncio
 async def test_manual_requests_keep_ownership_parameters_and_idempotency(manual_robot):
     from cloud.go2.tools.executor import execute_command_request
     robot, publish, lease = manual_robot

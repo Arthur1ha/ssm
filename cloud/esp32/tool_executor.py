@@ -129,6 +129,13 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                 if current != (state.actuator_snapshot().get(unit_id, {}).get("state") or {}):
                     return {"result": "blocked", "error": "state_changed_before_dispatch"}
                 get_goal_registry().check(context.goal_revision)
+                from cloud.agents.common.training.events import current_training_event, effective_action_params
+                try:
+                    effective_params = effective_action_params(card or {}, action, params, current)
+                except ValueError:
+                    # An ordinary request may rely on firmware memory that
+                    # has not been observed here. Do not invent that output.
+                    effective_params = None
                 first = reserve(task_id, unit_id=unit_id, session_id=context.session_id,
                                 action=action, params=params, request_params=request_params,
                                 origin_kind=context.origin_kind,
@@ -140,6 +147,9 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                                           'training_overrides': context.training_overrides,
                                           'training_run_id': context.training_run_id,
                                           'training_step_index': context.training_step_index,
+                                          'trigger_event': current_training_event(),
+                                          'effective_params': effective_params,
+                                          'goal_revision': context.goal_revision,
                                           'training_refs': training['training_refs'],
                                           'reasons': training['reasons']})
                 if not first:

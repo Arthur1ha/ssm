@@ -88,7 +88,7 @@ function trainingFieldInputValue(field) {
 // vocabulary to the declared observation and validates the saved definition.
 const trainingVisionTargets = {
   'vision.owner_recognized':'主人', 'vision.stranger_recognized':'陌生人',
-  'vision.person_presence':'人', 'vision.face_presence':'人脸',
+  'vision.person_presence':'人',
 };
 function trainingVisionTarget(trigger) {
   if (!trigger) return null;
@@ -98,6 +98,29 @@ function trainingVisionTarget(trigger) {
   const target = trainingVisionTargets[trigger.event_id];
   const guard=['vision.owner_recognized','vision.stranger_recognized'].includes(trigger.event_id) ? 'recognized' : 'detected';
   return target && keys.length===1 && trigger.where?.[guard]===true ? target : null;
+}
+function trainingSharedEventText(trigger,catalog) {
+  if(trigger?.event_id==='system.timer') {
+    const rule=trigger.where || {},zone=rule.timezone==='Asia/Shanghai'?'北京时间':rule.timezone || '北京时间';
+    if(rule.kind==='daily')return `每天 ${rule.time || '待选择时间'}（${zone}）`;
+    if(rule.kind==='once')return `${(rule.at || '待选择日期时间').replace('T',' ')}（${zone}）`;
+    if(rule.kind==='delay')return `确认此版本后 ${rule.minutes ?? '待填写'} 分钟`;
+    return '定时触发';
+  }
+  if(!trigger || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(trigger.event_id))return null;
+  const where=trigger.where || {},source=catalog?.event_sources?.find(item=>item.unit_id===where.source_unit_id);
+  const name=source?(typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:source.unit_id,name:source.name}):source.name):'原设备';
+  if(trigger.event_id==='peer.message')return `收到${name}的消息`;
+  if(trigger.event_id==='device.state_changed') {
+    const field=source?.state_fields?.[where.state_field];
+    return `${name}${field?.label || '状态'}变为${field?.labels?.[where.value] || '所选状态'}`;
+  }
+  const params=trigger.event_id==='device.parameter_changed'?where:where.params || {};
+  const colors=['r','g','b'].every(key=>params[key]!==undefined)?`颜色（${params.r}，${params.g}，${params.b}）`:'';
+  if(trigger.event_id==='device.parameter_changed')return `${name}${where.parameter==='color'?colors:`亮度变为${where.brightness}`}`;
+  const action=source?.actions?.find(item=>item.action===where.action);
+  const values=[colors,params.count!==undefined?(params.count===0?'持续':`${params.count}次`):''].filter(Boolean).join('、');
+  return `${name}${trigger.event_id==='device.action_started'?'开始执行':'完成'}${action?.label || '所选动作'}${values?`（${values}）`:''}`;
 }
 function trainingTransitionView(record,catalog) {
   const definition=record?.definition || record?.after?.definition || {};
@@ -110,7 +133,7 @@ function trainingTransitionView(record,catalog) {
     ? Object.entries(trigger.where || {}).filter(([,value])=>typeof value!=='boolean')
       .map(([key,value])=>trainingValueText(value,spec?.params_schema?.properties?.[key])).join('、')
     : definition.emotion!=null ? trainingEmotionLabels[definition.emotion] || definition.emotion : definition.situation || '';
-  const eventText=event+(eventParams ? `（${eventParams}）` : '');
+  const eventText=trainingSharedEventText(trigger,catalog) || event+(eventParams ? `（${eventParams}）` : '');
   const paths=(definition.steps || []).flatMap((step,stepIndex)=>(step.transition_ids || []).map(id=>{
     const edge=catalog?.transitions?.find(item=>item.id===id);
     const source=edge?.source_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.src] || '源状态待同步';
@@ -135,7 +158,8 @@ function trainingRuleView(record, catalog) {
   const trigger = definition.trigger;
   const event = catalog?.events?.find(item => item.id === trigger?.event_id);
   const visualTarget=trainingVisionTarget(trigger);
-  const triggerGroup = trigger ? {label:'事件',value:visualTarget!=null ? '看到' : event?.name || '事件待同步',
+  const sharedText=trainingSharedEventText(trigger,catalog);
+  const triggerGroup = sharedText ? {label:'事件',value:sharedText,fields:[]} : trigger ? {label:'事件',value:visualTarget!=null ? '看到' : event?.name || '事件待同步',
     fields:visualTarget!=null ? [field('target',visualTarget,event ? {type:'string',minLength:1,maxLength:200} : null,'event:target','事件参数')]
       : Object.entries(trigger.where || {}).map(([key,value]) => field(key,value,
       event?.params_schema?.properties?.[key] || (event?.fields?.[key] ? {type:event.fields[key]} : null),`event:${key}`))}
@@ -191,8 +215,10 @@ function trainingRuleSentence(record,catalog,{transitionIds,_tokens}={}) {
   const parameterText=(path,value,schema)=>_tokens?.[path] || trainingValueText(value,schema);
   const endWhen=text=>/[时后]$/.test(text) ? text : `${text}时`;
   const visualTarget=trainingVisionTarget(definition.trigger);
+  const sharedText=trainingSharedEventText(definition.trigger,catalog);
   let cause;
   if(visualTarget!=null)cause=`看到${parameterText('event:target',visualTarget)}时`;
+  else if(sharedText)cause=endWhen(sharedText);
   else if(definition.emotion!=null)cause=`${parameterText('emotion',definition.emotion,{'x-enum-labels':trainingEmotionLabels})}时`;
   else if(definition.situation)cause=endWhen(definition.situation);
   else if(definition.trigger){
@@ -534,7 +560,9 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     };
     apiClient.addEventListener('server-event', onEvent);
     apiClient.addEventListener('events-open', reconnected);
-    return () => { apiClient.removeEventListener('server-event', onEvent); apiClient.removeEventListener('events-open', reconnected); };
+    apiClient.addEventListener('devices-synced', load);
+    return () => { apiClient.removeEventListener('server-event', onEvent); apiClient.removeEventListener('events-open', reconnected);
+      apiClient.removeEventListener('devices-synced', load); };
   }, [load, loadAll, loadHistory, getProposal, unitId]);
   const proposal = [...proposals].sort((a,b) => (b.created_at || 0) - (a.created_at || 0)).find(trainingProposalOpen) || null;
   const invalidateReads = () => { snapshotRequest.current++; allRequest.current++; historyRequest.current++; };

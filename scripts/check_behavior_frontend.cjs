@@ -168,6 +168,29 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.equal(await page.$$eval('[data-direct-control]',nodes=>nodes.some(node=>node.textContent.includes('紧急制停'))),false,
       'Safety commands must not enter the board action groups');
     console.log('PASS: real product loader, no feedback cards or collapsed parameters, independent stop and no entry side effects.');
+    if(process.argv.includes('--visual-events')) {
+      await page.click('[data-capability-tab="events"]');
+      const seeing='.behavior-shelf [data-behavior-capability="group:vision"]';
+      await page.waitForSelector(seeing);
+      assert.equal(await page.$eval(`${seeing} .behavior-capability__label`,node=>node.textContent),'看到');
+      assert.deepEqual(await page.$$eval(`${seeing} .behavior-material__variant option`,nodes=>nodes.map(node=>node.value)),
+        ['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence']);
+      assert.equal(await page.$$eval('.behavior-shelf .behavior-capability__label',nodes=>nodes.some(node=>/识别到|看到人脸/.test(node.textContent))),false);
+      for(const id of ['vision.owner_recognized','vision.stranger_recognized']) {
+        await page.select(`${seeing} .behavior-material__variant`,id);
+        assert(await page.$(`${seeing} .icon-event`));
+        assert.equal(await page.$(`${seeing} [data-field="recognized"],${seeing} [data-field="detected"]`),null);
+      }
+      await page.select(`${seeing} .behavior-material__variant`,'vision.target_presence');
+      await page.type(`${seeing} [data-field="target"]`,'蓝色杯子');
+      assert.equal(await page.$eval(`${seeing} [data-field="target"]`,node=>node.value),'蓝色杯子');
+      await page.select(`${seeing} .behavior-material__variant`,'vision.person_presence');
+      assert.equal(await page.$(`${seeing} [data-field="target"]`),null);
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Target selection does not save or execute a behavior.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: one seeing event, four targets, shared event icon, object input, preserved evidence fields and no selection side effects.');
+      return;
+    }
     if(process.argv.includes('--lamp')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
@@ -361,7 +384,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector(`${card}[data-behavior-draft="true"]`);
       assert.equal(await page.$eval(input,node=>node.dataset.portSide),'right','Reconnect keeps input role independent of the right side');
       assert.equal(await page.$eval(output,node=>node.dataset.portSide),'left');
-      await page.select(`${card} [data-field="event"]`,'group:vision:detected');
+      await page.select(`${card} [data-field="event"]`,'group:vision');
       await page.click('.behavior-propose');
       await page.waitForSelector('.training-change--open');
       const saved=await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/proposals').body.layout);
@@ -544,7 +567,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         nodes:[...document.querySelectorAll('[data-behavior-node]')].map(node=>[node.dataset.behaviorNode,node.style.left,node.style.top]),
         edges:[...document.querySelectorAll('[data-behavior-edge]')].map(node=>[node.dataset.behaviorEdge,node.style.left,node.style.top])}));
       const before=await diagram();
-      await page.select(`[data-behavior-edge="${baseLoop}"] [aria-label="触发事件"]`,'group:vision:detected');
+      await page.select(`[data-behavior-edge="${baseLoop}"] [aria-label="触发事件"]`,'group:vision');
       await page.waitForSelector(`${main}[data-behavior-draft="true"]`);
       assert.deepEqual(await diagram(),before,'Choosing an event keeps the surrounding graph, positions, IDs and viewport');
       await page.select(`${main} [aria-label="事件目标"]`,'vision.target_presence');
@@ -674,7 +697,7 @@ const html = fs.readFileSync('app/index.html','utf8');
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.deepEqual(await cardFrame(),unselected,'Selecting a transition must not expand its card or change the camera');
     assert.equal(await page.$('.behavior-collapse-event'),null);
-    await page.select(`${loop} [aria-label="触发事件"]`,'group:vision:recognized');
+    await page.select(`${loop} [aria-label="触发事件"]`,'group:vision');
     await page.waitForSelector(`${loop} [aria-label="事件目标"]`);
     assert.deepEqual(await structure(),baseline,'Editing a base relationship preserves the complete surrounding graph');
     await page.select(`${loop} [aria-label="事件目标"]`,'vision.owner_recognized');

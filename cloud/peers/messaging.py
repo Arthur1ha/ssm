@@ -552,6 +552,9 @@ class AgentMessenger:
                 if self._game_closed(payload):
                     return True
                 self._seen[message_id] = now
+                payload['_received_at'] = now
+                from cloud.space.user_goals import get_goal_registry
+                payload['_goal_revision'] = get_goal_registry().current()['revision']
                 self._inbound[message_id] = {**payload, "state": "queued"}
                 activity_event = None
                 if (payload.get("activity_id") and "cloud_orchestrator" not in self._local_ids

@@ -8,7 +8,7 @@ const React = require('react');
 const {renderToStaticMarkup} = require('react-dom/server');
 const {transform} = require('sucrase');
 const root = path.resolve(__dirname,'..');
-const context = vm.createContext({window:{},React,getAgentDisplayName:id=>id==='go2' ? 'Go2' : id});
+const context = vm.createContext({window:{},React,getAgentDisplayName:agent=>typeof agent==='object'?agent.name:agent==='go2' ? 'Go2' : agent});
 for (const name of ['app/src/utils/inputAttributes.js','app/src/components/Icon.jsx','app/src/utils/stateMachine.js','app/src/hooks/useTraining.js','app/src/pages/TransitionInspector.jsx','app/src/components/TrainingPreview.jsx']) {
   const source = fs.readFileSync(path.join(root,name),'utf8');
   vm.runInContext(transform(source,{transforms:['jsx'],jsxRuntime:'classic',production:true}).code,context);
@@ -52,6 +52,19 @@ assert.match(blink,/闪烁/);
 assert.match(blink,/3/);
 assert.match(blink,/20/,'Non-default cooldown remains visible with the sentence');
 console.log('PASS: sentence rules retain non-default action parameters and inactive custom events.');
+const sharedCatalog={...lampCatalog,events:[{id:'device.action_started',name:'动作开始'},
+  {id:'peer.message',name:'收到消息'}],event_sources:[{unit_id:'other_lamp',name:'智能灯',
+    actions:[{action:'BLINK',label:'闪烁'}]}]};
+const sharedRule={definition:{trigger:{event_id:'device.action_started',where:{source_unit_id:'other_lamp',
+  action:'BLINK',params:{r:0,g:0,b:255}}},steps:[{transition_ids:['blink'],defaults:{count:3}}]}};
+const sharedSentence=context.window.trainingRuleSentence(sharedRule,sharedCatalog);
+assert.match(sharedSentence,/智能灯开始执行闪烁/);
+assert.match(sharedSentence,/0，0，255/);
+assert.doesNotMatch(sharedSentence,/source_unit_id|params|other_lamp/);
+const messageSentence=context.window.trainingRuleSentence({definition:{...sharedRule.definition,
+  trigger:{event_id:'peer.message',where:{source_unit_id:'other_lamp'}},situation:'希望我提醒'}},sharedCatalog);
+assert.match(messageSentence,/收到智能灯的消息/);
+assert.match(messageSentence,/希望我提醒/);
 const catalog = {hash:'current',events:[{id:'vision.owner_recognized',name:'识别到主人'}],
   transitions:[{id:'sit',src:'standing',dst:'sitting',source_label:'站立',destination_label:'坐下',state_field:'body_state'}],
   state_fields:{body_state:{label:'身体',labels:{standing:'站立',sitting:'坐下'}}}};

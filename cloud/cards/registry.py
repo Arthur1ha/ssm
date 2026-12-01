@@ -49,7 +49,7 @@ class CardRegistry:
         logger.info("[CardRegistry] Subscribed to card / manifest / status")
 
     def handle_message(self, topic: str, payload: bytes | str, *,
-                       retained: bool = False, received_at: float | None = None) -> None:
+                       retained: bool = False, received_at: float | None = None) -> dict | None:
         """处理 MQTT 消息，更新注册表及最近一次设备状态。
 
         topic 匹配 ssm/agents/+/status：
@@ -114,7 +114,17 @@ class CardRegistry:
                     # An unordered message cannot overwrite a versioned snapshot.
                     return
                 self._states[unit_id] = state
-            return
+                # Return only accepted changes. The existing registry remains
+                # the sole snapshot store; callers can project new events from
+                # this exact before/after pair outside the MQTT-state lock.
+                baseline = (retained or not previous or '_received_at' not in previous
+                            or previous.get('_connection_confirmed') is False
+                            or previous.get('epoch') != state.get('epoch'))
+                change = {'unit_id': unit_id,
+                          'card': deepcopy(self._cards.get(unit_id) or {}),
+                          'previous': deepcopy(previous), 'current': deepcopy(state),
+                          'received_at': state.get('_received_at'), 'baseline': baseline}
+            return change
 
         # status：设备在线事实（含 LWT），以 unit_id/device_id 关联
         if msg_type == "status":

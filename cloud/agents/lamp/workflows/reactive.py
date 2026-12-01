@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import asyncio
+import math
 import time
 import uuid
+from hashlib import sha256
 from copy import deepcopy
 from contextlib import nullcontext
 from typing import TypedDict
@@ -319,6 +321,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
             from cloud.agents.lamp.workflows.runtime import run_training_behavior
             from cloud.esp32.tool_registry import PHYSICAL_ACTIONS
             from cloud.space.execution import ExecutionContext
+            from cloud.agents.common.training import service
             unit_id = agent._find_led_unit()
             record = next((row for row in list_records(unit_id, space_id='main')
                            if row['teaching_id'] == intent['teaching_id']
@@ -330,10 +333,30 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                         'steps': record['definition']['steps'],
                         'training_ref': record['teaching_id'], 'training_revision': record['revision'],
                         'training_overrides': {}}
+            trigger_event = intent.get('trigger_event')
+            if trigger_event:
+                from cloud.agents.common.training.events import effective_action_params, repeated_event_effect
+                current = (agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {})
+                try:
+                    first = service.resolve_training_step(record, prepared['catalog'], 0, current)
+                    effective = effective_action_params(card, first['action'], first['params'], current)
+                    if not first.get('skip') and repeated_event_effect(
+                            trigger_event, unit_id, first['action'], effective):
+                        return {'status': 'blocked', 'call': None, 'steps': [
+                            *state.get('steps', []), {'step_id': call['id'], 'tool': 'apply_training',
+                                'params': {}, 'result': {'result': 'blocked', 'error': 'event_effect_cycle'}}]}
+                except ValueError as exc:
+                    return {'status': 'blocked', 'call': None, 'steps': [
+                        *state.get('steps', []), {'step_id': call['id'], 'tool': 'apply_training',
+                            'params': {}, 'result': {'result': 'blocked', 'error': str(exc)}}]}
+                prepared.update(trigger_event=trigger_event, observation=trigger_event)
             context = ExecutionContext('agent_auto', 'agent', False, 'main',
                 'agent_autonomous', int(time.time()+180), trigger_ref=record['teaching_id'],
                 trigger_revision=record['revision'], trigger_transition_id=intent['transition_id'],
-                trigger_situation_confirmed=bool(intent.get('situation')))
+                trigger_situation_confirmed=bool(intent.get('situation')),
+                trigger_event=trigger_event,
+                trigger_observation_id=trigger_event['id'] if trigger_event else None,
+                goal_revision=intent.get('goal_revision', 0))
             result = asyncio.run(run_training_behavior(prepared, context,
                 run_id=state['run_id'] + ':' + call['id'], agent=agent,
                 availability=lambda: state['autonomy_epoch'] == agent._autonomy_epoch
@@ -595,7 +618,38 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         return None
     if event.get("enqueue_ts", now) < getattr(agent, "_autonomy_since", 0):
         return None
+    from cloud.space.user_goals import get_goal_registry
+    revision = event.get('goal_revision', get_goal_registry().current()['revision'])
+    if type(revision) is not int or revision < 0 or not get_goal_registry().is_current(revision):
+        return None
     unit = str(event.get("unit_id") or "")
+    shared = event.get('trigger_event') if event.get('kind') == 'training_event' else None
+    if event.get('kind') == 'training_event':
+        from cloud.agents.common.training.events import SHARED_EVENT_IDS, event_cause
+        if (not isinstance(shared, dict) or shared.get('id') not in SHARED_EVENT_IDS - {'peer.message'}
+                or shared.get('source_unit_id') == agent._find_led_unit()
+                or not isinstance(shared.get('source_unit_id'), str) or not shared['source_unit_id']
+                or not isinstance(shared.get('event_id'), str) or not shared['event_id']
+                or type(shared.get('ts')) not in (int, float) or not math.isfinite(shared['ts'])
+                or not isinstance(shared.get('values'), dict)
+                or type(shared.get('deadline')) not in (int, float)
+                or not math.isfinite(shared['deadline']) or shared['deadline'] <= now):
+            return None
+        if shared['id'] == 'system.timer' and (
+                shared.get('source_unit_id') != 'system'
+                or shared.get('target_unit_id') != agent._find_led_unit()
+                or not isinstance(shared.get('teaching_id'), str) or not shared['teaching_id']
+                or type(shared.get('teaching_revision')) is not int or shared['teaching_revision'] < 1):
+            return None
+        try:
+            shared = event_cause(shared)
+        except ValueError:
+            return None
+        revision = shared.get('goal_revision', revision)
+        if type(revision) is not int or revision < 0 or not get_goal_registry().is_current(revision):
+            return None
+        shared['goal_revision'] = revision
+        unit = str(shared.get('source_unit_id') or '')
     last_events = getattr(agent, "_graph_last_event_ts", None)
     if last_events is None:
         last_events = agent._graph_last_event_ts = {}
@@ -603,16 +657,19 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
     if sense is None:
         return None
     sense = dict(sense)
-    observation = None
+    sense['goal_revision'] = revision
+    observation = shared
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
-    if unit.endswith("_sound") and payload.get("detected") is True:
+    sensor_event = not shared and event.get('event_kind', 'event') == 'event'
+    if sensor_event and unit.endswith("_sound") and payload.get("detected") is True:
         observation = {"id": "sensor.sound_detected", "values": {"detected": True},
                        "source": unit, "ts": payload.get("ts", 0)}
-    elif unit.endswith("_light") and "level" in payload:
+    elif (sensor_event and unit.endswith("_light")
+          and payload.get("level") in {'BRIGHT', 'NORMAL', 'DIM', 'DARK'}):
         observation = {"id": "sensor.light_changed", "values": {"level": payload["level"]},
                        "source": unit, "ts": payload.get("ts", 0)}
     preserved_since = getattr(agent, '_game_output_preserved_since', None)
-    if preserved_since is not None and observation:
+    if preserved_since is not None and observation and not shared:
         from cloud.space.freshness import state_observed_at
         observed_at = state_observed_at({'ts': observation['ts']}, now)
         freshness_s = 5 if observation['id'] == 'sensor.sound_detected' else 90
@@ -627,11 +684,11 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
                  or sense.get('light_available'))):
         agent._game_output_preserved_since = None
         preserved_since = None
-    if preserved_since is not None:
+    if preserved_since is not None and not shared:
         observation = None
     intent = None
     candidates = []
-    if observation and observation['id'] == 'sensor.sound_detected':
+    if observation:
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.training.policy import training_event_candidates
         from cloud.agents.common.training.store import list_records
@@ -640,7 +697,8 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         card = get_registry().get_card(agent._find_led_unit())
         received = (agent._state.actuator_snapshot().get(agent._find_led_unit(), {}).get('state') or {})
         ts = observation['ts']
-        event_id = '%s:%s' % (unit, ts)
+        event_id = (shared['event_id'] if shared else
+                    '%s:%s:%s' % (unit, ts, json.dumps(observation['values'], sort_keys=True)))
         seen = getattr(agent, '_training_seen_events', None)
         if seen is None:
             seen = agent._training_seen_events = set()
@@ -658,19 +716,39 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
             if len(seen) > 256:
                 seen.clear()
                 seen.add(event_id)
-            candidates = [{**item, 'deadline': ts + 5, 'autonomy_epoch': agent._autonomy_epoch}
+            candidates = [{**item, 'deadline': shared['deadline'] if shared else ts + 5,
+                           'autonomy_epoch': agent._autonomy_epoch, 'goal_revision': revision,
+                           **({'trigger_event': shared}
+                              if shared else {})}
                           for item in candidates]
             sense['training_candidates'] = candidates
+            if shared:
+                sense['trigger_event'] = shared
+                sense['event_source_unit_id'] = shared['source_unit_id']
             if len(candidates) == 1:
                 intent = sense['training_intent'] = candidates[0]
+            if observation['id'] == 'sensor.light_changed':
+                # The edge already confirmed this category. A teaching owns
+                # this observation; delayed ordinary settling must not treat
+                # the same change as a second autonomous lighting opportunity.
+                level = observation['values']['level']
+                agent._stable_light_level = level
+                agent._last_light_level = level
+                agent._pending_light_level = ''
+                agent._pending_light_since = 0.0
+    if shared and not candidates:
+        # A shared fact is a teaching opportunity, never a second ambient
+        # lighting or social decision when no confirmed rule applies.
+        return None
     if not candidates and unit and now - last_events.get(unit, 0) < 5:
         return None
     if unit:
         last_events[unit] = now
     profile = get_profile()
-    stable_level = settled_light_level(
-        agent, sense["light_level"], now,
-        profile["traits"]["adjustment_sensitivity"])
+    stable_level = (observation['values']['level']
+        if candidates and observation['id'] == 'sensor.light_changed' else settled_light_level(
+            agent, sense["light_level"], now,
+            profile["traits"]["adjustment_sensitivity"]))
     # A separate peer or teaching event can also wake the graph. Give it the
     # settled category so a transient level does not become a lighting goal.
     sense["light_level"] = stable_level
@@ -738,8 +816,17 @@ def run_reactive_sensor_event(agent, event: dict, *, now: float | None = None,
     if prepared is None:
         return None
     sense, signature = prepared
+    occurrence = sense.get('trigger_event')
+    if occurrence:
+        kwargs.setdefault('run_id', 'shared_' + sha256(
+            (agent._find_led_unit() + '\0' + occurrence['event_id']).encode()).hexdigest())
     agent._last_reason_ts = time.time() if now is None else now
-    result = run_reactive_event(agent, sense, autonomy_epoch=autonomy_epoch, **kwargs)
+    from cloud.space.execution import ExecutionContext, use_context
+    context = ExecutionContext('agent_auto', 'agent', False, 'main', 'agent_autonomous',
+                               int(time.time() + 180), goal_revision=sense.get('goal_revision', 0),
+                               trigger_event=occurrence)
+    with use_context(context):
+        result = run_reactive_event(agent, sense, autonomy_epoch=autonomy_epoch, **kwargs)
     if autonomy_epoch != agent._autonomy_epoch:
         return result
     intent = result.get('sense', sense).get('training_intent')

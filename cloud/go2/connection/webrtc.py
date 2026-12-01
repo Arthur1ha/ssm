@@ -622,6 +622,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         body_action = cmd not in {"StopMove", "BalanceStand"}
         waiter = None
         if body_action:
+            from cloud.agents.common.training.events import current_training_event
+            from cloud.space.execution import current_context
             self._motion_observation_enabled = False
             self._action_observation = {'request_id': request_id,
                                         'baseline': self._last_motor_positions,
@@ -630,6 +632,9 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             self._posture_candidate_since = None
             self._posture_candidate_samples = 0
             self.pending_action = {"command": cmd, "request_id": request_id,
+                                   "params": dict(params or {}),
+                                   "trigger_event": current_training_event(),
+                                   "goal_revision": current_context().goal_revision,
                                    "rpc_request_id": wire_id,
                                    "label": spec.label,
                                    "target_state": spec.expected_state,

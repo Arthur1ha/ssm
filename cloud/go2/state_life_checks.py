@@ -22,6 +22,9 @@ def robot_at(body='standing'):
     robot._conn = SimpleNamespace(datachannel=SimpleNamespace(pub_sub=SimpleNamespace(
         publish_request_new=AsyncMock(return_value={'data': {'header': {'status': {'code': 0}}}}),
         publish_without_callback=MagicMock())))
+    # These checks exercise lifecycle facts. Native motion preparation still
+    # requires a confirmed per-connection MotionSwitcher mode.
+    robot.read_motion_mode = AsyncMock(return_value={'result': 'ok', 'name': 'normal'})
     return robot
 
 

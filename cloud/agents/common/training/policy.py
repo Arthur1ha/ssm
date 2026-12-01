@@ -5,6 +5,9 @@ import math
 from cloud.agents.common.training.models import Definition
 from cloud.agents.common.training.catalog import capability_matches
 from cloud.peers.gateway import _validate_schema
+from cloud.agents.common.training.events import (
+    SHARED_EVENT_IDS, event_matches, validate_shared_trigger, validate_trigger_event,
+)
 
 
 def definition_transition_ids(definition: dict) -> list[str]:
@@ -64,6 +67,9 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
     if len(set(definition['origins'])) != len(definition['origins']):
         raise ValueError('duplicate origin')
     trigger = definition['trigger']
+    if trigger and trigger['event_id'] == 'system.timer':
+        from cloud.agents.common.training.timers import normalize_timer
+        trigger['where'] = normalize_timer(trigger['where'])
     if trigger and definition.get('emotion') is not None:
         raise ValueError('emotion_cannot_be_observation_trigger')
     if trigger and 'agent_autonomous' not in definition['origins']:
@@ -112,6 +118,9 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
             event = next((item for item in catalog['events'] if item['id'] == trigger['event_id']), None)
             if event is None or any(trigger['event_id'] not in edge['events'] for edge in selected):
                 raise ValueError('unknown event for the first step')
+            validate_shared_trigger(trigger, catalog)
+            if event.get('params_schema'):
+                _validate_schema(event['params_schema'], trigger['where'])
             if trigger['event_id'] == 'vision.target_presence':
                 target = trigger['where'].get('target')
                 if (not isinstance(target, str) or not target.strip() or target != target.strip()
@@ -125,6 +134,7 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
                 if (kind is None or (kind == 'boolean' and type(value) is not bool)
                         or (kind == 'string' and not isinstance(value, str))
                         or (kind == 'integer' and type(value) is not int)
+                        or (kind == 'object' and not isinstance(value, dict))
                         or (kind == 'number' and (type(value) not in (int, float) or not math.isfinite(value)))):
                     raise ValueError('invalid event field')
     cooldown = definition['cooldown_s']
@@ -135,6 +145,12 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
 
 
 def conflicts(definition: dict, records: list[dict]) -> list[dict]:
+    def predicates_overlap(first, second):
+        return all(predicates_overlap(first[key], second[key])
+                   if isinstance(first[key], dict) and isinstance(second[key], dict)
+                   else first[key] == second[key]
+                   for key in first.keys() & second.keys())
+
     found = []
     for record in records:
         if record.get('desired_status') != 'enabled':
@@ -148,8 +164,14 @@ def conflicts(definition: dict, records: list[dict]) -> list[dict]:
         if definition.get('emotion') is not None:
             found.append({'code': 'emotion_overlap', 'teaching_id': record['teaching_id']})
             continue
-        if (a and b and a['event_id'] == b['event_id']
-                and all(a['where'][key] == b['where'][key] for key in a['where'].keys() & b['where'].keys())
+        overlap = False
+        if a and b and a['event_id'] == b['event_id']:
+            if a['event_id'] in {'device.action_started', 'device.action_completed'}:
+                overlap = predicates_overlap(a['where'], b['where'])
+            else:
+                overlap = all(a['where'][key] == b['where'][key]
+                              for key in a['where'].keys() & b['where'].keys())
+        if (a and b and a['event_id'] == b['event_id'] and overlap
                 and set(definition['steps'][0]['transition_ids']) & set(other['steps'][0]['transition_ids'])):
             found.append({'code': 'event_overlap', 'teaching_id': record['teaching_id']})
         if a or b:
@@ -226,8 +248,12 @@ def current_state_matches(edge, facts):
 
 def training_event_candidates(event, records, catalog, facts, *, now) -> list[dict]:
     ts = event.get('ts')
-    if (type(ts) not in (int, float) or not math.isfinite(ts)
-            or not 0 <= now - ts <= 5 or not event.get('event_id') or facts.get('state_fresh') is not True):
+    external = event.get('id') in SHARED_EVENT_IDS
+    deadline = event.get('deadline')
+    fresh = (type(deadline) in (int, float) and math.isfinite(deadline) and now < deadline
+             if external else type(ts) in (int, float) and math.isfinite(ts) and 0 <= now - ts <= 5)
+    if (type(ts) not in (int, float) or not math.isfinite(ts) or ts > now + 5
+            or not fresh or not event.get('event_id') or facts.get('state_fresh') is not True):
         return []
     matches = []
     for record in records:
@@ -235,9 +261,13 @@ def training_event_candidates(event, records, catalog, facts, *, now) -> list[di
         trigger = definition['trigger']
         if (record.get('desired_status') != 'enabled' or record.get('loaded_revision') != record.get('revision')
                 or not capability_matches(record, catalog) or not trigger
-                or 'agent_autonomous' not in definition['origins'] or trigger['event_id'] != event.get('id')
-                or any((event.get('values') or {}).get(key) != value for key, value in trigger['where'].items())):
+                or 'agent_autonomous' not in definition['origins'] or not event_matches(trigger, event)):
             continue
+        if external:
+            try:
+                validate_trigger_event(trigger, event, catalog, now=now, record=record)
+            except ValueError:
+                continue
         first = definition['steps'][0]
         choices = [edge for edge in catalog['transitions'] if edge['id'] in first['transition_ids'] and edge['trainable']]
         edge = next((edge for edge in choices if current_state_matches(edge, facts)), None)

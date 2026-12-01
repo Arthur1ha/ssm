@@ -25,7 +25,7 @@ async def test_provider_failure_keeps_configuration_and_automatically_recovers(r
     assert not await skill.check_provider()
     assert skill.enabled and not skill.available
     # A new appearance during the backoff must not hammer the cloud service.
-    skill.on_vision_frame(frame)
+    skill.on_vision_frame(frame, demand=('owner-teaching',))
     assert skill._auto_task is None
     assert skill.current.status == "error"
     assert provider.check_group.await_count == 1
@@ -33,7 +33,7 @@ async def test_provider_failure_keeps_configuration_and_automatically_recovers(r
     _, jpeg = skill._frame_getter()
     frame = {**frame, "frame_id": 2, "ts": time.time()}
     skill._frame_getter = lambda: (frame, jpeg)
-    skill.on_vision_frame(frame)
+    skill.on_vision_frame(frame, demand=('owner-teaching',))
     await skill._auto_task
     assert skill.available and skill.current.status == "recognized"
     assert provider.check_group.await_count == 2

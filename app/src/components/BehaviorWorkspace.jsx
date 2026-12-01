@@ -1034,7 +1034,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(item.controlTransition && !item.editing)return renderControlTransition(item,geometry);
     const definition=item.definition || B.definitionFor([]);
     if(item.readOnly || item.observation || item.structural)return null;
-    const event=capabilities.events.find(row=>row.id===definition.trigger?.event_id);
+    const declaredEvent=capabilities.events.find(row=>row.id===definition.trigger?.event_id);
+    const event=B.eventSpec(declaredEvent,definition.trigger?.where);
     const eventOptions=capabilities.events.filter(option=>!definition.steps.length || B.stepEdges(definition.steps[0],catalog).every(row=>row.events?.includes(option.id)));
     const eventCards=capabilities.eventCards.map(group=>group.variants?{...group,variants:group.variants.filter(option=>eventOptions.some(row=>row.id===option.id))}:group)
       .filter(group=>!group.manual && (group.variants ? group.variants.length : eventOptions.some(option=>option.id===group.id)));
@@ -1050,7 +1051,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       onClick={event=>{event.stopPropagation();if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
       onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
       <div className="behavior-trigger">
-        <BehaviorKindIcon kind={event?.fields?.recognized?'identity':'event'}/>
+        <BehaviorKindIcon kind="event"/>
         <select aria-label="触发事件" data-field="event" value={selectedEventId} disabled={!canEdit}
           onChange={event=>{const group=eventCards.find(row=>row.id===event.target.value);try{updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));}catch(e){setError(e.message);}}}>
           <option value="manual">用户指令</option>{selectedEventId==='unavailable' && <option value="unavailable">原事件已不可用</option>}{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
@@ -1060,13 +1061,18 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {selectedEventGroup.variants.map(option=><option key={option.id} value={option.id}>{option.variantLabel || option.label}{option.availabilityReason?'（当前不可触发）':''}</option>)}
         </select>}
         {event?.availabilityReason && <span className="behavior-event-unavailable" title={event.availabilityReason}>当前不可触发</span>}
-        {event && <BehaviorParameterFields compact schema={event.schema} values={definition.trigger.where}
+        {event && <BehaviorParameterFields compact schema={event.schema} values={B.eventValues(event,definition.trigger.where)}
           labels={event.parameterLabels} disabled={!canEdit} onChange={(key,value)=>{
-            const updated=B.copy(definition);if(value===undefined)delete updated.trigger.where[key];else updated.trigger.where[key]=value;
+            const updated=B.copy(definition);updated.trigger.where=B.updateEventParams(event,updated.trigger.where,key,value);
             updateDefinition(item.id,updated);
           }}/>}
+        {event?.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
+          <span>内容符合</span><input aria-label="消息适用情境" placeholder="不限内容" value={definition.situation || ''} disabled={!canEdit}
+            style={{width:BehaviorMaterials.fieldWidth(definition.situation || '不限内容')}}
+            onChange={change=>updateDefinition(item.id,{...B.copy(definition),situation:change.target.value || null})}/>
+        </label>}
       </div>
-      {(definition.situation || definition.emotion) && <span className="behavior-context-note" title={definition.situation || definition.emotion}>{definition.situation || '情绪：'+definition.emotion}</span>}
+      {event?.id!=='peer.message' && (definition.situation || definition.emotion) && <span className="behavior-context-note" title={definition.situation || definition.emotion}>{definition.situation || '情绪：'+definition.emotion}</span>}
       <div className="behavior-sequence" aria-label="按顺序执行的动作">
         {!definition.steps.length && <span className="behavior-sequence__empty">拖入动作或技能</span>}
         {definition.steps.map((step,index)=>{
@@ -1124,6 +1130,13 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       {status?.text && <span className="behavior-transition__result" role="status">{status.text}</span>}
     </div>;
   };
+  const renderShelfCard=(item,type)=>{
+    const normalized=type==='states'?{...item,id:item.key,kind:'state'}:item;
+    const value=shelfValues[item.id || item.key] || {params:item.kind==='event'?B.eventDefaults(item):B.schemaDefaults(item.schema)};
+    return <BehaviorCapabilityCard key={item.id || item.key} item={normalized} value={value} disabled={!canEdit}
+      onChange={next=>setShelfValues(previous=>({...previous,[item.id || item.key]:next}))}
+      onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>;
+  };
   return <section className="behavior-workspace" aria-label="设备行为工作台">
     <section className="behavior-shelf" aria-label="设备能力">
       <div className="behavior-shelf__heading"><span>设备能力</span><button type="button" onClick={()=>setCollapsed(value=>!value)} aria-expanded={!collapsed}>{collapsed?'展开 ⌄':'收起 ⌃'}</button></div>
@@ -1135,15 +1148,12 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           setTab(tabs[next].id);event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
         }}>{tabs.map(item=><button key={item.id} id={`behavior-tab-${card?.unit_id}-${item.id}`} type="button" role="tab"
           data-capability-tab={item.id} tabIndex={tab===item.id?0:-1} aria-selected={tab===item.id} aria-controls={`behavior-panel-${card?.unit_id}-${item.id}`} onClick={()=>setTab(item.id)}>{item.label}</button>)}</div>
-        {tabs.map(type=><div key={type.id} id={`behavior-panel-${card?.unit_id}-${type.id}`} className="behavior-shelf__items" role="tabpanel"
+        {tabs.map(type=><div key={type.id} id={`behavior-panel-${card?.unit_id}-${type.id}`} className={`behavior-shelf__items${type.id==='events'?' behavior-shelf__items--events':''}`} role="tabpanel"
           aria-labelledby={`behavior-tab-${card?.unit_id}-${type.id}`} hidden={tab!==type.id}>
-          {(type.id==='events'?capabilities.eventCards:capabilities[type.id] || []).map(item=>{
-            const normalized=type.id==='states'?{...item,id:item.key,kind:'state'}:item;
-            const value=shelfValues[item.id || item.key] || {params:item.kind==='event'?B.eventDefaults(item):B.schemaDefaults(item.schema)};
-            return <BehaviorCapabilityCard key={item.id || item.key} item={normalized} value={value} disabled={!canEdit}
-              onChange={next=>setShelfValues(previous=>({...previous,[item.id || item.key]:next}))}
-              onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>;
-          })}
+          {type.id==='events'?B.eventGroups(capabilities.eventCards).map(group=><div className="behavior-event-group" key={group.id} role="group" aria-label={group.label}>
+            <span className="behavior-event-group__title">{group.label}</span>
+            <div className="behavior-event-group__items">{group.items.map(item=>renderShelfCard(item,type.id))}</div>
+          </div>):(capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
           {!(capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'设备尚未声明可编排的这类能力':'正在读取设备能力…'}</span>}
         </div>)}
       </div>

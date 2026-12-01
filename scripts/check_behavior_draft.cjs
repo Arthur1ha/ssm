@@ -14,10 +14,39 @@ dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'test_lamp','name':'测试灯','firmware_ver':'test',
  'agent_type':'actuator','fsm_version':FSM_VERSION,
  'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
-print(json.dumps({name:{'card':card,'catalog':catalog_for(card)} for name,card in [('dog',dog),('lamp',lamp)]}))
+print(json.dumps({name:{'card':card,'catalog':catalog_for(card, source_cards=[dog,lamp])} for name,card in [('dog',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
 const {card,catalog}=fixtures.dog;
 const items=B.capabilities(card,catalog);
+const timer=items.events.find(item=>item.id==='system.timer');
+assert(timer,'Confirmed teaching catalogs expose server timer events.');
+const timerDefaults=B.eventDefaults(timer);
+assert.deepEqual(timerDefaults,{kind:'daily',timezone:'Asia/Shanghai'});
+const daily=B.eventSpec(timer,{...timerDefaults,time:'09:30'});
+assert.equal(daily.schema.properties.time.format,'time');
+assert(!daily.schema.properties.at && !daily.schema.properties.minutes);
+const delayWhere=B.updateEventParams(timer,{...timerDefaults,time:'09:30'},'kind','delay');
+assert.deepEqual(delayWhere,{timezone:'Asia/Shanghai',kind:'delay'},'Switching timer mode removes obsolete time fields.');
+assert(B.parameterIssues(B.eventSpec(timer,delayWhere).schema,{...delayWhere,minutes:0}).length);
+assert.equal(B.parameterIssues(daily.schema,{...timerDefaults,time:'25:30'}).length,1);
+assert.equal(B.eventSpec(timer,{kind:'once'}).schema.properties.at.format,'datetime-local');
+assert.deepEqual(B.eventGroups(items.eventCards).map(group=>group.label),['用户触发','本机感知','同伴事件','系统事件']);
+const sharedAction=items.events.find(item=>item.id==='device.action_started');
+const lampSource=catalog.event_sources.find(item=>item.unit_id===fixtures.lamp.card.unit_id);
+assert(lampSource,'Event source options project the other fixture Card.');
+const sourceWhere={source_unit_id:lampSource.unit_id,action:'BLINK',params:{r:0,g:0,b:255,count:3}};
+const sourceFields=B.eventSpec(sharedAction,sourceWhere);
+assert.equal(sourceFields.schema.properties.action['x-enum-labels'].BLINK,'闪烁');
+assert.equal(sourceFields.schema.properties['params.r'].maximum,255);
+assert.equal(B.eventValues(sharedAction,sourceWhere)['params.b'],255);
+assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'params.b',128),
+  {...sourceWhere,params:{r:0,g:0,b:128,count:3}},'Editing event parameters preserves the nested saved condition.');
+assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'source_unit_id','replacement'),
+  {source_unit_id:'replacement'},'Changing source clears obsolete source-specific conditions.');
+assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'action','TURN_OFF'),
+  {source_unit_id:lampSource.unit_id,action:'TURN_OFF'},'Changing action clears obsolete RGB/count conditions.');
+assert.equal(B.eventSpec(items.events.find(item=>item.id==='device.state_changed'),
+  {source_unit_id:lampSource.unit_id,state_field:'ism'}).schema.properties.value['x-enum-labels'].OFF,'熄灭');
 const groups=[...items.actions,...items.skills].flatMap(group=>group.variants || [group]);
 const group=action=>groups.find(item=>item.action===action);
 const body=catalog.transitions.find(edge=>edge.action==='Hello');
@@ -42,6 +71,10 @@ assert(initial.edges.some(edge=>edge.alternatives?.length>1));
 const noCatalog=B.baseGraph(card,null);
 assert(noCatalog.edges.some(edge=>edge.controlTransition.velocity_control),'Native movement remains available without the teaching catalog.');
 assert(noCatalog.edges.every(edge=>edge.definition===null),'Missing teaching capability data cannot authorize a definition.');
+const loadingItems=B.capabilities(card,null);
+assert.deepEqual(loadingItems.actions.map(item=>item.action).sort(),items.actions.map(item=>item.action).sort(),
+  'Loading the teaching catalog must not move skill cards out of the action shelf.');
+assert.equal(loadingItems.skills.length,0,'Composable skill materials wait for the teaching catalog.');
 assert(initial.edges.every(edge=>edge.controlTransition?.action && !edge.readOnly && !edge.observation),
   'The editable card collection contains only declared controls, never telemetry feedback cards.');
 const controls=initial.edges.flatMap(edge=>edge.alternatives || []);
@@ -111,7 +144,16 @@ assert(!baseSelfOptions.some(edge=>['MOVE','NAVIGATE'].includes(edge.action)),
   'Finite movement cannot be selected as a base standing self-loop.');
 assert(items.actions.every(item=>item.action!=='LIFE'),'Operating modes must not be duplicated in actions.');
 assert(items.states.every(item=>!['greeting','dancing1'].includes(item.value)),'Transient poses belong to actions.');
-assert.equal(items.eventCards.filter(item=>item.variants).length,2,'Detection and identity retain separate event families.');
+const seeing=items.eventCards.find(item=>item.id==='group:vision');
+assert(seeing && seeing.label==='看到','Visual events share one user-facing entry.');
+assert.deepEqual(seeing.variants.map(item=>item.variantLabel),['人','主人','陌生人','物品']);
+assert.deepEqual(seeing.variants.map(item=>item.id),
+  ['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'],
+  'The shared selector preserves the actual observation evidence contract.');
+assert(!items.eventCards.some(item=>item.id==='vision.face_presence' || item.label==='识别到'));
+assert(!items.events.some(item=>item.id==='vision.face_presence'),'Retired face events are absent from the current catalog.');
+assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.owner_recognized')),{recognized:true});
+assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.person_presence')),{detected:true});
 assert(items.eventCards.some(item=>item.manual && item.label==='用户指令'));
 for(const event of items.events)for(const [key,spec] of Object.entries(event.schema.properties || {}))
   if(['recognized','detected'].includes(key))assert.equal(spec.readOnly,true,'Evidence predicates are not editable controls.');

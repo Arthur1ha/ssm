@@ -30,7 +30,9 @@ def _current_led_transitions():
                             "label": label, "action": action, "params": deepcopy(params),
                             "trigger_condition": f"收到{label}指令。",
                             "graph_hidden": False,
-                            **({"training_events": ["sensor.sound_detected"]} if action == "BLINK" else {})})
+                            "training_events": ["sensor.sound_detected", "sensor.light_changed"],
+                            "training_events_legacy": (["sensor.sound_detected"]
+                                                       if action == "BLINK" else [])})
     for target in BLINK_DONE_TARGETS:
         transitions.append({"src": "BLINKING", "dst": target, "trigger": "BLINK_DONE",
                             "label": "闪烁结束",
@@ -134,6 +136,18 @@ def build_card_from_manifest(manifest: dict) -> AgentCard:
             card["widgets"] = deepcopy(_LED_WIDGETS)
         card["services"] = {"chat_endpoint": f"/api/esp32/{unit_id}/chat"}
         card["observations"] = [
+            {"id": "sensor.sound_detected", "name": "检测到声音",
+             "fields": {"detected": "boolean"}},
+            {"id": "sensor.light_changed", "name": "光线变为",
+             "fields": {"level": "string"}, "parameter_labels": {"level": "光线"},
+             "params_schema": {"type": "object", "required": ["level"],
+                 "properties": {"level": {"type": "string",
+                     "enum": ["BRIGHT", "NORMAL", "DIM", "DARK"],
+                     "x-enum-labels": {"BRIGHT": "明亮", "NORMAL": "正常",
+                                       "DIM": "昏暗", "DARK": "黑暗"}}},
+                 "additionalProperties": False}},
+        ]
+        card["training_observations_legacy"] = [
             {"id": "sensor.sound_detected", "fields": {"detected": "boolean"}},
             {"id": "sensor.light_changed", "fields": {"level": "string"}},
         ]

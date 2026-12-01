@@ -9,6 +9,27 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import math
+import time
+
+
+def peer_message_event(message: dict) -> dict | None:
+    """Project only the verified original message owned by this peer turn."""
+    if (message.get('kind') != 'message' or message.get('reply_to')
+            or message.get('interaction_kind', 'message') != 'message'
+            or message.get('game_instance_id')):
+        return None
+    deadline = message.get('deadline')
+    if (not isinstance(message.get('message_id'), str)
+            or not isinstance(message.get('sender'), str)
+            or type(deadline) not in (int, float) or not math.isfinite(deadline)
+            or deadline <= time.time()):
+        return None
+    return {'id': 'peer.message', 'event_id': message['message_id'],
+            'source_unit_id': message['sender'],
+            'ts': message.get('_received_at', time.time()), 'deadline': deadline,
+            **({'goal_revision': message['_goal_revision']} if '_goal_revision' in message else {}),
+            'values': {'content': str(message.get('content') or '')[:1000]}}
 
 
 @dataclass

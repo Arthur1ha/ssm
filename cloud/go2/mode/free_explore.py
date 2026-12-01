@@ -1189,6 +1189,9 @@ class Drive:
         context = replace(self._context, actor="visitor", persist=False,
                           origin_kind="agent_autonomous",
                           expires_at=int(min(event["deadline"], time.time() + 90)))
+        from cloud.peers.turns import peer_message_event
+        context = replace(context, trigger_event=peer_message_event(message),
+                          goal_revision=message.get('_goal_revision', context.goal_revision))
         from contextlib import nullcontext
         from cloud.peers.games.scope import game_scope
         instance = message.get("game_instance_id")

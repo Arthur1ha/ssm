@@ -17,7 +17,7 @@ GO2_STATE_TOPIC = "ssm/agents/go2/state"
 _mqtt_client = None
 _last_status_online: bool | None = None
 TRAINING_OBSERVATIONS = (
-    "vision.person_presence", "vision.face_presence", "vision.owner_recognized",
+    "vision.person_presence", "vision.owner_recognized",
     "vision.stranger_recognized", "vision.target_presence",
 )
 
@@ -246,8 +246,6 @@ def _build_go2_card() -> dict:
         "observations": [
             {"id": "vision.person_presence", "name": "看到人",
              "description": "只判断画面中是否有人，不识别身份", "fields": {"detected": "boolean"}},
-            {"id": "vision.face_presence", "name": "看到人脸",
-             "description": "只判断画面中是否有人脸，不识别身份", "fields": {"detected": "boolean"}},
             {"id": "vision.owner_recognized", "name": "识别到主人",
              "description": "人脸识别确认已登记的主人；需要人脸识别服务可用",
              "available": identity_skill.enabled,

@@ -55,6 +55,67 @@ _esp32_state: ESP32State = ESP32State()
 _esp32_mqtt_client = None
 _agent_messenger: AgentMessenger | None = None
 _peer_status_seen: dict[str, bool] = {}
+_shared_event_loop = None
+_shared_event_tasks = set()
+
+
+def _event_reservation(task_id):
+    """Missing optional event attribution cannot interrupt receipt handling."""
+    from cloud.esp32.physical_tasks import reservation_metadata
+    try:
+        return reservation_metadata(task_id)
+    except (OSError, ValueError, TypeError):
+        logger.warning('Shared event task attribution unavailable')
+        return None
+
+
+async def _deliver_shared_event(item):
+    """One trusted ingress for source facts and server timer occurrences."""
+    from cloud.space.user_goals import get_goal_registry
+    if not get_goal_registry().is_current(item.get('goal_revision')):
+        return {'status': 'blocked', 'reason': 'newer_user_goal'}
+    source = item.get('source_unit_id')
+    target = item.get('target_unit_id')
+    timer = item.get('id') == 'system.timer'
+    agent = esp32_agent_mod.get_agent()
+    lamp_id = agent._find_led_unit() if agent is not None else None
+    if timer and target not in {lamp_id, 'go2'}:
+        return {'status': 'blocked', 'reason': 'timer_target_unavailable'}
+    lamp_result = None
+    if agent is not None and source != lamp_id and (not timer or target == lamp_id):
+        lamp_result = agent.push_training_event(item)
+        if timer:
+            return {'status': 'dispatched' if lamp_result else 'blocked',
+                    'reason': 'lamp_event_queued' if lamp_result else 'lamp_timer_unavailable',
+                    'target_unit_id': lamp_id}
+    if source != 'go2' and (not timer or target == 'go2'):
+        from cloud.go2.shared_events import handle_shared_event
+        return await handle_shared_event(item)
+    return {'status': 'dispatched' if lamp_result else 'skipped'}
+
+
+def _queue_shared_events(events):
+    """Schedule the same ingress from the MQTT callback thread."""
+    loop = _shared_event_loop
+    if loop is None or loop.is_closed():
+        return
+    from cloud.space.user_goals import get_goal_registry
+    revision = get_goal_registry().current()['revision']
+    for occurrence in events:
+        event = {**occurrence, 'goal_revision': occurrence.get('goal_revision', revision)}
+
+        def start(item=event):
+            task = asyncio.create_task(_deliver_shared_event(item))
+            _shared_event_tasks.add(task)
+
+            def finished(done):
+                _shared_event_tasks.discard(done)
+                if not done.cancelled() and done.exception() is not None:
+                    logger.error('Shared teaching event failed', exc_info=done.exception())
+
+            task.add_done_callback(finished)
+
+        loop.call_soon_threadsafe(start)
 
 
 def get_mqtt_client():
@@ -98,8 +159,29 @@ def _on_esp32_message(client, userdata, msg):
 
     # CardRegistry 处理 card 和 manifest topic（更新设备注册表）
     received_at = time.time() if not getattr(msg, "retain", False) else None
-    get_registry().handle_message(topic, raw, retained=bool(getattr(msg, "retain", False)),
-                                  received_at=received_at)
+    change = get_registry().handle_message(topic, raw, retained=bool(getattr(msg, "retain", False)),
+                                           received_at=received_at)
+    snapshot_events = []
+    if change:
+        from cloud.space.events import extract_snapshot_events
+        cause = None
+        source_verified = True
+        source_task = (change.get('current') or {}).get('task_id')
+        if change.get('unit_id') == os.getenv('ESP32_LED_UNIT_ID', 'esp32_desk_led'):
+            reservation = _event_reservation(source_task) if source_task else None
+            source_verified = bool(reservation and reservation.get('unit_id') == change['unit_id'])
+            if reservation and reservation.get('unit_id') == change['unit_id']:
+                training = reservation.get('training') or {}
+                cause = training.get('trigger_event')
+                if not cause:
+                    effective = training.get('effective_params')
+                    source_verified = isinstance(effective, dict)
+                    if source_verified:
+                        cause = {'goal_revision': training.get('goal_revision', 0),
+                                 'causal_chain': [{'unit_id': reservation['unit_id'],
+                                     'action': reservation['action'], 'params': effective}]}
+        if source_verified:
+            snapshot_events = extract_snapshot_events(change, cause=cause)
     get_constraint_store().handle_message(topic, raw)
     get_activity_store().handle_message(topic, raw)
     if _agent_messenger is not None and _agent_messenger.handle_message(topic, raw):
@@ -134,7 +216,7 @@ def _on_esp32_message(client, userdata, msg):
                 _peer_status_seen[unit_id] = online
                 agent = esp32_agent_mod.get_agent()
                 if agent and agent.get_autonomy_mode() == "reactive":
-                    agent.push_sensor_event("peer_go2", {"online": online, "ts": int(time.time())})
+                    agent.push_sensor_event("peer_go2", {"online": online, "ts": int(time.time())}, event_kind='status')
         if unit_id == "esp32_desk" and msg_type == "status" and raw.strip() != "online":
             peer_gateway.cancel_pending(target_unit_id=os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led"),
                                         reason="target_offline")
@@ -143,6 +225,8 @@ def _on_esp32_message(client, userdata, msg):
         if msg_type == "manifest" and isinstance(payload, dict):
             _esp32_state.on_manifest(unit_id, payload)
         if msg_type in ("state", "event") and isinstance(payload, dict):
+            if msg_type == 'state' and change is None:
+                return
             agent = esp32_agent_mod.get_agent() if unit_id.endswith("_light") else None
             light_was_available = bool(agent and (agent._sense() or {}).get("light_available"))
             _esp32_state.on_agent_msg(
@@ -151,26 +235,33 @@ def _on_esp32_message(client, userdata, msg):
             )
             if (msg_type == "state" and agent and not light_was_available
                     and (agent._sense() or {}).get("light_available")):
-                agent.push_sensor_event(unit_id, payload)
+                agent.push_sensor_event(unit_id, payload, event_kind='state')
             if msg_type == "state" and unit_id == os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led"):
                 agent = esp32_agent_mod.get_agent()
                 if agent:
-                    agent.push_sensor_event(unit_id, payload)
+                    agent.push_sensor_event(unit_id, payload, event_kind='state')
         if msg_type == "event":
             suffix = unit_id.split("_")[-1]
             if suffix in ("light", "ir", "sound"):
                 agent = esp32_agent_mod.get_agent()
                 if agent:
-                    agent.push_sensor_event(unit_id, payload)
+                    agent.push_sensor_event(unit_id, payload, event_kind='event' if received_at is not None else 'baseline')
+        if snapshot_events:
+            _queue_shared_events(snapshot_events)
 
     elif len(parts) == 4 and parts[1] == "result":
         task_id = parts[3]
+        reservation = _event_reservation(task_id)
         if (isinstance(payload, dict)
                 and payload.get("task_id") in (None, task_id)
                 and payload.get("unit_id") in (None, parts[2])
                 and parts[2] == os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led")
                 and intents_module.record_lamp_task_result(task_id, payload)):
             _esp32_state.store_task_result(task_id, payload)
+            if received_at is not None and reservation:
+                from cloud.space.events import extract_lamp_action_events
+                _queue_shared_events(extract_lamp_action_events(
+                    reservation, reservation.get('result') or {}, payload))
             emit_agent_event("device.result", task_id=task_id, target_unit_id=parts[2],
                              session_id=payload.get("session_id"), transport="mqtt",
                              status=payload.get("result"), result=payload,
@@ -225,7 +316,8 @@ async def lifespan(app):
     if not any(isinstance(item, _DropSnapshotLogs) for item in access.filters):
         access.addFilter(_DropSnapshotLogs())
 
-    global _esp32_mqtt_client, _agent_messenger
+    global _esp32_mqtt_client, _agent_messenger, _shared_event_loop
+    _shared_event_loop = asyncio.get_running_loop()
     broker_host = os.getenv("MQTT_BROKER_HOST", "127.0.0.1")
     broker_port = int(os.getenv("MQTT_BROKER_PORT", "1883"))
 
@@ -318,10 +410,20 @@ async def lifespan(app):
     go2_heartbeat = asyncio.create_task(publish_go2_heartbeat())
     from cloud.agents.go2.workflows.daily_maintenance import maintenance_loop
     go2_memory_maintenance = asyncio.create_task(maintenance_loop())
+    from cloud.space.timers import TimerRuntime
+    teaching_timers = TimerRuntime(emit=_deliver_shared_event)
+    teaching_timers.start()
 
     try:
         yield
     finally:
+        await teaching_timers.stop()
+        _shared_event_loop = None
+        shared_tasks = tuple(_shared_event_tasks)
+        for task in shared_tasks:
+            task.cancel()
+        if shared_tasks:
+            await asyncio.gather(*shared_tasks, return_exceptions=True)
         activity_reconcile.cancel()
         go2_heartbeat.cancel()
         go2_memory_maintenance.cancel()

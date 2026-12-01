@@ -90,6 +90,9 @@
     const controls=baseGraph(card,catalog);
     for(const choice of controls.edges.flatMap(edge=>edge.alternatives || [])) {
       if(choice.controlSpec.trainable)continue;
+      // Without a catalog every fallback is non-trainable, including skills.
+      // Keep Card-declared skills out of the manual action shelf while loading.
+      if(choice.controlTransition.skill_id)continue;
       const key=`action:${choice.controlSpec.action}:${JSON.stringify(choice.controlSpec.selector_params || {})}`;
       if(!grouped.has(key))grouped.set(key,{id:key,kind:'action',label:choice.label,
         action:choice.controlSpec.action,manualOnly:true,transitions:[],schema:copy(choice.controlSpec.params_schema),
@@ -113,20 +116,21 @@
       .map(event => {
         const schema=copy(event.params_schema || {type:'object',properties:Object.fromEntries(Object.entries(event.fields || {}).map(([key,type])=>[key,{type}])),required:Object.keys(event.fields || {})});
         for(const [key,field] of Object.entries(schema.properties || {}))if(field.type==='boolean' && ['detected','recognized'].includes(key))field.readOnly=true;
-        return {...copy(event),kind:'event',label:event.name || event.id,schema,
+        const visualLabels={'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
+          'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品'};
+        return {...copy(event),kind:'event',label:visualLabels[event.id] || event.name || event.id,schema,
+          sources:copy(catalog?.event_sources || []),
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
     const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户指令',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
-    for(const [predicate,label] of [['detected','看到'],['recognized','识别到']]) {
-      const family=events.filter(event=>event.fields?.[predicate]==='boolean' && event.id.startsWith('vision.'));
-      if(!family.length)continue;
-      family.forEach(event=>used.add(event.id));
-      eventCards.push({...family[0],id:`group:vision:${predicate}`,label,
-        available:family.some(event=>event.available!==false),
-        availabilityReason:family.every(event=>event.available===false)?family[0].availabilityReason:'',
-        variants:family.map(event=>({...event,variantLabel:event.label.replace(/^(看到|识别到)/,'') || event.label}))});
-    }
+    const visualOrder=['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'];
+    const family=visualOrder.map(id=>events.find(event=>event.id===id)).filter(Boolean);
+    family.forEach(event=>used.add(event.id));
+    if(family.length)eventCards.push({...family[0],id:'group:vision',label:'看到',
+      available:family.some(event=>event.available!==false),
+      availabilityReason:family.every(event=>event.available===false)?family[0].availabilityReason:'',
+      variants:family.map(event=>({...event,variantLabel:event.label.replace(/^看到/,'')}))});
     eventCards.push(...events.filter(event=>!used.has(event.id)));
     return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
   }
@@ -134,6 +138,84 @@
     const where = schemaDefaults(event?.schema || event?.params_schema || {properties: {}}, false);
     for (const [key, type] of Object.entries(event?.fields || {})) if (where[key] === undefined && type === 'boolean') where[key] = true;
     return where;
+  }
+  function eventGroups(items) {
+    const groups=[{id:'user',label:'用户触发',items:[]},{id:'local',label:'本机感知',items:[]},
+      {id:'peer',label:'同伴事件',items:[]},{id:'system',label:'系统事件',items:[]}];
+    for(const item of items || [])groups[item.manual?0:item.id?.startsWith('system.')?3:
+      item.id?.startsWith('device.') || item.id==='peer.message'?2:1].items.push(item);
+    return groups.filter(group=>group.items.length);
+  }
+  // Source choices project the existing space Cards. They are presentation
+  // data; the server still validates the exact source, field and action.
+  function eventSpec(event, where = {}) {
+    if(event?.id==='system.timer') {
+      const kind=where.kind || 'daily',zone=where.timezone || 'Asia/Shanghai';
+      const properties={kind:{type:'string',title:'方式',enum:['daily','once','delay'],
+        'x-enum-labels':{daily:'每天',once:'指定时间',delay:'延时'}}};
+      if(kind==='daily')properties.time={type:'string',title:'时间',format:'time',pattern:'^(?:[01]\\d|2[0-3]):[0-5]\\d$'};
+      else if(kind==='once')properties.at={type:'string',title:'日期时间',format:'datetime-local',pattern:'^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d$'};
+      else if(kind==='delay')properties.minutes={type:'number',title:'分钟',exclusiveMinimum:0};
+      properties.timezone={type:'string',title:'时区',format:'time-zone',enum:unique(['Asia/Shanghai',zone]),
+        'x-enum-labels':{'Asia/Shanghai':'北京时间',[zone]:zone==='Asia/Shanghai'?'北京时间':zone}};
+      return {...event,schema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false}};
+    }
+    if (!event || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(event.id)) return event;
+    const sources=event.sources || [],source=sources.find(item=>item.unit_id===where.source_unit_id);
+    const properties={source_unit_id:{type:'string',title:'来源',format:'device-source',enum:sources.map(item=>item.unit_id),
+      'x-enum-labels':Object.fromEntries(sources.map(item=>[item.unit_id,
+        (typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:item.unit_id,name:item.name}):item.name || item.unit_id)
+          +(item.online===false?'（离线）':'')]))}};
+    const required=['source_unit_id'],dependentRequired={};
+    if(source && event.id==='device.state_changed') {
+      const fields=source.state_fields || {};
+      properties.state_field={type:'string',title:'状态类型',enum:Object.keys(fields),
+        'x-enum-labels':Object.fromEntries(Object.entries(fields).map(([key,spec])=>[key,spec.label || key]))};
+      required.push('state_field','value');
+      if(fields[where.state_field])properties.value={type:'string',title:'变为',...copy(fields[where.state_field]),
+        'x-enum-labels':copy(fields[where.state_field].labels || {})};
+    } else if(source && event.id==='device.parameter_changed') {
+      const parameters=source.parameters || {};
+      properties.parameter={type:'string',title:'参数',enum:Object.keys(parameters),
+        'x-enum-labels':{color:'颜色',brightness:'亮度'}};
+      required.push('parameter');
+      if(where.parameter==='color' && parameters.color)for(const key of ['r','g','b']) {
+        properties[key]={type:'integer',title:({r:'红色',g:'绿色',b:'蓝色'})[key],minimum:0,maximum:255};required.push(key);
+      }
+      if(where.parameter==='brightness' && parameters.brightness) {
+        properties.brightness={type:'integer',title:'亮度',...copy(parameters.brightness)};required.push('brightness');
+      }
+    } else if(source && event.id.startsWith('device.action_')) {
+      const actions=(source.actions || []).filter(item=>(item.events || []).includes(event.id));
+      properties.action={type:'string',title:'动作',enum:actions.map(item=>item.action),
+        'x-enum-labels':Object.fromEntries(actions.map(item=>[item.action,item.label || item.action]))};
+      required.push('action');
+      const action=actions.find(item=>item.action===where.action),schema=action?.params_schema || {};
+      for(const [key,spec] of Object.entries(schema.properties || {}))if(!spec.readOnly && spec.const===undefined)
+        properties['params.'+key]={...copy(spec),title:spec.title || ({r:'红色',g:'绿色',b:'蓝色',count:'次数',brightness:'亮度'})[key] || key};
+      for(const [key,values] of Object.entries(schema.dependentRequired || {}))dependentRequired['params.'+key]=values.map(value=>'params.'+value);
+    }
+    return {...event,schema:{type:'object',properties,required,dependentRequired,additionalProperties:false},
+      availabilityReason:!sources.length?'当前空间没有可引用的同伴设备':event.availabilityReason || ''};
+  }
+  function eventValues(event, where = {}) {
+    if(!event?.id?.startsWith('device.action_'))return where;
+    const {params,...rest}=where;
+    return {...rest,...Object.fromEntries(Object.entries(params || {}).map(([key,value])=>['params.'+key,value]))};
+  }
+  function updateEventParams(event, where, key, value) {
+    let updated=copy(where || {});
+    if(event?.id==='system.timer' && key==='kind')updated={timezone:updated.timezone || 'Asia/Shanghai'};
+    if(key==='source_unit_id')updated={};
+    if(key==='state_field')delete updated.value;
+    if(key==='action')delete updated.params;
+    if(key==='parameter')for(const field of ['r','g','b','brightness'])delete updated[field];
+    if(key.startsWith('params.')) {
+      updated.params ||= {};
+      if(value===undefined)delete updated.params[key.slice(7)];else updated.params[key.slice(7)]=value;
+      if(!Object.keys(updated.params).length)delete updated.params;
+    } else if(value===undefined)delete updated[key];else updated[key]=value;
+    return updated;
   }
   function definitionFor(steps, trigger = null) {
     return {steps: copy(steps), origins: trigger ? ['user_delegated', 'agent_autonomous'] : ['user_delegated'],
@@ -306,6 +388,7 @@
     if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
     const result = copy(definition);
     result.trigger = event ? {event_id: event.id, where: copy(where || eventDefaults(event))} : null;
+    if(event?.id==='peer.message' && event.situation!==undefined)result.situation=event.situation || null;
     if (event && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
     return result;
   }
@@ -332,7 +415,8 @@
       else if (typeof value === 'number' && (field.minimum != null && value < field.minimum || field.maximum != null && value > field.maximum
           || field.exclusiveMinimum != null && value <= field.exclusiveMinimum
           || field.exclusiveMaximum != null && value >= field.exclusiveMaximum)) issues.push(`${prefix}${label}超出允许范围`);
-      else if (field.type === 'string' && (typeof value !== 'string' || field.minLength != null && value.length < field.minLength || field.maxLength != null && value.length > field.maxLength)) issues.push(`${prefix}${label}格式不正确`);
+      else if (field.type === 'string' && (typeof value !== 'string' || field.minLength != null && value.length < field.minLength || field.maxLength != null && value.length > field.maxLength
+          || field.pattern && !new RegExp(field.pattern).test(value))) issues.push(`${prefix}${label}格式不正确`);
       else if (field.type === 'boolean' && typeof value !== 'boolean') issues.push(`${prefix}${label}需要选择是或否`);
       if (field.enum && !field.enum.includes(value)) issues.push(`${prefix}${label}需要选择有效选项`);
     }
@@ -363,8 +447,9 @@
       const event = (catalog?.events || []).find(item => item.id === definition.trigger.event_id);
       if (!event) issues.push('触发事件已变化，请重新选择。');
       else {
-        const schema = event.params_schema || {properties: Object.fromEntries(Object.entries(event.fields || {}).map(([key, type]) => [key, {type}])), required: Object.keys(event.fields || {})};
-        issues.push(...parameterIssues(schema, definition.trigger.where || {}, {}, '事件：'));
+        const declaredSchema = event.params_schema || {properties: Object.fromEntries(Object.entries(event.fields || {}).map(([key, type]) => [key, {type}])), required: Object.keys(event.fields || {})};
+        const projected=eventSpec({...event,schema:declaredSchema,sources:catalog?.event_sources || []},definition.trigger.where);
+        issues.push(...parameterIssues(projected.schema,eventValues(event,definition.trigger.where || {}),{},'事件：'));
       }
     }
     return unique(issues);
@@ -400,7 +485,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, definitionFor,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

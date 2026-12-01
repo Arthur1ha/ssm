@@ -96,6 +96,7 @@ class IdentitySkill:
         self._face_generation = 0
         self._last_frame: VisionFrame | None = None
         self._identity_frame: VisionFrame | None = None
+        self._background_demand: tuple = ()
 
     @property
     def enabled(self) -> bool:
@@ -157,8 +158,17 @@ class IdentitySkill:
             raise VisionFaceRejected("stale_frame", "视频帧已过期，请等待新画面")
         return select_enrollment_face(frame, jpeg)
 
-    def on_vision_frame(self, frame: VisionFrame) -> None:
-        """同步轻量入口；云调用只在后台 task 中发生。"""
+    def on_vision_frame(self, frame: VisionFrame, *, demand: tuple = (),
+                        demand_is_current: Callable[[], bool] | None = None) -> None:
+        """Track person evidence; only explicit teaching demand starts a search."""
+        if demand != self._background_demand:
+            self._background_demand = demand
+            self._last_search_ts = 0.0
+            if self._auto_task is not None and not self._auto_task.done():
+                self._face_generation += 1
+                self._auto_task.cancel()
+                if self._current.status == 'searching':
+                    self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
         now = time.time()
         if not frame_is_fresh(frame, now=now):
             self.clear_transient()
@@ -181,6 +191,7 @@ class IdentitySkill:
 
         should_search = (
             self.recognition_enabled
+            and bool(demand)
             and face_count == 1
             and now >= self._health_retry_at
             and (changed or now - self._last_search_ts >= self.recheck_s)
@@ -190,8 +201,12 @@ class IdentitySkill:
         self._previous_face_count = face_count
         if not should_search:
             return
+        def still_requested() -> bool:
+            return (demand == self._background_demand
+                    and (demand_is_current is None or demand_is_current()))
         try:
-            self._auto_task = asyncio.get_running_loop().create_task(self.recognize_now())
+            self._auto_task = asyncio.get_running_loop().create_task(
+                self.recognize_now(still_requested=still_requested))
             self._auto_task.add_done_callback(self._consume_task_result)
         except RuntimeError:
             return
@@ -205,14 +220,26 @@ class IdentitySkill:
         except Exception:
             logger.exception("[Identity] 自动识别任务异常")
 
-    async def recognize_now(self) -> IdentitySnapshot:
+    async def recognize_now(self, *, still_requested: Callable[[], bool] | None = None) -> IdentitySnapshot:
+        """Explicit user requests work independently of background teachings."""
+        def request_is_current() -> bool:
+            try:
+                return still_requested is None or still_requested()
+            except Exception:
+                logger.exception('[Identity] 身份观察需求复核失败')
+                return False
+
         if not self.recognition_enabled or self.provider is None:
             return self._set_current(self._snapshot("disabled", error_code="not_configured"))
         if self._search_lock.locked():
             return self._snapshot("searching", error_code="busy")
         async with self._search_lock:
+            if not request_is_current():
+                return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
             if not self._provider_ready and not await self.check_provider(force=False):
                 return self._current
+            if not request_is_current():
+                return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
             face_generation = self._face_generation
             self._set_current(self._snapshot("searching"))
             frame, _ = self._frame_getter()
@@ -223,6 +250,8 @@ class IdentitySkill:
             except (VisionFaceRejected, FaceProviderError) as exc:
                 if face_generation != self._face_generation:
                     return self._current
+                if not request_is_current():
+                    return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
                 if isinstance(exc, FaceProviderError) and not isinstance(exc, FaceImageRejected):
                     self._provider_ready = False
                     self._health_retry_at = time.time() + PROVIDER_RETRY_S
@@ -230,7 +259,9 @@ class IdentitySkill:
                 return self._set_current(self._snapshot("error", error_code=code))
 
             latest, _ = self._frame_getter()
-            if (face_generation != self._face_generation or not frame_is_fresh(frame)
+            if face_generation != self._face_generation:
+                return self._current
+            if (not request_is_current() or not frame_is_fresh(frame)
                     or not frame_is_fresh(latest) or latest["faces"]["count"] != 1
                     or not _same_face(frame, latest)):
                 # The result belongs to a face that left or a different group
@@ -265,6 +296,7 @@ class IdentitySkill:
         self._previous_face_count = 0
         self._last_search_ts = 0.0
         self._last_frame = self._identity_frame = None
+        self._background_demand = ()
         status = "idle" if self.recognition_enabled else "disabled"
         self._set_current(self._snapshot(status))
 

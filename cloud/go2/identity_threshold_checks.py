@@ -76,8 +76,27 @@ async def test_legacy_score_configuration_does_not_change_matching(recognition, 
 async def test_tencent_search_uses_same_fixed_threshold(monkeypatch):
     monkeypatch.setenv("GO2_FACE_CANDIDATE_SCORE", "99")
     provider = TencentFaceProvider(SimpleNamespace(SearchPersons=object()), "group")
-    call = AsyncMock(return_value=SimpleNamespace(Results=[], RequestId="request"))
+    call = AsyncMock(return_value=SimpleNamespace(
+        Results=[SimpleNamespace(RetCode=0, Candidates=[])], RequestId="request"))
     monkeypatch.setattr(provider, "_call", call)
     await provider.search_persons(b"jpeg")
     request = call.await_args.args[1]
     assert request.FaceMatchThreshold == 80
+
+
+async def test_tencent_quality_rejection_cannot_publish_stranger_identity(recognition, monkeypatch):
+    skill, _, person, _ = recognition
+    skill._current = skill._recognized(person, 99)
+    provider = TencentFaceProvider(SimpleNamespace(SearchPersons=object()), "group")
+    monkeypatch.setattr(provider, "_call", AsyncMock(return_value=SimpleNamespace(
+        Results=[SimpleNamespace(RetCode=-1601, Candidates=[])], RequestId="rejected")))
+    skill.provider = provider
+    events = []
+    skill.add_callback(events.append)
+
+    result = await skill.recognize_now()
+
+    assert (result.status, result.error_code, result.role, result.name) == (
+        "error", "face_quality_rejected", "", "")
+    assert skill.available  # An unsuitable frame does not disable the service.
+    assert all(event.current.status != "unknown" for event in events)

@@ -34,6 +34,10 @@ class ExecutionContext:
     trigger_person_id: str | None = None
     # Set only after the event Graph matched an open semantic situation.
     trigger_situation_confirmed: bool = False
+    # Server-owned source occurrence. Models and browsers cannot supply this.
+    trigger_event: dict | None = None
+    # Bound only by the workflow after the occurrence starts its ordered chain.
+    trigger_event_admitted: bool = False
     # Bound by the apply_training adapter; executors recheck the saved revision.
     training_ref: str | None = None
     training_revision: int | None = None
