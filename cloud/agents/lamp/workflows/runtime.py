@@ -175,7 +175,7 @@ class ReactiveMind:
     def _dispatch_tool(self, tool_name: str, params: dict, led_unit: str,
                        *, task_id: str | None = None, decision_space: dict | None = None) -> bool:
         """Keep ordinary reactive work outside a game's lamp reservation."""
-        reserves_output = tool_name in {'set_led_state', 'set_led_color', 'blink_led',
+        reserves_output = tool_name in {'turn_off_led', 'set_led_steady', 'blink_led',
                                         'request_peer_skill'}
         with getattr(self, '_conversation_lock', nullcontext()):
             if getattr(self, '_peer_game_id', None):
@@ -195,7 +195,7 @@ class ReactiveMind:
                                 *, task_id: str | None = None, decision_space: dict | None = None) -> bool:
         """单一执行口：冷却判定 → 执行 → 记录。返回是否真正执行。
 
-        set_led_state / set_led_color / blink_led 共享 self._cooldown（同参 5 分钟内只发一次）；
+        turn_off_led / set_led_steady / blink_led 共享 self._cooldown（同参 5 分钟内只发一次）；
         色温/亮度由上游 LLM 决定，此处不做任何颜色逻辑。
         """
         from cloud.esp32.tool_registry import (
@@ -248,7 +248,7 @@ class ReactiveMind:
                 logger.warning("invalid reactive tool arguments: %s %s", tool_name, params)
                 return False
 
-        if tool_name in ("set_led_state", "set_led_color", "blink_led"):
+        if tool_name in ("turn_off_led", "set_led_steady", "blink_led"):
             params["unit_id"] = led_unit
             key = f"{tool_name}_{json.dumps(params, sort_keys=True)}"
             if now - self._cooldown.get(key, 0) < 300:
@@ -275,7 +275,7 @@ class ReactiveMind:
                 if tool_name not in {"list_peers", "get_space_context"}:
                     self._last_act_ts = time.time()
                 return True
-            if tool_name in ("set_led_state", "set_led_color", "blink_led"):
+            if tool_name in ("turn_off_led", "set_led_steady", "blink_led"):
                 from cloud.cards.registry import get_registry
                 from cloud.esp32.tool_executor import execute_physical
                 from cloud.space.execution import ExecutionContext

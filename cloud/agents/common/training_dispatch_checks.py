@@ -30,7 +30,7 @@ def prepare(monkeypatch):
 
     async def prepared(arguments, context):
         calls.append((arguments, context))
-        return {'unit_id': arguments['unit_id'], 'action': 'SET_COLOR',
+        return {'unit_id': arguments['unit_id'], 'action': 'SET_STEADY',
                 'params': dict(PARAMS), **REFERENCE}
 
     monkeypatch.setattr(training, 'prepare_training_application', prepared)
@@ -102,7 +102,7 @@ def test_steward_mqtt_boundary_keeps_reference(context, monkeypatch):
 
     monkeypatch.setattr(tool_executor, 'execute_physical', execute)
     result = tools._invoke_skill({**asdict(context), **REFERENCE}, {
-        'unit_id': 'other_led', 'skill_id': 'set_light_color', 'params': PARAMS,
+        'unit_id': 'other_led', 'skill_id': 'set_light_steady', 'params': PARAMS,
     }, 'mqtt-apply', time.time() + 30)
     assert result['result'] == 'ok'
     assert seen[0]['params'] == PARAMS
@@ -210,7 +210,7 @@ def test_lamp_graph_enters_saved_behavior_without_rewrite(
     assert result['result'] == 'ok' and '调好了' in result['reply']
     assert model.calls == 2  # One tool decision, one final answer; no rewrite.
     prepared, trusted, kwargs = sent[0]
-    assert prepared['action'] == 'SET_COLOR' and prepared['params'] == PARAMS
+    assert prepared['action'] == 'SET_STEADY' and prepared['params'] == PARAMS
     assert {key: prepared[key] for key in REFERENCE} == REFERENCE
     assert trusted is context and kwargs['agent'] is agent
     assert kwargs['run_id'] == 'lamp-apply:saved-config'

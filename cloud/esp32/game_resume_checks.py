@@ -92,7 +92,7 @@ def test_new_activity_wakeup_bypasses_recent_sensor_throttle_without_enabling_li
 
 @pytest.mark.parametrize('steps,status,consumed', [([], 'ok', True),
     ([], 'error', False), ([], 'blocked', False),
-    ([{'tool': 'set_led_state', 'result': {'result': 'ok'}}], 'ok', False)])
+    ([{'tool': 'turn_off_led', 'result': {'result': 'ok'}}], 'ok', False)])
 def test_activity_request_is_consumed_after_silent_decision_but_not_before_social_judgment(
         agent, monkeypatch, steps, status, consumed):
     from cloud.peers.social import SocialState

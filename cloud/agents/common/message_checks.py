@@ -54,7 +54,7 @@ def test_role_decisions_separate_instructions_request_and_live_facts(role, monke
     assert "人格用于表达" in messages[0].content
     assert "真实观测和回执" in messages[0].content
     assert "propose_training" not in messages[0].content
-    assert "set_led_color" not in messages[0].content
+    assert "set_led_steady" not in messages[0].content
     assert [message.content for message in messages if isinstance(message, HumanMessage)
             and message.name is None] == [current.goal, "就用上次那档"]
     contexts = [message for message in messages if message.name == "context"]
@@ -65,7 +65,7 @@ def test_role_decisions_separate_instructions_request_and_live_facts(role, monke
 
 
 def test_reply_and_progress_keep_actual_tool_call_and_receipt_roles():
-    current = run(steps=[{"step_id": "set-1", "tool": "set_led_color",
+    current = run(steps=[{"step_id": "set-1", "tool": "set_led_steady",
                          "params": {"r": 255, "g": 236, "b": 210},
                          "result": {"result": "ok", "task_id": "device-1"}}])
     for messages in (reply_messages("用自己的口吻回复", current),):
@@ -126,7 +126,7 @@ async def test_direct_receipt_composes_once_with_original_request_and_tool_messa
         inputs.append(messages)
         return AIMessage(content="这档暖白调好了。")
 
-    current = run(status="ok", steps=[{"tool": "SET_COLOR", "step_id": "device-2",
+    current = run(status="ok", steps=[{"tool": "SET_STEADY", "step_id": "device-2",
         "result": {"result": "ok"}, "params": {"r": 255, "g": 236, "b": 210}}])
     await finalize_reply(current, model=SimpleNamespace(ainvoke=invoke), instructions="灯的人格")
     assert current.response == "这档暖白调好了。" and len(inputs) == 1
@@ -196,12 +196,12 @@ async def test_failed_query_keeps_real_failure_in_runtime_reply(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reply_format_error_cannot_erase_successful_lamp_receipt(tmp_path, monkeypatch):
-    from cloud.agents.lamp.tools.schemas import SetLedColor
+    from cloud.agents.lamp.tools.schemas import SetLedSteady
 
     monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *a, **k: None)
     monkeypatch.setattr("cloud.agents.common.replies.emit_agent_event", lambda *a, **k: None)
     responses = iter([
-        AIMessage(content="", tool_calls=[{"name": "set_led_color", "id": "purple",
+        AIMessage(content="", tool_calls=[{"name": "set_led_steady", "id": "purple",
             "args": {"r": 140, "g": 60, "b": 200, "brightness": 120, "final": False}}]),
         AIMessage(content='{"kind":"final"}'),
         AIMessage(content="调好了，紫色，亮度也压下来了。"),
@@ -220,7 +220,7 @@ async def test_reply_format_error_cannot_erase_successful_lamp_receipt(tmp_path,
     model = Model()
     current = run()
     current.goal = "稍微暗一些，我需要紫色的灯"
-    await run_role_graph(current, model=model, tool_schemas={"set_led_color": SetLedColor},
+    await run_role_graph(current, model=model, tool_schemas={"set_led_steady": SetLedSteady},
         build_messages=lambda value: role_messages("按真实回执回应", value.goal),
         execute=execute,
         finalize=lambda value: finalize_reply(value, model=model, instructions="直接回复",
@@ -232,10 +232,10 @@ async def test_reply_format_error_cannot_erase_successful_lamp_receipt(tmp_path,
     assert current.response == "调好了，紫色，亮度也压下来了。"
 
 
-@pytest.mark.parametrize("tool", ["list_training", "propose_training", "set_led_color"])
+@pytest.mark.parametrize("tool", ["list_training", "propose_training", "set_led_steady"])
 def test_error_without_successful_physical_action_never_reports_light_changed(tool):
     current = run(status="error", steps=[{"tool": tool,
-        "result": {"result": "error" if tool == "set_led_color" else "ok"}}])
+        "result": {"result": "error" if tool == "set_led_steady" else "ok"}}])
     assert "灯光调整已生效" not in factual_fallback(current.agent_id, current.status, current)
 
 
@@ -258,7 +258,7 @@ def test_query_and_proposal_success_never_imply_physical_completion():
 
 @pytest.mark.asyncio
 async def test_expired_direct_receipt_does_not_start_another_model_call():
-    current = run(status="timeout", steps=[{"tool": "SET_COLOR", "result": {"result": "timeout"}}])
+    current = run(status="timeout", steps=[{"tool": "SET_STEADY", "result": {"result": "timeout"}}])
     current.deadline = time.time() - 1
     await finalize_reply(current, model=None, instructions="直接回复")
     assert current.reply_source == "runtime" and "确认" in current.response

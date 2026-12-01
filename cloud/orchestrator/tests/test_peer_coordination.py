@@ -125,11 +125,11 @@ def _card(unit_id, kind, skill_id, tags, action=""):
 
 def test_dispatch_rejects_card_outside_configured_space(monkeypatch):
     from cloud.agents.steward.tools import card as executor
-    card = _card("esp32_desk_led", "mqtt", "set_light_state", ["light"], "SET_STATE")
+    card = _card("esp32_desk_led", "mqtt", "set_light_steady", ["light"], "SET_STEADY")
     card["device_id"] = "neighbor_space_device"
     monkeypatch.setattr(executor, "get_space_registry", lambda: MagicMock(
         get_space=lambda: {"device_ids": ["esp32_desk", "go2"]},
     ))
     with pytest.raises(PermissionError, match="target_outside_space"):
-        executor.validate_public_skill(card, card["skills"][0], {"state": "ON"},
+        executor.validate_public_skill(card, card["skills"][0], {},
                                        {"space_id": "main", "actor": "admin", "persist": False})

@@ -19,6 +19,7 @@ sys.modules.setdefault("probe", probe)
 from config import UNIT_LED
 from ism import ISM, LED_TABLE, State, Trigger
 from trigger_map import TriggerMap
+from lamp_contract import ACTION_SCHEMAS, FSM_VERSION, capabilities, valid_params
 bsm_module = importlib.import_module("bsm")
 
 
@@ -35,12 +36,13 @@ class Clock:
 class Pixels:
     def __init__(self):
         self.values = [(0, 0, 0)] * 2
+        self.writes = 0
 
     def __setitem__(self, index, value):
         self.values[index] = value
 
     def write(self):
-        pass
+        self.writes += 1
 
 
 class Mqtt:
@@ -87,39 +89,72 @@ class LedTest(unittest.TestCase):
 
     def test_transition_table_and_dynamic_completion(self):
         self.assertTrue(self.ism.transition(Trigger.CMD_OFF))
-        self.assertTrue(self.ism.transition(Trigger.CMD_ON))
-        self.assertTrue(self.ism.transition(Trigger.CMD_ON))
-        self.assertTrue(self.ism.transition(Trigger.CMD_COLOR))
+        self.assertTrue(self.ism.transition(Trigger.CMD_STEADY))
+        self.assertTrue(self.ism.transition(Trigger.CMD_STEADY))
+        self.assertTrue(self.ism.transition(Trigger.CMD_STEADY))
         self.assertTrue(self.ism.transition(Trigger.CMD_BLINK))
         self.assertTrue(self.ism.transition(Trigger.CMD_BLINK))
         self.assertFalse(self.ism.transition(Trigger.BLINK_DONE))
         self.assertTrue(self.ism.transition(Trigger.BLINK_DONE, State.ON))
         self.assertEqual(self.ism.state, State.ON)
 
-    def test_color_off_memory_and_retained_snapshot(self):
+    def test_steady_optional_parameters_and_off_memory(self):
         self.bridge._publish_led_state(force=True)
-        self.command('on', 'SET_STATE', state='ON')
+        self.command('on', 'SET_STEADY')
         self.assertEqual(self.ism.state, State.ON)
         self.assertEqual(self.mqtt.states()[-1]['brightness'], 30)
-        self.command('red', 'SET_COLOR', r=255, g=0, b=0, brightness=180)
+        writes = self.pixels.writes
+        self.command('red', 'SET_STEADY', r=255, g=0, b=0, brightness=180)
+        self.assertEqual(self.pixels.writes, writes + 1, 'Color and activation use one hardware write')
         self.assertEqual(self.pixels.values[0], (30, 0, 0))
-        self.command('zero', 'SET_COLOR', r=0, g=0, b=0, brightness=180)
-        self.assertEqual(self.ism.state, State.OFF)
-        self.assertEqual(self.pixels.values[0], (0, 0, 0))
-        self.assertEqual(self.mqtt.states()[-1]['r'], 0)
-        self.command('again', 'SET_STATE', state='ON')
-        self.assertEqual(self.mqtt.states()[-1]['r'], 255)
-        self.assertEqual(self.mqtt.states()[-1]['brightness'], 180)
-        self.command('dark', 'SET_COLOR', r=5, g=5, b=5, brightness=0)
-        self.assertEqual(self.ism.state, State.OFF)
-        self.command('repeat_off', 'SET_STATE', state='OFF')
-        self.assertEqual(self.mqtt.results()[-1]['result'], 'ok')
-        self.assertEqual(len(self.mqtt.states()), 6)
-        self.assertTrue(all(s['unit_id'] == UNIT_LED and 'ts' in s
-                            for s in self.mqtt.states()))
+        self.command('dim', 'SET_STEADY', brightness=90)
+        self.assertEqual(self.mqtt.states()[-1]['last_on'],
+                         {'r': 255, 'g': 0, 'b': 0, 'brightness': 90})
+        self.command('off', 'TURN_OFF')
+        off = self.mqtt.states()[-1]
+        self.assertEqual((off['r'], off['g'], off['b'], off['brightness']), (0, 0, 0, 0))
+        self.assertEqual(off['last_on'], {'r': 255, 'g': 0, 'b': 0, 'brightness': 90})
+        self.command('blue', 'SET_STEADY', r=0, g=0, b=255)
+        self.assertEqual(self.mqtt.states()[-1]['brightness'], 90)
+        self.command('off2', 'TURN_OFF')
+        self.command('again', 'SET_STEADY')
+        self.assertEqual(self.mqtt.states()[-1]['last_on'],
+                         {'r': 0, 'g': 0, 'b': 255, 'brightness': 90})
+        self.assertTrue(all(state['unit_id'] == UNIT_LED and 'ts' in state
+                            for state in self.mqtt.states()))
+
+    def test_three_action_wire_contract(self):
+        self.assertEqual(FSM_VERSION, 4)
+        self.assertEqual(set(ACTION_SCHEMAS), {'SET_STEADY', 'TURN_OFF', 'BLINK'})
+        self.assertEqual([item['action'] for item in capabilities()],
+                         ['SET_STEADY', 'TURN_OFF', 'BLINK'])
+        for action in ACTION_SCHEMAS:
+            self.assertTrue(valid_params(action, {}))
+        for action, params in [('SET_STATE', {'state': 'ON'}), ('SET_COLOR', {'r': 1, 'g': 2, 'b': 3}),
+                               ('TURN_OFF', {'state': 'ON'}), ('SET_STEADY', {'r': 100}),
+                               ('SET_STEADY', {'r': 1, 'g': 2}), ('SET_STEADY', {'brightness': True}),
+                               ('SET_STEADY', {'brightness': 256}), ('BLINK', {'count': -1})]:
+            with self.subTest(action=action, params=params):
+                self.assertFalse(valid_params(action, params))
+                writes = self.pixels.writes
+                self.command('bad_' + str(len(self.mqtt.results())), action, **params)
+                self.assertEqual(self.mqtt.results()[-1]['result'], 'blocked')
+                self.assertEqual(self.ism.state, State.OFF)
+                self.assertEqual(self.pixels.writes, writes)
+
+    def test_dark_steady_is_rejected_without_hardware_or_memory_change(self):
+        self.command('red', 'SET_STEADY', r=255, g=0, b=0, brightness=180)
+        for params in [{'r': 0, 'g': 0, 'b': 0}, {'brightness': 0}]:
+            with self.subTest(params=params):
+                writes = self.pixels.writes
+                self.command('invalid_' + str(len(self.mqtt.results())), 'SET_STEADY', **params)
+                self.assertEqual(self.mqtt.results()[-1]['result'], 'blocked')
+                self.assertEqual(self.ism.state, State.ON)
+                self.assertEqual(self.bridge._last_on, (255, 0, 0, 180))
+                self.assertEqual(self.pixels.writes, writes)
 
     def test_blink_restore_and_restart_cancels_old_task(self):
-        self.command('color', 'SET_COLOR', r=0, g=255, b=0, brightness=100)
+        self.command('color', 'SET_STEADY', r=0, g=255, b=0, brightness=100)
         self.command('first', 'BLINK', r=255, g=0, b=0, count=2)
         old_id = self.bridge._blink_id
         self.assertEqual(self.mqtt.states()[-1]['count'], 2)
@@ -142,7 +177,7 @@ class LedTest(unittest.TestCase):
         self.assertEqual(self.pixels.values[0], (0, 0, 0))
         self.command('blink2', 'BLINK', count=2)
         old_id = self.bridge._blink_id
-        self.command('off', 'SET_STATE', state='OFF')
+        self.command('off', 'TURN_OFF')
         self.assertEqual(self.mqtt.results()[-2]['result'], 'cancelled')
         self.bridge.on_bsm_event('BLINK_DONE', {'blink_id': old_id})
         self.assertEqual(self.ism.state, State.OFF)
@@ -151,7 +186,7 @@ class LedTest(unittest.TestCase):
     def test_color_interrupts_blink_without_late_completion(self):
         self.command('blink', 'BLINK', count=2)
         old_id = self.bridge._blink_id
-        self.command('color', 'SET_COLOR', r=0, g=0, b=255, brightness=255)
+        self.command('color', 'SET_STEADY', r=0, g=0, b=255, brightness=255)
         self.assertEqual(self.ism.state, State.ON)
         self.assertEqual(self.mqtt.results()[-2]['result'], 'cancelled')
         result_count = len(self.mqtt.results())
@@ -162,12 +197,19 @@ class LedTest(unittest.TestCase):
         self.assertEqual(self.pixels.values[0], (0, 0, 30))
 
     def test_unchanged_state_and_reconnect_snapshot(self):
-        self.command('on', 'SET_STATE', state='ON')
+        self.command('on', 'SET_STEADY')
         self.assertEqual(self.ism.state, State.ON)
         self.assertEqual(self.mqtt.states()[-1]['brightness'], 30)
         count = len(self.mqtt.states())
-        self.command('on2', 'SET_STATE', state='ON')
+        writes = self.pixels.writes
+        self.command('on2', 'SET_STEADY')
         self.assertEqual(len(self.mqtt.states()), count)
+        self.assertEqual(self.pixels.writes, writes)
+        self.command('off', 'TURN_OFF')
+        writes = self.pixels.writes
+        self.command('off2', 'TURN_OFF')
+        self.assertEqual(self.pixels.writes, writes)
+        count = len(self.mqtt.states())
         self.bridge._publish_led_state(force=True)
         self.assertEqual(len(self.mqtt.states()), count + 1)
 
@@ -184,16 +226,62 @@ class LedTest(unittest.TestCase):
         self.assertEqual(self.ism.state, State.BLINKING)
         self.assertEqual(self.mqtt.results()[-1]['result'], 'error')
         self.assertEqual(self.mqtt.states()[-1]['ism'], State.BLINKING)
-        self.command('recover', 'SET_STATE', state='ON')
+        self.command('recover', 'SET_STEADY')
         self.assertEqual(self.ism.state, State.ON)
         self.assertEqual(self.mqtt.results()[-1]['result'], 'ok')
 
     def test_replay_terminal_result_after_reconnect(self):
-        self.command('on', 'SET_STATE', state='ON')
+        self.command('on', 'SET_STEADY')
         original = self.mqtt.results()[-1]
         self.mqtt.messages.clear()
         self.bridge.republish_recent_results()
         self.assertEqual(self.mqtt.results(), [original])
+
+    def test_steady_interrupts_blink_using_last_steady_values(self):
+        self.command('steady', 'SET_STEADY', r=1, g=80, b=3, brightness=70)
+        self.command('blink', 'BLINK', r=255, g=0, b=0, count=2)
+        self.assertEqual(self.mqtt.states()[-1]['brightness'], 255)
+        self.assertEqual(self.mqtt.states()[-1]['last_on'],
+                         {'r': 1, 'g': 80, 'b': 3, 'brightness': 70})
+        self.command('restore', 'SET_STEADY')
+        state = self.mqtt.states()[-1]
+        self.assertEqual((state['r'], state['g'], state['b'], state['brightness']), (1, 80, 3, 70))
+        self.assertEqual(self.mqtt.results()[-2]['result'], 'cancelled')
+
+    def test_blink_omitted_count_is_continuous(self):
+        self.command('blink', 'BLINK')
+        self.assertEqual(self.ism.state, State.BLINKING)
+        self.assertEqual(self.mqtt.states()[-1]['count'], 0)
+        self.assertEqual(self.mqtt.results()[-1]['result'], 'ok')
+        self.assertIsNone(self.bridge._pending_blink)
+        self.finish_blink(count=25)
+        self.assertEqual(self.ism.state, State.BLINKING)
+
+    def test_same_task_id_reuses_original_result_without_execution(self):
+        self.command('request', 'SET_STEADY', r=100, g=20, b=30)
+        original = self.mqtt.results()[-1]
+        writes = self.pixels.writes
+        self.command('request', 'TURN_OFF')
+        self.assertEqual(self.mqtt.results()[-1], original)
+        self.assertEqual(self.ism.state, State.ON)
+        self.assertEqual(self.pixels.writes, writes)
+        self.command('blink', 'BLINK', count=2)
+        writes = self.pixels.writes
+        blink_id = self.bridge._blink_id
+        self.command('blink', 'BLINK', count=1)
+        self.assertEqual(self.mqtt.results()[-1]['result'], 'executing')
+        self.assertEqual(self.bridge._blink_id, blink_id)
+        self.assertEqual(self.pixels.writes, writes)
+
+    def test_failed_steady_write_does_not_commit_state_or_last_values(self):
+        last = self.bridge._last_on
+        def fail(*args):
+            raise OSError('pixel write failed')
+        self.bsm.led_set_color = fail
+        self.command('failed', 'SET_STEADY', r=5, g=6, b=7, brightness=80)
+        self.assertEqual(self.mqtt.results()[-1]['result'], 'error')
+        self.assertEqual(self.ism.state, State.OFF)
+        self.assertEqual(self.bridge._last_on, last)
 
 
 if __name__ == '__main__':

@@ -1,11 +1,13 @@
-/* Device workspaces follow the prototype's vertical reading order while the
-   original dialogs and system palette keep their existing presentation. */
+/* Follow training-prototype.html: full-width board above the conversation. */
 .device-page--behavior {
-  --device-content-width: var(--page-content-width);
+  --device-content-width: 1600px;
   --device-content-padding: var(--page-content-padding);
 }
 .device-page--behavior .device-page__header { padding-inline: var(--device-content-padding); }
 .device-page--behavior .device-page__body {
+  --page-content-padding: var(--page-gutter);
+  --device-content-padding: var(--page-gutter);
+  max-width: var(--device-content-width);
   display: flex;
   flex-direction: column;
   grid-template-columns: none;
@@ -211,4 +213,50 @@
   .device-overview__mode-options button { min-height: 28px; padding-block: 3px; }
   .device-page--behavior .device-state-workspace--behavior { min-height: 0; flex-basis: 48%; }
   .device-page--behavior .device-page__chat { min-height: 90px; flex-basis: 52%; }
+}
+
+@media (min-width: 1024px) {
+  .device-page--behavior {
+    --page-gutter: 24px;
+    --device-content-padding: max(24px, calc((100% - var(--device-content-width)) / 2 + 24px));
+  }
+  .device-page--behavior .device-page__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    /* The upper row also contains the capability shelf, which the prototype
+       places above its 57:43 board/chat grid. */
+    grid-template-rows: minmax(170px, 65fr) minmax(150px, 35fr);
+  }
+  .device-page--behavior .device-state-workspace--behavior {
+    height: 100%; min-height: 0; border-right: 0;
+  }
+  .device-page--behavior .behavior-board__canvas { min-height: 0; }
+  .device-page--behavior .behavior-shelf { max-height: 30dvh; overflow-y: auto; }
+  .device-page--behavior .device-page__chat {
+    min-height: 0;
+    border-top: 1px solid var(--color-border);
+  }
+  .device-page--behavior .device-page__body > .device-page__chat:only-child {
+    grid-row: 1 / -1;
+  }
+  .device-overview__media-viewport { aspect-ratio: auto; height: 100px; }
+  .device-overview__operation { max-width: 560px; }
+}
+@media (min-width: 1024px) and (max-height: 650px) {
+  .device-overview__media { flex-basis: 200px; }
+  .device-overview__media-viewport { height: 56px; }
+  .device-overview__mode-description { display: none; }
+  .device-page--behavior .device-page__body {
+    grid-template-rows: minmax(120px, 60fr) minmax(130px, 40fr);
+  }
+}
+@media (min-width: 1024px) and (max-height: 450px) {
+  .device-page--behavior .behavior-shelf { max-height: 76px; padding-block: 2px; }
+  .device-overview__media { flex-basis: 200px; }
+  .device-overview__media-viewport { height: 32px; }
+  .device-overview__media-tabs { height: 22px; }
+  .device-page--behavior .device-page__body {
+    grid-template-rows: minmax(70px, 60fr) minmax(140px, 40fr);
+  }
+  .device-page--behavior .device-page__header { min-height: 40px; padding-block: 4px; }
 }

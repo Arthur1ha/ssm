@@ -5,16 +5,12 @@ import time
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
-from pydantic import BaseModel
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.runner import GraphRun, run_role_graph
+from cloud.agents.lamp.tools.schemas import SetLedSteady
 from cloud.observability import bind_context, configure_logging
-
-
-class SetLedState(BaseModel):
-    state: str
 
 
 def _events(directory):
@@ -57,10 +53,10 @@ async def test_graph_trace_records_durable_dispatch_and_receipt(tmp_path):
                       agent_id=run.agent_id, session_id=run.session_id):
         await run_role_graph(
             run, model=Model([
-                AIMessage(content="", tool_calls=[{"name": "set_led_state",
-                                                   "args": {"state": "ON", "final": False}, "id": "step-1"}]),
+                AIMessage(content="", tool_calls=[{"name": "set_led_steady",
+                                                   "args": {"final": False}, "id": "step-1"}]),
                 AIMessage(content="灯亮了"),
-            ]), tool_schemas={"set_led_state": SetLedState},
+            ]), tool_schemas={"set_led_steady": SetLedSteady},
             build_messages=lambda current: [HumanMessage(content=current.goal)],
             execute=execute, record=record,
             checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
@@ -87,7 +83,7 @@ async def test_model_failure_never_dispatches_tool(tmp_path):
 
     await run_role_graph(
         run, model=Model([TimeoutError("upstream timeout")]),
-        tool_schemas={"set_led_state": SetLedState},
+        tool_schemas={"set_led_steady": SetLedSteady},
         build_messages=lambda current: [HumanMessage(content=current.goal)],
         execute=execute, checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
         effect_ledger=FileEffectLedger(tmp_path / "effects"))

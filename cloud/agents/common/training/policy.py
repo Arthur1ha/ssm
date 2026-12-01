@@ -11,9 +11,14 @@ def definition_transition_ids(definition: dict) -> list[str]:
     return list(dict.fromkeys(key for step in definition['steps'] for key in step['transition_ids']))
 
 
-def _partial_params(schema, params):
+def _partial_params(schema, params, *, fragment=False):
     partial = deepcopy(schema)
     partial['required'] = []
+    # A partial override may replace one field of a complete saved RGB group.
+    # Cross-field constraints apply to the final merged parameters below.
+    if fragment:
+        partial.pop('dependentRequired', None)
+        partial.pop('not', None)
     _validate_schema(partial, params)
 
 
@@ -45,7 +50,7 @@ def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dic
     for edge in edges:
         if set(overrides) & set(edge['fixed_params']):
             raise ValueError('cannot override fixed transition parameters')
-        _partial_params(edge['params_schema'], overrides)
+        _partial_params(edge['params_schema'], overrides, fragment=True)
     params = {**step['defaults'], **first['selector_params'], **overrides}
     for edge in edges:
         _validate_schema(edge['params_schema'], params)

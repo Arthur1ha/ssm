@@ -21,7 +21,7 @@ from cloud.space.decisions import decision_evidence
         'activity_id': 'act_fixture', 'status': 'partial', 'source_session_id': 'private',
         'devices': {'go2': {'status': 'failed', 'reason': 'robot_disconnected'},
                     'esp32_desk_led': {'status': 'joined'}}}}, 'activity'),
-    ('set_led_state', {'state': 'ON'}, {'result': 'accepted', 'task_id': 'physical'}, 'action'),
+    ('set_led_steady', {}, {'result': 'accepted', 'task_id': 'physical'}, 'action'),
     ('invoke_skill', {'unit_id': 'go2', 'skill_id': 'go2_sport', 'params': {'cmd': 'Hello'}},
         {'result': 'ok', 'tool_results': [{'step_id': 'child', 'tool': 'go2_sport',
                                          'result': {'result': 'ok'}}]}, 'action'),

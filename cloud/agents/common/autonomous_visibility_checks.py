@@ -147,7 +147,7 @@ def test_lamp_blocked_autonomous_action_stays_silent(monkeypatch):
         def invoke(self, _messages):
             self.calls += 1
             return AIMessage(content="", tool_calls=[{
-                "name": "set_led_state", "args": {"state": "ON"}, "id": "call_1"}])
+                "name": "set_led_steady", "args": {}, "id": "call_1"}])
 
     model = Model()
     published = []

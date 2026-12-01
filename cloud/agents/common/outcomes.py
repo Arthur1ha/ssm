@@ -7,7 +7,9 @@ from collections.abc import Iterable
 from cloud.agents.common.tool_results import SUCCESS
 
 
-_LAMP_ACTIONS = {"set_led_state", "set_led_color", "blink_led"}
+# Historical receipts retain their original tool identity; these names are
+# interpreted only for outcome projection, never accepted for new dispatch.
+_LAMP_ACTIONS = {"set_led_steady", "turn_off_led", "blink_led", "set_led_state", "set_led_color"}
 _EXPLANATION_FIELDS = {"decision_reason", "evidence_refs"}
 
 

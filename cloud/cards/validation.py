@@ -79,6 +79,8 @@ def _validate_velocity_control(transition: dict, transitions: list[dict]) -> Non
 
 def _validate_region(sm: dict) -> None:
     _required_string(sm.get("state_field"), "state_machine.state_field")
+    if "control_group_by" in sm and sm["control_group_by"] != "action":
+        raise ValueError("region.control_group_by must be action")
     if "diagram_group" in sm:
         _required_string(sm["diagram_group"], "region.diagram_group")
     if "node_radius" in sm and (type(sm["node_radius"]) is not int or sm["node_radius"] <= 0):
@@ -195,6 +197,54 @@ def _validate_state_machine(sm: dict) -> None:
             current = by_id[parent["region"]]
 
 
+def _validate_lamp_contract(card: dict, machine: dict) -> None:
+    """Retained self-described lamp Cards obey the same firmware contract.
+
+    Identify the declared physical region, never the unit name. A sensor or
+    another device state machine remains subject to the generic Card schema.
+    """
+    if card["transport"]["kind"] != "mqtt":
+        return
+    retired = {"SET_STATE", "SET_COLOR"}
+    if (any(skill["invoke"]["action"] in retired for skill in card["skills"])
+            or any(edge.get("action") in retired
+                   for item in machine["regions"] for edge in item["transitions"])):
+        # These action identifiers belong to the retired lamp wire contract.
+        # Old state names must not bypass the retained-card admission check.
+        raise ValueError("retired lamp actions require the current three-action contract")
+    region = next((item for item in machine["regions"]
+                   if item["id"] == machine["primary_region"]), None)
+    if (not region
+            or region["state_field"] != "ism"
+            or set(region["states"]) != {"OFF", "ON", "BLINKING"}):
+        return
+    from edge.lamp_contract import ACTION_SCHEMAS, valid_params
+    from edge.ism import LED_TABLE, BLINK_DONE_TARGETS
+
+    physical = [skill for skill in card["skills"] if skill["invoke"]["action"]]
+    actions = {skill["invoke"]["action"] for skill in physical}
+    commands = [edge for edge in region["transitions"] if edge.get("action")]
+    if actions - ACTION_SCHEMAS.keys() or len(actions) != len(physical):
+        raise ValueError("lamp skills must declare unique current physical actions")
+    for skill in physical:
+        if skill["params_schema"] != ACTION_SCHEMAS[skill["invoke"]["action"]]:
+            raise ValueError("lamp skill parameter contract does not match current firmware")
+    if {edge["action"] for edge in commands} != actions:
+        raise ValueError("lamp skills and state transitions must declare the same actions")
+    trigger_action = {"CMD_STEADY": "SET_STEADY", "CMD_OFF": "TURN_OFF", "CMD_BLINK": "BLINK"}
+    expected = {(src, dst, trigger, trigger_action[trigger])
+                for (src, trigger), dst in LED_TABLE.items() if trigger_action[trigger] in actions}
+    declared = {(edge["src"], edge["dst"], edge["trigger"], edge["action"]) for edge in commands}
+    if declared != expected or len(declared) != len(commands):
+        raise ValueError("lamp state transitions must match current firmware")
+    if any(not valid_params(edge["action"], edge.get("params", {})) for edge in commands):
+        raise ValueError("lamp transition parameters must match current firmware")
+    observations = [edge for edge in region["transitions"] if not edge.get("action")]
+    returns = {("BLINKING", target, "BLINK_DONE") for target in BLINK_DONE_TARGETS} if "BLINK" in actions else set()
+    if {(edge["src"], edge["dst"], edge["trigger"]) for edge in observations} != returns:
+        raise ValueError("lamp feedback transitions must match current firmware")
+
+
 def normalize_card(payload: dict) -> dict:
     """Validate the current static declaration and return a detached copy."""
     if not isinstance(payload, dict):
@@ -266,6 +316,7 @@ def normalize_card(payload: dict) -> dict:
         if not isinstance(sm, dict):
             raise ValueError("state_machine must be an object")
         _validate_state_machine(sm)
+        _validate_lamp_contract(card, sm)
         by_skill = {skill['id']: skill for skill in skills}
         for region in sm['regions']:
             for edge in region['transitions']:

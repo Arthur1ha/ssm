@@ -31,7 +31,7 @@ def teaching(monkeypatch, tmp_path):
                'expires_at': time.time() + 300,
                'training_source': service.UserText('emotion-training', '以后开心时亮紫色')}
     definition = {'steps': [{'transition_ids': [edge['id'] for edge in catalog['transitions']
-                         if edge['action'] == 'SET_COLOR'],
+                         if edge['action'] == 'SET_STEADY'],
                          'defaults': {'r': 160, 'g': 50, 'b': 255, 'brightness': 20}}],
                   'origins': ['user_delegated', 'agent_autonomous'], 'emotion': 'happy'}
 
@@ -133,14 +133,14 @@ def test_emotion_scope_does_not_change_ordinary_actions(teaching):
     saved = teaching.save()
     saved['loaded_revision'] = 1
     edge = next(edge for edge in teaching.catalog['transitions']
-                if edge['action'] == 'SET_COLOR' and edge['src'] == 'OFF')
+                if edge['action'] == 'SET_STEADY' and edge['src'] == 'OFF')
     params = {'r': 1, 'g': 2, 'b': 3, 'brightness': 40}
     request = {'transition_id': edge['id'], 'origin': 'user_delegated', 'params': params}
     facts = {'state_fresh': True, 'state': {'ism': 'OFF'}}
     result = policy.evaluate([saved], request, facts, now=time.time())
     assert result['params'] == params and result['teaching_refs'] == []
     execution = ExecutionContext('session', 'visitor', False, expires_at=time.time() + 60)
-    result = service.evaluate_execution(teaching.card, {'ism': 'OFF'}, 'SET_COLOR', params,
+    result = service.evaluate_execution(teaching.card, {'ism': 'OFF'}, 'SET_STEADY', params,
                                        execution, [saved], lambda *_a: (True, None))
     assert result['allowed'] and result['params'] == params and result['training_refs'] == []
 
@@ -156,9 +156,11 @@ def test_emotion_conflicts_are_scoped_and_require_updating_existing_mapping(teac
         teaching.definition | {'emotion': None}).model_dump(), [saved]) == []
 
 
-def test_emotion_needs_complete_parameters_and_is_not_an_observation(teaching):
+def test_emotion_allows_steady_inheritance_but_requires_complete_rgb_and_is_not_an_observation(teaching):
     definition = deepcopy(teaching.definition)
     definition['steps'][0]['defaults'] = {}
+    assert policy.validate_definition(definition, teaching.catalog)['steps'][0]['defaults'] == {}
+    definition['steps'][0]['defaults'] = {'r': 120}
     with pytest.raises(ValueError):
         policy.validate_definition(definition, teaching.catalog)
     with pytest.raises(ValueError, match='emotion_cannot_be_observation_trigger'):

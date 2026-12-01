@@ -20,7 +20,9 @@ def reverse(monkeypatch, tmp_path):
                "message_id": "invite_dog", "conversation_id": "invite_dog",
                "activity_id": "act_reverse", "sender": DOG, "target": LAMP,
                "content": "你来亮颜色，我找同色物品，想玩吗？", "deadline": time.time() + 180}
-    messenger = Mock(spec=["send_result", "send_message", "send_progress", "get_status"])
+    messenger = Mock(spec=["send_result", "send_message", "send_progress", "get_status",
+                           "get_received_result", "close_game"])
+    messenger.get_received_result.return_value = None
     messenger.send_message.return_value = {"result": "accepted", "message_id": "lamp_accepts"}
     monkeypatch.setattr("cloud.peers.games.base.game_invitation_ready", lambda *_: True)
     monkeypatch.setattr(color_hunt, "activity_allows", lambda *_: True)
@@ -102,7 +104,7 @@ def prepared(reverse, monkeypatch):
                 "sender": LAMP, "target": DOG, "content": "我来出题。", "deadline": original["deadline"]}
     color = {"rgb": (255, 0, 0), "brightness": 180, "as_of": time.time()}
     event = {"event_type": "action_result", "game_id": "color_hunt", "trigger_message_id": "invite_dog",
-             "action": "set_led_color", "status": "ok", "task_id": "lamp_physical_task", "ts": time.time(),
+             "action": "set_led_steady", "status": "ok", "task_id": "lamp_physical_task", "ts": time.time(),
              "state_at_event": {"status": "current", "values": {"r": 255, "g": 0, "b": 0, "brightness": 180}}}
     store = SimpleNamespace(events=lambda _activity: [event])
     monkeypatch.setattr("cloud.space.activity.get_activity_store", lambda: store)

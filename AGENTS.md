@@ -42,7 +42,7 @@
 - `UNIT_CONFIGS` 声明引脚、探测策略及智能体 manifest。`probe.py` / `agent_manifest.py` 通用处理，不硬编码单元或 GPIO；新硬件仍需对应驱动、主循环实例和接线。
 - BSM 只驱动硬件并抛事件，ISM 只转换状态，TriggerMap 是 BSM↔ISM↔MQTT 唯一接线点。教导与自主规则在云端；当前无离线自动控灯，不借修改接线恢复此功能。
 - 使用 `ujson`、同步 tick 主循环、`ticks_diff()`；不引入 asyncio，不用直接减法处理 ticks 溢出。控制内存，探测结束释放引脚；JSON state/event 带 `unit_id` 和 `clock.unix_time()` 的 `ts`，校时沿用现有入口。
-- 灯只有 `OFF/ON/BLINKING`，失败用任务错误报告，不新增 ERROR 状态。闪烁默认持续到开、关或调色命令，明确指定次数才有限闪烁；参数和输出上限沿用 `lamp_contract.py` / `config.py`。
+- 灯只有 `OFF/ON/BLINKING`，失败用任务错误报告，不新增 ERROR 状态。v4 仅有常亮 `SET_STEADY`、关灯 `TURN_OFF` 和闪烁 `BLINK` 三动作；常亮 RGB 整组可选、亮度可选，省略由设备上次有效常亮配置补齐，禁止全黑及亮度 0。闪烁默认持续到常亮或关灯命令，明确指定次数才有限闪烁；参数和输出上限沿用 `lamp_contract.py` / `config.py`。
 - 默认 `manual`；`reactive` 结合新鲜感知决策，不写颜色硬编码规则表。用户/编排器控灯让位 300 秒，同伴控灯让位 60 秒；灯自己的自主/游戏动作不触发用户让位。物理读数与云端 control 投影分开合并，后者不能刷新物理时间。
 - 接线以 `config.py` 和实际 `PRESENCE` 为准：灯 GPIO25、光线 GPIO34、声音 GPIO32；红外 GPIO19 记录为未接。光线/红外分别 ADC/数字探测，声音/灯使用 flag，蜂鸣器无配置条目。
 

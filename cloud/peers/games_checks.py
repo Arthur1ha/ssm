@@ -143,6 +143,10 @@ class _Activity:
     def current(self):
         return self.value
 
+    def game_allows(self, activity_id, invitation_id):
+        return bool(invitation_id and self.value and self.value["activity_id"] == activity_id
+                    and self.value["status"] in {"starting", "active", "partial"}
+                    and invitation_id not in self.value.get("closed_game_instances", []))
 
     def record_event(self, *_args, **_kwargs):
         return {"recorded": True}
@@ -355,9 +359,9 @@ def check_lamp_sets_color_after_acceptance() -> None:
             assert "decision_reason" in args[0] and "evidence_refs" in args[0]
             assert args[2].session_id.startswith("peer_game_color_")
             params = dict(zip(("r", "g", "b"), rgb), brightness=180)
-            task_id = args[3]("esp32_desk_led", "SET_COLOR", params,
+            task_id = args[3]("esp32_desk_led", "SET_STEADY", params,
                               args[2], "lamp_semantic", task_id="task_" + "a" * 32)
-            return {"result": "ok", "steps": [{"tool": "set_led_color", "params": params,
+            return {"result": "ok", "steps": [{"tool": "set_led_steady", "params": params,
                     "result": {"result": "ok", "task_id": task_id, "decision_basis": basis}}]}
 
         agent = SimpleNamespace(_state=object(), _should_act=lambda: True, _device_online=lambda: True,
@@ -374,7 +378,7 @@ def check_lamp_sets_color_after_acceptance() -> None:
               patch("cloud.peers.games.color_hunt.run_device_task", side_effect=run_lamp)):
             _handle_color_hunt_acceptance(messenger, message, object())
         assert len(dispatches) == 1 and setup_calls[0][1]["allowed_tools"] == {
-            "set_led_state", "set_led_color"}
+            "set_led_steady"}
         assert receipts[-1] == ("result", ("accept_1", "ok"), {"task_id": "lamp_color_1"})
         assert events[-1][1]["decision_basis"] == basis
         assert events[-1][1]["trigger_message_id"] == "invite_1"
@@ -433,37 +437,43 @@ async def check_graph_handoff(confirmation: str = "odom_stopped_and_visual_reche
 
     async def graph(_session_id, goal, **kwargs):
         assert kwargs["publish_reply"] is False
+        task = kwargs["task_adapter"]
         assert "毛绒" not in goal and "猫头鹰" not in goal
-        assert kwargs["allowed_tools"] == frozenset({
+        assert task.allowed_tools == frozenset({
             "go2_observe", "go2_navigate_to_visible_target", "get_space_context"})
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
-        assert kwargs["tool_guard"]("go2_observe", {"question": "找白色物品"}) is None
+        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+        assert task.guard("go2_observe", {"question": "找白色物品"}) is None
         kwargs["on_step"]({"tool": "go2_observe", "result": {"result": "error", "message": "无可用视频帧"}})
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
         assert not any(kind == "observation" for kind, _text, _facts in activity_events)
         kwargs["on_step"]({"tool": "go2_observe", "result": {"result": "ok", "message": "看到白色盒子"}})
         lamp_rgb[0] = (0, 0, 255)
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
         lamp_rgb[0] = (255, 255, 255)
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {"target": "盒子"})["result"] == "blocked"
-        missing_reason = kwargs["tool_guard"]("go2_navigate_to_visible_target", {"target": "白色盒子"})
+        assert task.guard("go2_navigate_to_visible_target", {"target": "盒子"})["result"] == "blocked"
+        missing_reason = task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})
         assert missing_reason["error"] == "decision_reason_required"
         assert not any(kind == "message" for kind, _text, _facts in activity_events)
         reason = "我刚看见地上的白色盒子，颜色与灯一致，我想先检查能否靠近它。"
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {
+        assert task.guard("go2_navigate_to_visible_target", {
             "target": "白色盒子", "decision_reason": reason}) is None
-        assert activity_events[-1][1] == reason
-        assert json.loads(kwargs["task_context"]())["latest_observation"]["summary"] == "看到白色盒子"
-        return {"result": "ok", "run_id": "game_check", "tool_results": [
-            {"tool": "go2_navigate_to_visible_target", "params": {"target": "白色盒子"}, "result":
-                visual_receipt if visual_receipt is not None else {
-                    "result": "ok", "target": "白色盒子", "confirmation": confirmation}}]}
+        assert not any(kind == "message" for kind, _text, _facts in activity_events)
+        assert json.loads(task.task_context())["latest_observation"]["summary"] == "看到白色盒子"
+        params = {"target": "白色盒子", "decision_reason": reason}
+        receipt = visual_receipt if visual_receipt is not None else {
+            "result": "ok", "target": "白色盒子", "confirmation": confirmation}
+        step = {"tool": "go2_navigate_to_visible_target", "params": params,
+                "result": task.transform("go2_navigate_to_visible_target", params, receipt)}
+        kwargs["on_step"](step)
+        return {"result": "ok", "run_id": "game_check", "tool_results": [step]}
 
     with (patch("cloud.peers.games.color_hunt.activity_allows", return_value=True),
           patch("cloud.peers.games.color_hunt.live_lamp_color", side_effect=lambda _source: {
               "rgb": lamp_rgb[0], "source": "esp32_desk_led", "as_of": time.time()}),
           patch("cloud.go2.connection.go2", SimpleNamespace(is_connected=True, send_command=AsyncMock(return_value={"result": "ok"}))),
           patch("cloud.go2.navigation.navigator.navigator._snapshot", return_value=(({}, object()), None)),
+          patch("cloud.go2.navigation.navigator.navigator.stop_and_confirm", new_callable=AsyncMock,
+                return_value={"result": "ok"}) as stopped,
           patch("cloud.go2.navigation.navigator.navigator.go_to_coordinate") as home,
           patch("cloud.agents.go2.graph.run_go2_loop", graph),
           patch("cloud.go2.tools.executor.execute_tool") as sport,
@@ -475,14 +485,19 @@ async def check_graph_handoff(confirmation: str = "odom_stopped_and_visual_reche
     lamp.assert_not_called()
     off.assert_not_called()
     expected = expected_status or ("ok" if confirmation == "odom_stopped_and_visual_recheck" else "unknown")
+    if expected == "ok":
+        stopped.assert_not_awaited()
+    else:
+        stopped.assert_awaited_once_with(owner_session_id=drive._context.session_id)
     assert receipts[0][0][1] == expected
     assert receipts[0][1]["reason"] == ("candidate_reached" if expected == "ok" else "no_confirmed_color_match")
     assert "plot_steps" not in drive._advance_task.await_args.kwargs["result"]
     assert replies == []  # Receipts alone do not fabricate a personality utterance.
     candidate = next(facts for kind, _text, facts in activity_events
-                     if kind == "message" and facts.get("decision_basis"))
+                     if kind == "action_result" and facts.get("decision_basis"))
     observation = next((kind, text, facts) for kind, text, facts in activity_events if kind == "observation")
     assert observation[1] == "看到白色盒子"
+    assert candidate["context_scope"] == "process"
     assert candidate["decision_basis"]["evidence"][0]["summary"] == observation[1]
     assert "evt_" in candidate["decision_basis"]["evidence"][0]["ref"]
 

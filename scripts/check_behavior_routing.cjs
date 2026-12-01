@@ -133,3 +133,16 @@ assert.equal(outgoing.source,'new_source');assert.equal(outgoing.target,'new_tar
 assert.equal(context.behaviorBoardEventConnection(incoming,{id:'bad',side:'left'},{side:'left'}),null,
   'A physical side alone cannot reverse the logical source and target');
 console.log('PASS: shorter right-in/left-out routes, directional arrow endpoints, cached/restored sides and role-based connections.');
+
+const shared={nodes:[{id:'off',field:'ism',value:'OFF',x:900,y:110},{id:'on',field:'ism',value:'ON',x:900,y:310},{id:'blink',field:'ism',value:'BLINKING',x:900,y:510}],
+  edges:[{id:'steady',sources:['off','on','blink'],source:'off',target:'on',position:{x:160,y:288},inputSide:'left',outputSide:'right',targetPort:'left'}]};
+const sharedLayout=layout(shared,{steady:{width:550,height:42}},{});
+assert.equal(sharedLayout[0].sourceBranches.length,3);
+assert.equal(sharedLayout[0].paths.length,4,'One grouped action retains all three incoming paths and its true output.');
+assert(!sharedLayout[0].blocked,'Grouped sources must have complete routes.');
+const sharedEdit=context.behaviorBoardUpdateDefinition({...shared,kind:'base',materials:[]},'steady',
+  {steps:[{transition_ids:['on_steady']}]},{B:{copy:clone,stepEdges:()=>[{state_field:'ism',src:'ON'}],stepEnd:()=>({field:'ism',value:'ON'})},
+  catalog:{},card:{},uid:()=>{throw new Error('No invented nodes');}});
+assert.equal(sharedEdit.edges[0].source,'on','Teaching edits choose their exact declared source.');
+assert.equal(sharedEdit.edges[0].sources,undefined);
+assert.deepEqual(clone(sharedEdit.edges[0].controlOriginal.sources),['off','on','blink']);

@@ -273,8 +273,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict:
         check()
         def dispatch(uid, cmd, arguments, ctx, _source, *, task_id=None):
             check()
-            if uid != LAMP or not (cmd == "SET_STATE" and arguments == {"state": "ON"}
-                    or cmd == "SET_COLOR" and arguments == order["color"]):
+            if uid != LAMP or not (cmd == "SET_STEADY" and arguments == order["color"]):
                 raise PermissionError("delivery_signal_changed")
             return _dispatch_mqtt_task(uid, cmd, arguments,
                 {"session_id": ctx.session_id, "actor": ctx.actor, "persist": False,
@@ -283,20 +282,19 @@ async def _execute(drive, event: dict, task_id: str) -> dict:
         def guard(name, arguments):
             clean = {key: value for key, value in arguments.items()
                      if value is not None and key not in {"decision_reason", "evidence_refs"}}
-            if (name == "set_led_state" and clean == {"state": "ON"}
-                    or name == "set_led_color" and clean == order["color"]):
+            if name == "set_led_steady" and clean == order["color"]:
                 return None
             return {"result": "rejected", "error": "delivery_signal_changed"}
 
         result = await run_device_task("lamp", "显示本单已确认的目的地指令灯色。", context=context,
             run_id="delivery_" + invitation_id + "_signal", deadline=deadline,
-            allowed_tools=frozenset({"set_led_state", "set_led_color"}),
+            allowed_tools=frozenset({"set_led_steady"}),
             tool_guard=guard, dispatch=dispatch, task_context=lambda: {"order": order,
                 "decision_basis": basis, "required_state": "ON"},
-            instructions="仅将灯设置为ON和本单确切颜色/亮度；已经满足的状态不用重发。"
-                         "开灯是前置动作，仍需继续设置颜色；错误在本任务内处理，不向同伴逐条报错。",
+            instructions="用一次常亮动作设置本单确切颜色和亮度；已经满足的状态不用重发。"
+                         "错误在本任务内处理，不向同伴逐条报错。",
             result_transform=lambda _name, _args, receipt: {**receipt,
-                "final": _name == "set_led_color" and receipt.get("result") in {"ok", "accepted"}},
+                "final": _name == "set_led_steady" and receipt.get("result") in {"ok", "accepted"}},
             reply_required=False, availability=available, parent_run_id=invitation_id)
         if result.get("result") != "ok":
             raise DeliveryStopped("delivery_signal_unconfirmed:" + str(result.get("error") or result.get("result")))

@@ -16,7 +16,7 @@ def test_graph_step_uses_stable_physical_task_id(monkeypatch):
                                "user_delegated", int(time.time()) + 100)
     agent = SimpleNamespace(_state=object())
     result = lamp_execute.execute_lamp_tool(
-        "set_led_state", {"state": "ON"}, "call_1", agent=agent,
+        "turn_off_led", {}, "call_1", agent=agent,
         unit_id="esp32_desk_led", context=context, dispatch=lambda *_args: None,
         lighting_only=False, run_id="run_1",
     )

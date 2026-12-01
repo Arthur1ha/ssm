@@ -440,7 +440,7 @@ def _queue_reverse_color_hunt(messenger, message: dict, original: dict) -> None:
                      if item.get("game_id") == "color_hunt"
                      and item.get("trigger_message_id") == message["reply_to"]
                      and item.get("event_type") == "action_result"
-                     and item.get("action") == "set_led_color" and item.get("status") == "ok"), None)
+                     and item.get("action") == "set_led_steady" and item.get("status") == "ok"), None)
     color = live_lamp_color("esp32_desk_led")
     recorded = (prepared or {}).get("state_at_event") or {}
     values = recorded.get("values") or {}
@@ -583,27 +583,21 @@ def _prepare_lamp_color(messenger, message: dict, state) -> None:
     session = {"session_id": context.session_id, "actor": "agent",
                "persist": False, "expires_at": context.expires_at}
     dispatched_color = False
-    dispatched_power = False
 
     def dispatch(unit_id, action, params, _context, _source, *, task_id=None):
-        nonlocal dispatched_color, dispatched_power
-        if (unit_id != "esp32_desk_led" or action not in {"SET_STATE", "SET_COLOR"}
+        nonlocal dispatched_color
+        if (unit_id != "esp32_desk_led" or action != "SET_STEADY"
                 or not agent._should_act() or not agent._device_online()
                 or not activity_allows(activity_id, "esp32_desk_led", "go2")
                 or time.time() >= message["deadline"]):
             raise PermissionError("game_color_only")
-        if action == "SET_STATE":
-            if params.get("state") != "ON" or dispatched_power or dispatched_color:
-                raise PermissionError("game_power_not_allowed")
-            dispatched_power = True
-        elif dispatched_color:
+        if dispatched_color:
             raise PermissionError("game_color_already_chosen")
-        else:
-            rgb = tuple(params.get(key) for key in ("r", "g", "b"))
-            if (not all(type(value) is int and 0 <= value <= 255 for value in rgb)
-                    or _color_name(rgb) is None):
-                raise PermissionError("game_color_not_nameable")
-            dispatched_color = True
+        rgb = tuple(params.get(key) for key in ("r", "g", "b"))
+        if (not all(type(value) is int and 0 <= value <= 255 for value in rgb)
+                or _color_name(rgb) is None):
+            raise PermissionError("game_color_not_nameable")
+        dispatched_color = True
         task_id = _dispatch_mqtt_task(unit_id, action, params, session,
                                       source="peer_game_color", task_id=task_id)
         return task_id
@@ -613,27 +607,26 @@ def _prepare_lamp_color(messenger, message: dict, state) -> None:
         setup_goal = (
             "Go2 已接受寻找同色物品。请依据当前共享上下文中的真实环境观察，"
             "自行选择观察中确实存在、清楚可辨认的物品颜色作为题目，不指定狗必须找哪个物品。"
-            "用 set_led_color 设置所选颜色，并用 decision_reason 简短说明为何选择它，"
+            "用 set_led_steady 设置所选颜色，并用 decision_reason 简短说明为何选择它，"
             "依据只保留在过程详情，不作为同伴发言：按你的性格用第一人称简短记录选择依据，"
             "把视觉发现归于实际观察者，不声称自己看到了同伴的画面；不写内部字段或工具名。"
             "evidence_refs 必须引用 space.decision_evidence 中相关 observation 的 ref。"
             "没有相关观察或观察不能支持所选颜色时，如实说明并结束，不猜颜色或编造物品。"
-            "若灯尚未开启，先用 set_led_state 开灯并等待回执，开灯调用声明final=false继续原目标；"
-            "开灯也必须附上本次选色的理由和观察引用。"
+            "用一次常亮动作同时点亮并设置颜色，不追加独立开灯步骤。"
             "等待设备真实回执。只执行一次设色，不发送同伴消息，不预设之后变色或其他剧情。")
         result = asyncio.run(run_device_task(
             "lamp", setup_goal, context=context, dispatch=dispatch,
             run_id=message["message_id"], deadline=message["deadline"],
-            allowed_tools=frozenset({"set_led_state", "set_led_color"}),
+            allowed_tools=frozenset({"set_led_steady"}),
             result_transform=lambda name, _params, receipt: {
                 **receipt, "final": receipt.get("result") == "cancelled"
-                or name == "set_led_color" and receipt.get("result") == "ok"},
+                or name == "set_led_steady" and receipt.get("result") == "ok"},
             parent_run_id=message["reply_to"], share_result=False,
             availability=lambda: (agent._should_act() and agent._device_online()
                 and activity_allows(activity_id, "esp32_desk_led", "go2")
                 and time.time() < message["deadline"])))
         color_step = next((step for step in reversed(result.get("steps") or [])
-                           if step.get("tool") == "set_led_color"
+                           if step.get("tool") == "set_led_steady"
                            and (step.get("result") or {}).get("result") == "ok"), None)
         params = (color_step or {}).get("params") or {}
         basis = (color_step or {}).get("result", {}).get("decision_basis") or {}
@@ -661,10 +654,6 @@ def _prepare_lamp_color(messenger, message: dict, state) -> None:
                     break
                 time.sleep(0.1)
         if (not color_step or not color
-                or dispatched_power and not any(
-                    step.get("tool") == "set_led_state"
-                    and (step.get("result") or {}).get("result") == "ok"
-                    for step in result.get("steps") or [])
                 or color["as_of"] < int(setup_started_at)
                 or tuple(params.get(key) for key in ("r", "g", "b")) != color["rgb"]
                 or ("brightness" in params and params["brightness"] != color["brightness"])):
@@ -685,7 +674,7 @@ def _prepare_lamp_color(messenger, message: dict, state) -> None:
         get_activity_store().record_event(activity_id, "action_result",
             unit_id="esp32_desk_led", text="", fact_kind="result", result_kind="action",
             public_result=color_step["result"], arguments=color_step.get("params") or {},
-            action="set_led_color", status="ok", game_id="color_hunt",
+            action="set_led_steady", status="ok", game_id="color_hunt",
             trigger_message_id=message["reply_to"], decision_basis=basis,
             task_id=(color_step.get("result") or {}).get("task_id"))
     except Exception as exc:

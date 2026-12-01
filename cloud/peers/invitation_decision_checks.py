@@ -31,7 +31,9 @@ def bus(monkeypatch, space):
     monkeypatch.setenv("SSM_MQTT_SIGNING_SECRET", "grounded-invitation-test-secret")
     record = {**space["activity"], "status": "active", "devices": {
         "esp32_desk_led": {"status": "joined"}, "go2": {"status": "joined"}}}
-    store = SimpleNamespace(current=lambda: record, record_event=Mock(return_value={"recorded": True}))
+    store = SimpleNamespace(current=lambda: record, record_event=Mock(return_value={"recorded": True}),
+        game_allows=lambda activity_id, invitation_id: (
+            activity_id == record['activity_id'] and record['status'] == 'active' and bool(invitation_id)))
     monkeypatch.setattr("cloud.space.activity.get_activity_store", lambda: store)
     # These checks isolate evidence validation; live owner/task gates have
     # separate coverage in game_readiness_checks.py.
@@ -180,7 +182,7 @@ def test_game_color_evidence_is_checked_before_even_power_on(monkeypatch, space,
     physical = Mock(return_value={"result": "ok"})
     monkeypatch.setattr("cloud.agents.lamp.tools.execute.execute_physical", physical)
     context = ExecutionContext("peer_game_color_test", "agent", False, "main", "agent_autonomous", int(time.time()+30))
-    result = execute_lamp_tool("set_led_state", {"state": "ON"}, "step", agent=SimpleNamespace(_state=None),
+    result = execute_lamp_tool("set_led_steady", {}, "step", agent=SimpleNamespace(_state=None),
         unit_id="esp32_desk_led", context=context, dispatch=Mock(), lighting_only=True, run_id="run")
     assert result["result"] == "rejected"
     physical.assert_not_called()
@@ -194,7 +196,7 @@ def test_game_color_metadata_is_not_dispatched_to_firmware(monkeypatch, space, b
     physical = Mock(return_value={"result": "ok", "task_id": "physical_task"})
     monkeypatch.setattr("cloud.agents.lamp.tools.execute.execute_physical", physical)
     context = ExecutionContext("peer_game_color_test", "agent", False, "main", "agent_autonomous", int(time.time()+30))
-    result = execute_lamp_tool("set_led_color", {"r": 255, "g": 255, "b": 255,
+    result = execute_lamp_tool("set_led_steady", {"r": 255, "g": 255, "b": 255,
         "decision_reason": "狗刚观察到白色玩偶，选择有候选物的白色", "evidence_refs": ["evt_seen"]},
         "step", agent=SimpleNamespace(_state=None, _should_act=lambda: True, _device_online=lambda: True), unit_id="esp32_desk_led", context=context,
         dispatch=Mock(), lighting_only=True, run_id="run")
@@ -203,8 +205,8 @@ def test_game_color_metadata_is_not_dispatched_to_firmware(monkeypatch, space, b
     assert result["decision_basis"]["evidence"][0]["ref"] == "evt_seen"
 
 
-@pytest.mark.parametrize("tool,arguments", [("set_led_state", {"state": "ON"}),
-    ("set_led_color", {"r": 255, "g": 255, "b": 255})])
+@pytest.mark.parametrize("tool,arguments", [("set_led_steady", {}),
+    ("set_led_steady", {"r": 255, "g": 255, "b": 255})])
 def test_game_decision_is_visible_before_power_or_color_dispatch(monkeypatch, space, bus, tool, arguments):
     from cloud.agents.lamp.tools.execute import execute_lamp_tool
     from cloud.esp32.physical_tasks import stable_task_id
@@ -243,7 +245,7 @@ def test_user_hold_blocks_game_decision_and_dispatch(monkeypatch, space, bus):
     physical = Mock()
     monkeypatch.setattr("cloud.agents.lamp.tools.execute.execute_physical", physical)
     context = ExecutionContext("peer_game_color_test", "agent", False, "main", "agent_autonomous", int(time.time()+30))
-    result = execute_lamp_tool("set_led_color", {"r": 255, "g": 255, "b": 255,
+    result = execute_lamp_tool("set_led_steady", {"r": 255, "g": 255, "b": 255,
         "decision_reason": "它分享了白色玩偶，我想选白色。", "evidence_refs": ["evt_seen"]},
         "step", agent=SimpleNamespace(_state=None, _should_act=lambda: False, _device_online=lambda: True),
         unit_id="esp32_desk_led", context=context, dispatch=Mock(), lighting_only=True, run_id="run")

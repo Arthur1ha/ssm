@@ -213,7 +213,7 @@ async def delivery_harness(monkeypatch):
     def execute_physical(**kwargs):
         trace.append(("physical", kwargs["action"]))
         calls.append((kwargs["action"], deepcopy(kwargs["params"])))
-        if kwargs["action"] == "SET_COLOR":
+        if kwargs["action"] == "SET_STEADY":
             color = kwargs["params"]
             lamp_color.update(rgb=tuple(color[key] for key in ("r", "g", "b")),
                               brightness=color["brightness"])
@@ -227,10 +227,10 @@ async def delivery_harness(monkeypatch):
         trace.append(("brain_task", role, run_id))
         if role == "lamp":
             color = _kwargs["task_context"]()["order"]["color"]
-            assert allowed_tools == frozenset({"set_led_state", "set_led_color"})
-            assert tool_guard("set_led_color", color) is None
-            receipt = execute_physical(action="SET_COLOR", params=color, task_id=run_id)
-            return {"result": "ok", "tool_results": [{"tool": "set_led_color", "result": receipt}]}
+            assert allowed_tools == frozenset({"set_led_steady"})
+            assert tool_guard("set_led_steady", color) is None
+            receipt = execute_physical(action="SET_STEADY", params=color, task_id=run_id)
+            return {"result": "ok", "tool_results": [{"tool": "set_led_steady", "result": receipt}]}
         name = ("go2_push_cargo" if "go2_push_cargo" in allowed_tools else
                 "go2_find_object" if "go2_find_object" in allowed_tools else "go2_observe")
         if name == "go2_push_cargo":
@@ -309,7 +309,7 @@ async def test_delivery_orders_find_report_destination_signal_and_real_push(deli
     await push_delivery.GAME.execute(h.drive, h.event, "task_delivery")
     ordered = [("decision", "lamp", "cargo", "cargo"), ("tool", "go2_find_object"),
                ("decision", "lamp", "destination", "destination"),
-               ("physical", "SET_COLOR"), ("tool", "go2_push_cargo")]
+               ("physical", "SET_STEADY"), ("tool", "go2_push_cargo")]
     assert [h.trace.index(step) for step in ordered] == sorted(h.trace.index(step) for step in ordered)
     assert [(name, params) for name, params in h.calls if name == "go2_push_cargo"] == [
         ("go2_push_cargo", {"cargo": "地上的小纸盒", "destination": destination, "distance_m": 0.15})]

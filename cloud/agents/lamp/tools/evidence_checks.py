@@ -14,14 +14,14 @@ from cloud.space.decisions import decision_evidence
 
 @pytest.mark.parametrize("lighting_only", [True, False])
 def test_user_command_schema_excludes_observation_metadata(lighting_only):
-    schema = visible_schemas(lighting_only=lighting_only, user_delegated=True)["set_led_color"]
+    schema = visible_schemas(lighting_only=lighting_only, user_delegated=True)["set_led_steady"]
     assert schema(r=255, g=190, b=125, brightness=180).r == 255
     with pytest.raises(ValidationError):
         schema(r=255, g=190, b=125, decision_reason="用户要暖白", evidence_refs=["sensor"])
 
 
 def test_game_schema_requires_reason_and_observation_refs():
-    schema = visible_schemas(lighting_only=True, game_setup=True)["set_led_color"]
+    schema = visible_schemas(lighting_only=True, game_setup=True)["set_led_steady"]
     with pytest.raises(ValidationError):
         schema(r=255, g=190, b=125)
     with pytest.raises(ValidationError):
@@ -37,7 +37,7 @@ def test_user_color_command_does_not_read_changing_sensor_evidence(monkeypatch):
     physical = Mock(return_value={"result": "ok", "task_id": "physical"})
     monkeypatch.setattr("cloud.agents.lamp.tools.execute.execute_physical", physical)
     context = SimpleNamespace(session_id="chat_user", origin_kind="user_delegated")
-    result = execute_lamp_tool("set_led_color", {"r": 255, "g": 190, "b": 125, "brightness": 180},
+    result = execute_lamp_tool("set_led_steady", {"r": 255, "g": 190, "b": 125, "brightness": 180},
         "step", agent=SimpleNamespace(_state=None), unit_id="lamp", context=context,
         dispatch=Mock(), lighting_only=True, run_id="run")
     assert result["result"] == "ok"
@@ -70,7 +70,7 @@ def test_game_setup_uses_saved_observation_but_rechecks_live_user_hold(monkeypat
     args = {"r": 255, "g": 255, "b": 255, "decision_reason": "刚才看见白色玩偶",
             "evidence_refs": [ref, "evt_seen"]}
     def execute():
-        return execute_lamp_tool("set_led_color", args, "step", agent=agent, unit_id="lamp",
+        return execute_lamp_tool("set_led_steady", args, "step", agent=agent, unit_id="lamp",
             context=context, dispatch=Mock(), lighting_only=True, run_id="run",
             decision_space=observed)
     assert execute()["error"] == "game_activity_unavailable"
@@ -88,7 +88,7 @@ def test_invalid_game_evidence_is_an_explicit_predispatch_refusal(monkeypatch):
     monkeypatch.setattr("cloud.space.context.get_space_context", lambda *_a, **_k: {})
     physical = Mock()
     monkeypatch.setattr("cloud.agents.lamp.tools.execute.execute_physical", physical)
-    result = execute_lamp_tool("set_led_color", {"r": 255, "g": 255, "b": 255},
+    result = execute_lamp_tool("set_led_steady", {"r": 255, "g": 255, "b": 255},
         "step", agent=SimpleNamespace(_state=None), unit_id="lamp",
         context=SimpleNamespace(session_id="peer_game_color_test", origin_kind="agent_autonomous"),
         dispatch=Mock(), lighting_only=True, run_id="run")

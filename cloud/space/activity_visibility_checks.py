@@ -21,13 +21,13 @@ def test_action_feedback_is_bounded_and_preserved_across_reload(tmp_path, monkey
     monkeypatch.setattr("cloud.space.activity.time.time", lambda: 101)
     store, activity_id = start(tmp_path)
     planned = store.record_event(activity_id, "action", unit_id="lamp", task_id="task_one",
-                                 action="set_led_color", trigger_message_id="msg_invite",
+                                 action="set_led_steady", trigger_message_id="msg_invite",
                                  decision_observation={"light_level": "DARK", "sound_detected": False,
                                                        "time_period": "夜间", "prompt": "do not store"})
     state.update(r=0, g=0, b=255, _received_at=102)
     monkeypatch.setattr("cloud.space.activity.time.time", lambda: 103)
     result = store.record_event(activity_id, "action_result", unit_id="lamp", task_id="task_one",
-                               action="set_led_color", status="ok")
+                               action="set_led_steady", status="ok")
     assert planned["state_at_event"]["values"]["r"] == 255
     assert result["state_at_event"]["values"]["b"] == 255
     assert planned["trigger_message_id"] == "msg_invite"
@@ -129,7 +129,7 @@ def test_lamp_progress_keeps_one_physical_task_and_explicit_message_link(monkeyp
     for stage, status in (("decision", "decision"), ("dispatching", "executing"), ("observed", "ok")):
         intents.publish_agent_event("agent_progress", agent_id="esp32_desk_led", scope="space",
                                     source="autonomous", status=status, run_id="msg_one", step_id="call_one",
-                                    stage=stage, tool="set_led_color", trigger_message_id="msg_one")
+                                    stage=stage, tool="set_led_steady", trigger_message_id="msg_one")
     assert len(recorded) == 3
     assert {row["task_id"] for row in recorded} == {stable_task_id("esp32_desk_led", "msg_one", "call_one")}
     assert all(row["trigger_message_id"] == "msg_one" for row in recorded)
@@ -140,20 +140,20 @@ def test_canonical_capability_same_in_live_and_history_without_migrating_old_fil
     emitted = []
     store.configure(emit=emitted.append)
     event = store.record_event(activity_id, 'action_result', unit_id='esp32_desk_led',
-        action='SET_COLOR', tool='set_light_color', status='ok', run_id='run_one',
+        action='SET_STEADY', tool='set_light_steady', status='ok', run_id='run_one',
         parent_run_id='run_parent', step_id='step_one',
         arguments={'r': 120, 'g': 30, 'b': 255, 'brightness': 90, 'secret': 'hidden',
                    'internal_notes': 'hidden', 'context': {'prompt': 'hidden'}})
-    assert event['action'] == event['tool'] == 'set_led_color'
-    assert event['capability_name'] == '设置灯光颜色'
+    assert event['action'] == event['tool'] == 'set_led_steady'
+    assert event['capability_name'] == '常亮'
     assert event['arguments'] == {'r': 120, 'g': 30, 'b': 255, 'brightness': 90}
     assert {key: event[key] for key in ('run_id', 'parent_run_id', 'step_id')} == {
         'run_id': 'run_one', 'parent_run_id': 'run_parent', 'step_id': 'step_one'}
     assert emitted[-1] == store.events(activity_id)[-1] == event
     path = tmp_path / 'activity.json'
     saved = json.loads(path.read_text())
-    saved['events'][activity_id][-1]['action'] = 'SET_COLOR'
-    saved['events'][activity_id][-1]['tool'] = 'set_light_color'
+    saved['events'][activity_id][-1]['action'] = 'SET_STEADY'
+    saved['events'][activity_id][-1]['tool'] = 'set_light_steady'
     path.write_text(json.dumps(saved))
     original = path.read_bytes()
     loaded = ActivityStore(path)

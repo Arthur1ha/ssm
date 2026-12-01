@@ -352,8 +352,8 @@ def test_superseded_between_reserve_and_publish_records_not_dispatched(goals, tm
                                goal_revision=revision)
     dispatch = Mock()
     with pytest.raises(GoalSuperseded):
-        execute_physical(state=ESP32State(), unit_id="lamp", action="SET_STATE",
-            params={"state": "ON"}, context=context, dispatch=dispatch, wait=False,
+        execute_physical(state=ESP32State(), unit_id="lamp", action="SET_STEADY",
+            params={}, context=context, dispatch=dispatch, wait=False,
             task_id="not-published")
     dispatch.assert_not_called()
     saved = physical_tasks.observed_result("not-published")
@@ -372,7 +372,7 @@ async def test_old_multiaction_teaching_stops_before_next_dispatch(goals, tmp_pa
     monkeypatch.setattr(service, "_target", lambda *_a: {})
     monkeypatch.setattr(catalog, "catalog_for", lambda _card: {"hash": "hash"})
     monkeypatch.setattr(service, "resolve_training_step", lambda _record, _catalog, index, *_a: {
-        "transition_id": f"t{index}", "action": "SET_STATE", "params": {"state": "ON"}})
+        "transition_id": f"t{index}", "action": "SET_STEADY", "params": {}})
     calls = []
 
     def execute(action, params, context, request_id):

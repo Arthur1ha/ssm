@@ -27,8 +27,8 @@ async def test_each_device_speaks_once_after_all_receipts_and_uses_original_goal
         delegated("dance", "go2", "go2_sport", {"result": "timeout", "tool_results": [
             {"tool": "go2_sport", "params": {"cmd": "Dance1"}, "result": {
                 "result": "timeout", "motion_observed": True}}]}),
-        delegated("color", "test_lamp", "set_light_color", {"result": "ok"}),
-        delegated("on", "test_lamp", "set_light_state", {"result": "ok", "physical_state": {
+        delegated("color", "test_lamp", "set_light_steady", {"result": "ok"}),
+        delegated("on", "test_lamp", "set_light_steady", {"result": "ok", "physical_state": {
             "ism": "ON", "r": 255, "g": 255, "b": 255, "ts": 123}}),
         delegated("status", "go2", "go2_status", {"result": "ok", "tool_results": [
             {"tool": "go2_status", "effectful": False, "result": {"result": "ok"}}]}),
@@ -75,7 +75,7 @@ async def test_delegated_reply_generation_and_publication_are_not_replayed(tmp_p
     monkeypatch.setattr('cloud.agents.steward.device_replies.emit_agent_event', lambda *_a, **_k: None)
     calls, outputs = [], []
     run = GraphRun('reply-parent', 'session', '开灯', time.time() + 60,
-        steps=[delegated('step', 'fixture_lamp', 'set_light_state', {'result': 'ok'})], status='ok')
+        steps=[delegated('step', 'fixture_lamp', 'set_light_steady', {'result': 'ok'})], status='ok')
 
     class Model:
         async def ainvoke(self, messages):
@@ -107,7 +107,7 @@ async def test_original_delegated_reply_preserves_emotion_and_skips_composition(
     monkeypatch.setattr('cloud.agents.steward.device_replies.emit_agent_event', lambda *_a, **_k: None)
     outputs = []
     run = GraphRun('original-parent', 'session', '开灯', time.time() + 60,
-        steps=[delegated('step', 'fixture_lamp', 'set_light_state', {
+        steps=[delegated('step', 'fixture_lamp', 'set_light_steady', {
             'result': 'ok', 'reply': '这就亮了。', 'emotion': 'happy', 'reply_source': 'decision_model'})], status='ok')
     await publish_device_replies(run, context={},
         model_factory=lambda _: pytest.fail('The original final reply must be reused'),

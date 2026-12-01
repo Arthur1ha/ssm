@@ -202,7 +202,7 @@ async def game_harness(monkeypatch):
 
     def execute_physical(**kwargs):
         calls.append((kwargs["action"], deepcopy(kwargs["params"])))
-        off = kwargs["action"] == "SET_STATE" and kwargs["params"] == {"state": "OFF"}
+        off = kwargs["action"] == "TURN_OFF" and kwargs["params"] == {}
         if off and fixture.interrupt_after_off:
             drive.user_interrupt = True
         result = (fixture.physical_results.pop(0) if fixture.physical_results
@@ -211,7 +211,7 @@ async def game_harness(monkeypatch):
 
     async def invoke_blocking(callback, *args, **kwargs):
         result = callback(*args, **kwargs)
-        if (fixture.concurrent_reveal and kwargs.get("action") == "SET_COLOR"
+        if (fixture.concurrent_reveal and kwargs.get("action") == "SET_STEADY"
                 and kwargs["params"] != {"r": 0, "g": 100, "b": 255, "brightness": 160}):
             reveal_started["lamp"].set()
             await asyncio.wait_for(reveal_started["go2"].wait(), timeout=1)
@@ -224,7 +224,7 @@ async def game_harness(monkeypatch):
         assert kwargs["tool_guard"](name, arguments) is None
         if role == "lamp":
             receipt = await invoke_blocking(execute_physical,
-                action={"set_led_state": "SET_STATE", "set_led_color": "SET_COLOR"}[name],
+                action={"turn_off_led": "TURN_OFF", "set_led_steady": "SET_STEADY"}[name],
                 params=arguments, task_id=kwargs["run_id"])
         else:
             options = kwargs["execution_options"](name, arguments, "locked_action")
@@ -279,10 +279,10 @@ async def test_dog_wins_then_searches_nearby_without_metric_location_and_switche
     assert [row["event_type"] for row in search_events] == ["action", "action_result"]
     assert all(row["task_id"] == "rps_msg_test_rps_lamp" for row in search_events)
     off_indices = [index for index, call in enumerate(h.calls)
-                   if call == ("SET_STATE", {"state": "OFF"})]
+                   if call == ("TURN_OFF", {})]
     assert len(off_indices) == 1 and off_indices[0] == len(h.calls)-1
     assert h.calls[-3:] == [("go2_find_object", {"target": "桌上的智能灯"}),
-                            ("go2_sport", {"cmd": "Hello"}), ("SET_STATE", {"state": "OFF"})]
+                            ("go2_sport", {"cmd": "Hello"}), ("TURN_OFF", {})]
     gesture_events = [row for row in h.timeline
                       if row["task_id"] == "rps_msg_test_rps_switch_off_gesture"]
     assert [row["event_type"] for row in gesture_events] == ["action", "action_result"]
@@ -290,7 +290,7 @@ async def test_dog_wins_then_searches_nearby_without_metric_location_and_switche
                for row in gesture_events)
     assert gesture_events[-1]["status"] == "ok"
     assert h.timeline.index(gesture_events[-1]) < next(i for i, row in enumerate(h.timeline)
-                                                    if row.get("arguments") == {"state": "OFF"})
+                                                    if row.get("action") == "TURN_OFF" and row.get("arguments") == {})
     h.messenger.send_result.assert_called_once_with(
         "msg_test_rps", "ok", task_id="task_test_rps", reason="go2_won_lamp_off_confirmed")
     h.messenger.get_status.assert_called_with("msg_test_acceptance")
@@ -305,9 +305,9 @@ async def test_spherical_lamp_announces_confirmed_color_before_fresh_observation
     h = game_harness
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     color = {"r": 0, "g": 100, "b": 255, "brightness": 160}
-    assert h.calls[:2] == [("SET_STATE", {"state": "ON"}), ("SET_COLOR", color)]
-    assert h.calls[2][0] == "go2_observe"
-    question = h.calls[2][1]["question"]
+    assert h.calls[0] == ("SET_STEADY", color)
+    assert h.calls[1][0] == "go2_observe"
+    question = h.calls[1][1]["question"]
     assert "圆球灯" in question and "亮蓝色" in question and str(color) in question
     assert "多个无法区分" in question and "不依赖当前颜色" in question
     assert "蓝紫色球体" in question and "不是已看见的证明" in question
@@ -318,12 +318,12 @@ async def test_spherical_lamp_announces_confirmed_color_before_fresh_observation
     assert h.observations[0]["observation_after"] == cue["confirmed_at"]
     announcement = next(i for i, row in enumerate(h.timeline) if row.get("stage") == "identification")
     assert all(row["event_type"] == "action_result" and row["status"] == "ok"
-               for row in h.timeline[announcement - 2:announcement])
-    assert any(row.get("stage") == "terms_confirmed" for row in h.timeline[:announcement - 2])
+               for row in h.timeline[announcement - 1:announcement])
+    assert any(row.get("stage") == "terms_confirmed" for row in h.timeline[:announcement - 1])
     assert h.timeline[announcement + 1]["event_type"] == "observation"
 
 
-@pytest.mark.parametrize("receipts", [["accepted"], ["ok", "timeout"]])
+@pytest.mark.parametrize("receipts", [["accepted"], ["timeout"]])
 async def test_unconfirmed_identification_cannot_announce_or_observe(game_harness, receipts):
     h = game_harness
     h.config.physical_results = receipts
@@ -339,7 +339,7 @@ async def test_lamp_wins_then_model_selected_performance_without_navigation(game
     h.config.lamp_choices = ["paper"]
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert not any(name == "go2_find_object" for name, _params in h.calls)
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
     h.messenger.send_result.assert_called_once_with(
         "msg_test_rps", "ok", task_id="task_test_rps", reason="lamp_won_performance_confirmed")
     assert [params for name, params in h.calls if name == "go2_sport"] == [{"cmd": "Hello"}, {"cmd": "Dance2"}]
@@ -400,7 +400,7 @@ async def test_unconfirmed_gesture_cannot_score_advance_or_win(game_harness):
     h.config.gesture_result = "unknown"
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert not any(name == "go2_find_object" for name, _params in h.calls)
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
     assert not any(event.get("stage") == "rps_result" for event in h.timeline)
     h.messenger.send_result.assert_called_once_with(
         "msg_test_rps", "unknown", task_id="task_test_rps",
@@ -415,7 +415,7 @@ async def test_failed_or_empty_observation_keeps_public_rules_but_stops_before_t
     h.config.observation = observation
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert [phase for _role, phase, _facts in h.decisions] == ["setup", "setup", "agree", "agree", "identify"]
-    assert [name for name, _ in h.calls] == ["SET_STATE", "SET_COLOR", "go2_observe"]
+    assert [name for name, _ in h.calls] == ["SET_STEADY", "go2_observe"]
     assert h.messenger.send_result.call_args.kwargs["reason"] == "game_observation_unavailable"
 
 
@@ -426,7 +426,7 @@ async def test_unidentifiable_lamp_keeps_agreed_rules_but_never_throws(game_harn
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert [phase for _, phase, _ in h.decisions] == ["setup", "setup", "agree", "agree", "identify", "identify"]
     assert len([row for row in h.timeline if row.get("stage") == "mapping_proposal"]) == 2
-    assert [name for name, _ in h.calls] == ["SET_STATE", "SET_COLOR", "go2_observe"]
+    assert [name for name, _ in h.calls] == ["SET_STEADY", "go2_observe"]
     h.messenger.send_result.assert_called_once_with("msg_test_rps", "rejected", task_id="task_test_rps",
                                                    reason="game_target_not_visible")
 
@@ -468,7 +468,7 @@ async def test_public_mapping_is_complete_before_agreement_even_with_vague_model
     assert all(facts["target_identification"] is None for _, phase, facts in h.decisions if phase in {"setup", "agree"})
     assert all(facts["target_identification"]["target_visible"] for facts in throws)
     assert all(set(params) == {"r", "g", "b", "brightness"}
-               for name, params in h.calls if name == "SET_COLOR")
+               for name, params in h.calls if name == "SET_STEADY")
 
 
 def test_mapping_requires_all_three_readable_color_names():
@@ -510,7 +510,7 @@ async def test_both_throws_dispatch_before_either_receipt_and_score_waits_for_bo
 async def test_failed_concurrent_lamp_throw_never_scores_or_rewards(game_harness):
     h = game_harness
     h.config.concurrent_reveal = True
-    h.config.physical_results = ["ok", "ok", "unknown"]
+    h.config.physical_results = ["ok", "unknown"]
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert all(started.is_set() for started in h.reveal_started.values())
     assert not any(row.get("stage") == "rps_result" for row in h.timeline)
@@ -566,7 +566,7 @@ async def test_unconfirmed_search_keeps_dog_win_but_never_switches_off(game_harn
     h = game_harness
     h.config.search_results[0].update(patch)
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
     assert not h.switch_off_started.is_set()
     assert h.messenger.send_result.call_args.kwargs["reason"].startswith("go2_won:game_approach_unconfirmed:")
     assert any(row.get("stage") == "rps_result" and row.get("reason") == "go2_won" for row in h.timeline)
@@ -607,7 +607,7 @@ async def test_unconfirmed_symbolic_press_preserves_dog_win_without_switching_of
     h.config.switch_off_gesture_result = result
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert h.switch_off_started.is_set()
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
     assert h.messenger.send_result.call_args.kwargs["reason"] == "go2_won:game_switch_off_gesture_unconfirmed:" + result
     assert h.drive._advance_task.await_args.kwargs["result"]["game_winner"] == "go2"
     assert h.timeline[-1]["public_result"]["reason"].startswith("go2_won:")
@@ -624,7 +624,7 @@ async def test_symbolic_press_waits_for_completion_and_respects_user_interruptio
     try:
         await asyncio.wait_for(h.switch_off_started.wait(), timeout=2)
         assert not task.done()
-        assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+        assert ("TURN_OFF", {}) not in h.calls
         assert not any(row.get("stage") == "settlement" for row in h.timeline)
         h.drive.user_interrupt = interrupt
         h.switch_off_release.set()
@@ -634,7 +634,7 @@ async def test_symbolic_press_waits_for_completion_and_respects_user_interruptio
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert (("SET_STATE", {"state": "OFF"}) in h.calls) is not interrupt
+    assert (("TURN_OFF", {}) in h.calls) is not interrupt
     if interrupt:
         assert h.messenger.send_result.call_args.kwargs["reason"] == "go2_won:autonomy_interrupted_or_offline"
         h.agent.end_peer_game.assert_called_once_with("rps:msg_test_rps", preserve_output=False)
@@ -657,7 +657,7 @@ async def test_user_interruption_after_arrival_prevents_switch_off(game_harness)
     h = game_harness
     h.config.interrupt_after = "go2_find_object"
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
     assert h.messenger.send_result.call_args.kwargs["reason"] == "go2_won:autonomy_interrupted_or_offline"
     h.agent.end_peer_game.assert_called_once_with("rps:msg_test_rps", preserve_output=False)
 
@@ -761,7 +761,7 @@ async def test_finished_search_failure_keeps_its_physical_reason(game_harness, m
     assert len(transformed) == 1 and transformed[0]["final"] is True
     assert transformed[0]["reason"] == "arrival_unconfirmed"
     assert h.messenger.send_result.call_args.kwargs["reason"] == "go2_won:game_approach_unconfirmed:arrival_unconfirmed"
-    assert ("SET_STATE", {"state": "OFF"}) not in h.calls
+    assert ("TURN_OFF", {}) not in h.calls
 
 
 async def test_throw_sampling_is_independent_and_scoped_to_this_stage(monkeypatch):

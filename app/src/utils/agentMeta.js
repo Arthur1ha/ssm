@@ -81,7 +81,7 @@ function getAgentOpeningLine(agent) {
 
 // Capability labels complement the discovered Card names.
 function agentCapabilityLabel(id, fallback = '设备操作') {
-  return ({ set_light_state: '调整灯光', set_led_state: '调整灯光',
+  return ({ set_light_steady:'常亮',set_led_steady:'常亮',turn_off_led:'关灯',turn_off_light:'关灯', set_light_state: '调整灯光', set_led_state: '调整灯光',
     set_light_color: '调整灯光', set_led_color: '调整灯光', blink_led: '让灯光闪烁',
     go2_sport: '姿态动作', go2_move: '移动', go2_observe: '观察周围',
     go2_navigate_to_visible_target: '靠近目标', go2_find_object: '寻找目标',
@@ -95,7 +95,7 @@ function agentCapabilityLabel(id, fallback = '设备操作') {
     await_result: '核对执行结果', request_peer_skill: '协同处理请求',
     go2_chat: '回应当前问题', send_message: '发送消息', invoke_skill: '调用设备',
     apply_training: '应用教导', propose_training: '整理教导', list_training: '查看教导',
-    SET_COLOR:'调整灯光', SET_STATE:'调整灯光', BLINK:'让灯光闪烁', blink_light:'让灯光闪烁',
+    SET_STEADY:'常亮',TURN_OFF:'关灯',SET_COLOR:'调整灯光', SET_STATE:'调整灯光', BLINK:'让灯光闪烁', blink_light:'让灯光闪烁',
     start_activity: '安排空间活动', set_space_constraint: '记住空间里的共同要求',
     clear_space_constraints: '撤销空间里的共同要求' })[id] || fallback;
 }

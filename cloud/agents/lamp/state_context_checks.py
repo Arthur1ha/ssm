@@ -14,7 +14,7 @@ from cloud.agents.common.context import thread_id_for
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.runner import GraphRun, run_role_graph
 from cloud.agents.lamp import prompts
-from cloud.agents.lamp.tools.schemas import SetLedColor
+from cloud.agents.lamp.tools.schemas import SetLedSteady
 
 
 UNIT = "esp32_desk_led"
@@ -54,7 +54,7 @@ async def test_off_baseline_survives_successful_color_change_and_checkpoint(fact
             seen.append(context(messages))
             if len(seen) == 1:
                 return AIMessage(content="", tool_calls=[{
-                    "name": "set_led_color", "id": "warm-white",
+                    "name": "set_led_steady", "id": "warm-white",
                     "args": {"r": 255, "g": 190, "b": 125, "brightness": 180, "final": False}}])
             return AIMessage(content="暖白亮起来了。")
 
@@ -65,7 +65,7 @@ async def test_off_baseline_survives_successful_color_change_and_checkpoint(fact
     run = GraphRun("before-after", "session", "调成暖白色", time.time() + 30,
                    agent_id=UNIT, origin_kind="user_delegated")
     saver = FileCheckpointSaver(tmp_path / "checkpoints")
-    await run_role_graph(run, model=Model(), tool_schemas={"set_led_color": SetLedColor},
+    await run_role_graph(run, model=Model(), tool_schemas={"set_led_steady": SetLedSteady},
         build_messages=lambda current: prompts.decision_messages(current, agent=agent, unit_id=UNIT),
         execute=execute, checkpointer=saver, effect_ledger=FileEffectLedger(tmp_path / "effects"))
     assert seen[0]["lamp"][UNIT]["state"]["ism"] == "OFF"
@@ -102,7 +102,7 @@ def test_legacy_run_with_executed_steps_has_no_invented_baseline(facts):
     agent, physical, _ = facts
     physical.update(ism="ON", brightness=180)
     run = GraphRun("legacy", "session", "暖白", time.time() + 30,
-                   steps=[{"tool": "set_led_color", "result": {"result": "ok"}}])
+                   steps=[{"tool": "set_led_steady", "result": {"result": "ok"}}])
     data = context(prompts.decision_messages(run, agent=agent, unit_id=UNIT))
     assert data["lamp_before"]["status"] == "unknown"
     assert "values" not in data["lamp_before"]
@@ -180,7 +180,7 @@ def test_delegated_lamp_entry_dispatches_once_and_reuses_completed_run(facts, mo
         calls = 0
 
         def bind_tools(self, tools, **_kwargs):
-            color = next(item for item in tools if item["function"]["name"] == "set_led_color")
+            color = next(item for item in tools if item["function"]["name"] == "set_led_steady")
             assert "evidence_refs" in color["function"]["parameters"]["properties"]
             assert "evidence_refs" not in color["function"]["parameters"].get("required", [])
             return self
@@ -190,7 +190,7 @@ def test_delegated_lamp_entry_dispatches_once_and_reuses_completed_run(facts, mo
             data = context(messages)
             assert data["lamp_before"]["values"]["ism"] == "OFF"
             if self.calls == 1:
-                return AIMessage(content="", tool_calls=[{"name": "set_led_color", "id": "warm",
+                return AIMessage(content="", tool_calls=[{"name": "set_led_steady", "id": "warm",
                     "args": {"r": 255, "g": 190, "b": 125, "brightness": 180}}])
             assert data["lamp"][UNIT]["state"]["ism"] == "ON"
             return AIMessage(content="暖白亮起来了。")

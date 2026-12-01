@@ -66,7 +66,7 @@ function activityMemberView(card, state, membership, connected, now) {
 }
 
 function isActivityLightingAction(action) {
-  return ['set_led_state','set_led_color','blink_led'].includes(action);
+  return ['set_led_steady','turn_off_led','blink_led','set_led_state','set_led_color'].includes(action);
 }
 
 function activityMessageReceipt(event, events) {

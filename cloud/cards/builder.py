@@ -16,9 +16,8 @@ from edge.lamp_contract import BLINK_DEFAULT, FSM_VERSION
 
 # Lamp topology is projected directly from the current edge contract.
 _LED_COMMANDS = {
-    "CMD_ON": ("开灯", "SET_STATE", {"state": "ON"}),
-    "CMD_OFF": ("关灯", "SET_STATE", {"state": "OFF"}),
-    "CMD_COLOR": ("调色", "SET_COLOR", {"r": 255, "g": 200, "b": 80, "brightness": 180}),
+    "CMD_STEADY": ("常亮", "SET_STEADY", {}),
+    "CMD_OFF": ("关灯", "TURN_OFF", {}),
     "CMD_BLINK": ("闪烁", "BLINK", {"count": BLINK_DEFAULT}),
 }
 
@@ -30,9 +29,8 @@ def _current_led_transitions():
         transitions.append({"src": src, "dst": dst, "trigger": trigger,
                             "label": label, "action": action, "params": deepcopy(params),
                             "trigger_condition": f"收到{label}指令。",
-                            "graph_hidden": trigger == "CMD_COLOR",
-                            **({"training_events": ["sensor.sound_detected"]} if action == "BLINK" else {}),
-                            **({"training_fixed_params": ["state"]} if action == "SET_STATE" else {})})
+                            "graph_hidden": False,
+                            **({"training_events": ["sensor.sound_detected"]} if action == "BLINK" else {})})
     for target in BLINK_DONE_TARGETS:
         transitions.append({"src": "BLINKING", "dst": target, "trigger": "BLINK_DONE",
                             "label": "闪烁结束",
@@ -43,6 +41,7 @@ def _current_led_transitions():
 
 LED_REGION: StateRegion = {
     "state_field": "ism",
+    "control_group_by": "action",
     "states": list(LED_STATES),
     "transitions": _current_led_transitions(),
     "views": {
@@ -50,7 +49,7 @@ LED_REGION: StateRegion = {
                 "type": "light_ring"},
         "ON": {"label": "常亮", "description": "按当前颜色和亮度持续发光。",
                "type": "light_ring"},
-        "BLINKING": {"label": "闪烁", "description": "持续闪烁，直到切换为常亮或熄灭；仅指定次数时自动结束。",
+        "BLINKING": {"label": "闪烁", "description": "持续闪烁，直到常亮或关灯；仅指定次数时自动结束。",
                      "type": "light_ring"},
     },
 }
@@ -91,7 +90,7 @@ _LED_WIDGETS: list[dict] = [{
     "states": ["ON", "BLINKING"],
     "placement": "controls",
     "order": 10,
-    "action": "SET_COLOR",
+    "action": "SET_STEADY",
     "swatches": _LED_COLOR_SWATCHES,
 }]
 
@@ -101,10 +100,12 @@ def build_card_from_manifest(manifest: dict) -> AgentCard:
     unit_id = manifest.get("unit_id", "")
     capabilities = manifest.get("capabilities", [])
     actions = {cap.get("action") for cap in capabilities}
-    is_lamp = bool(actions.intersection(LAMP_SKILLS))
+    is_lamp = bool(actions.intersection(LAMP_SKILLS) or actions.intersection({"SET_STATE", "SET_COLOR"}))
     if is_lamp and manifest.get("fsm_version") != FSM_VERSION:
         raise ValueError(f"unsupported lamp fsm_version={manifest.get('fsm_version')!r} for {unit_id}; "
                          f"expected {FSM_VERSION}, update the ESP32 scripts")
+    if is_lamp and actions.intersection({"SET_STATE", "SET_COLOR"}):
+        raise ValueError("retired lamp actions require the current three-action contract")
     skills = []
     for cap in capabilities:
         action = cap.get("action")
@@ -128,7 +129,7 @@ def build_card_from_manifest(manifest: dict) -> AgentCard:
     }
     if is_lamp:
         from cloud.esp32.card import adjust_lighting_skill
-        if "SET_COLOR" in actions:
+        if "SET_STEADY" in actions:
             skills.append(adjust_lighting_skill(unit_id))
             card["widgets"] = deepcopy(_LED_WIDGETS)
         card["services"] = {"chat_endpoint": f"/api/esp32/{unit_id}/chat"}
@@ -139,6 +140,9 @@ def build_card_from_manifest(manifest: dict) -> AgentCard:
         card["state_machine"] = {"primary_region": "device", "regions": [
             {"id": "device", "label": "照明", **deepcopy(LED_REGION)},
         ]}
+        card["state_machine"]["regions"][0]["transitions"] = [
+            edge for edge in card["state_machine"]["regions"][0]["transitions"]
+            if edge.get("action") in actions or not edge.get("action") and "BLINK" in actions]
         card["modes"] = deepcopy(_LED_MODES)
         card["suggestions"] = list(_LED_SUGGESTIONS)
     from cloud.agents.common.training.catalog import declare_transition_ids

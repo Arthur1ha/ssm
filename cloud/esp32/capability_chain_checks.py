@@ -20,7 +20,7 @@ from cloud.esp32 import physical_tasks
 from cloud.esp32.card import adjust_lighting_skill, lighting_goal
 from cloud.esp32.state import ESP32State
 from cloud.esp32.tool_executor import execute_physical
-from cloud.esp32.tool_registry import LAMP_SKILLS, TOOL_DECLARATIONS, normalize_brightness, valid_lamp_params
+from cloud.esp32.tool_registry import LAMP_SKILLS, TOOL_DECLARATIONS, valid_lamp_params
 from cloud.space.execution import ExecutionContext
 from edge import ism, lamp_contract
 from edge.lamp_contract import ACTION_SCHEMAS, FSM_VERSION, capabilities
@@ -51,9 +51,9 @@ def boundary(monkeypatch, tmp_path):
                       "task_id": task_id, "session_id": ctx.session_id})
         return task_id
 
-    def run(action="SET_STATE", params=None, task_id="request_one", **kwargs):
+    def run(action="SET_STEADY", params=None, task_id="request_one", **kwargs):
         return execute_physical(state=state, unit_id=UNIT, action=action,
-                                params={"state": "ON"} if params is None else params,
+                                params={} if params is None else params,
                                 context=context, dispatch=dispatch,
                                 task_id=task_id, card=card(), wait=False, **kwargs)
 
@@ -90,7 +90,7 @@ def test_parameter_change_propagates_to_card_model_and_receiver(monkeypatch):
         model(count=8)
 
 
-@pytest.mark.parametrize("version", [None, 1, 2])
+@pytest.mark.parametrize("version", [None, 1, 2, 3])
 def test_old_firmware_is_not_advertised(version):
     with pytest.raises(ValueError, match="unsupported lamp fsm_version"):
         build_card_from_manifest({"unit_id": UNIT, "name": "灯", "agent_type": "actuator",
@@ -121,7 +121,7 @@ def test_semantic_goal_receiver_uses_public_contract():
 def test_retries_read_original_record_and_different_parameters_reject(boundary):
     assert boundary.run()["result"] == "accepted"
     assert boundary.run()["result"] == "unknown"
-    assert boundary.run(params={"state": "OFF"})["error"] == "physical_task_id_conflict"
+    assert boundary.run(params={"brightness": 100})["error"] == "physical_task_id_conflict"
     assert len(boundary.calls) == 1
     physical_tasks.record_result("request_one", UNIT, {"result": "ok"})
     assert boundary.run()["result"] == "ok"
@@ -131,10 +131,11 @@ def test_retries_read_original_record_and_different_parameters_reject(boundary):
 
 def test_omitted_brightness_is_stable_across_retry(boundary):
     params = {"r": 20, "g": 30, "b": 40}
-    assert boundary.run("SET_COLOR", params)["result"] == "accepted"
-    assert boundary.calls[0]["params"]["brightness"] == 120
+    assert boundary.run("SET_STEADY", params)["result"] == "accepted"
+    assert boundary.calls[0]["params"] == params
+    # Firmware owns omitted-value restoration; a cloud snapshot is not a default.
     boundary.state.on_agent_msg(UNIT, "state", {"ism": "ON", "brightness": 220})
-    assert boundary.run("SET_COLOR", params)["result"] == "unknown"
+    assert boundary.run("SET_STEADY", params)["result"] == "unknown"
     assert len(boundary.calls) == 1
 
 
@@ -164,8 +165,8 @@ def test_publish_failure_stays_unknown_and_does_not_replay(boundary):
         raise OSError("connection lost after publish")
 
     for _ in range(2):
-        result = execute_physical(state=boundary.state, unit_id=UNIT, action="SET_STATE",
-                                  params={"state": "ON"}, context=boundary.context,
+        result = execute_physical(state=boundary.state, unit_id=UNIT, action="SET_STEADY",
+                                  params={}, context=boundary.context,
                                   dispatch=lost_publish, task_id="lost", card=card(), wait=False)
         assert result["result"] == "unknown"
     assert calls == ["lost"]
@@ -283,7 +284,7 @@ def test_waiting_blink_does_not_block_a_user_stop(boundary, monkeypatch):
     worker.start()
     try:
         assert waiting.wait(1)
-        assert boundary.run(params={"state": "OFF"}, task_id="stop")["result"] == "accepted"
+        assert boundary.run("TURN_OFF", {}, task_id="stop")["result"] == "accepted"
         cancelled.set()
     finally:
         worker.join(3)
@@ -412,19 +413,19 @@ def edge_pixels(edge_lamp, monkeypatch):
 def test_color_output_limit_keeps_mixed_colors_distinct(edge_pixels, rgb, brightness, expected):
     lamp = edge_pixels
     params = dict(zip(("r", "g", "b"), rgb), brightness=brightness)
-    lamp.command("color", "SET_COLOR", params)
+    lamp.command("color", "SET_STEADY", params)
     assert lamp.pixels[-1] == (expected, expected)
-    assert lamp.bridge._last_led_snapshot == ("ON", *rgb, brightness)
+    assert lamp.bridge._last_led_snapshot[:5] == ("ON", *rgb, brightness)
     assert lamp.events[-1][1]["result"] == "ok"
-    lamp.command("off", "SET_STATE", {"state": "OFF"})
+    lamp.command("off", "TURN_OFF", {})
     assert lamp.pixels[-1] == ((0, 0, 0),) * 2
-    lamp.command("on", "SET_STATE", {"state": "ON"})
+    lamp.command("on", "SET_STEADY", {})
     assert lamp.pixels[-1] == (expected, expected)
 
 
 def test_blink_output_limit_keeps_color_on_every_tick_and_restores(edge_pixels):
     lamp = edge_pixels
-    lamp.command("color", "SET_COLOR", {"r": 32, "g": 128, "b": 255, "brightness": 255})
+    lamp.command("color", "SET_STEADY", {"r": 32, "g": 128, "b": 255, "brightness": 255})
     lamp.command("blink", "BLINK", {"r": 255, "g": 128, "b": 32, "count": 2})
     assert lamp.pixels[-1] == ((30, 15, 4),) * 2
     lamp.tick()
@@ -433,37 +434,39 @@ def test_blink_output_limit_keeps_color_on_every_tick_and_restores(edge_pixels):
     assert lamp.pixels[-1] == ((30, 15, 4),) * 2
     lamp.tick()
     assert lamp.pixels[-1] == ((4, 15, 30),) * 2
-    assert lamp.bridge._last_led_snapshot == ("ON", 32, 128, 255, 255)
+    assert lamp.bridge._last_led_snapshot[:5] == ("ON", 32, 128, 255, 255)
     assert lamp.events[-1][1]["result"] == "ok"
 
 
 def test_color_from_dark_lights_requested_rgb_and_retains_it_when_reopened(edge_lamp):
     lamp = edge_lamp
     requested = {"r": 160, "g": 40, "b": 220}
-    params = normalize_brightness("SET_COLOR", requested, {"ism": "OFF", "brightness": 0})
-    lamp.command("color", "SET_COLOR", params)
-    assert lamp.bridge._last_led_snapshot == ("ON", 160, 40, 220, lamp_contract.DEFAULT_ON_BRIGHTNESS)
+    params = requested
+    lamp.command("color", "SET_STEADY", params)
+    assert lamp.bridge._last_led_snapshot[:5] == ("ON", 160, 40, 220, lamp_contract.DEFAULT_ON_BRIGHTNESS)
     assert lamp.events[-1][1]["result"] == "ok"
-    lamp.command("off", "SET_STATE", {"state": "OFF"})
-    lamp.command("on", "SET_STATE", {"state": "ON"})
-    assert lamp.bridge._last_led_snapshot == ("ON", 160, 40, 220, lamp_contract.DEFAULT_ON_BRIGHTNESS)
+    lamp.command("off", "TURN_OFF", {})
+    lamp.command("on", "SET_STEADY", {})
+    assert lamp.bridge._last_led_snapshot[:5] == ("ON", 160, 40, 220, lamp_contract.DEFAULT_ON_BRIGHTNESS)
 
 
-def test_color_keeps_existing_brightness_and_explicit_zero(edge_lamp):
-    requested = {"r": 160, "g": 40, "b": 220}
-    current = {"ism": "ON", "brightness": 120}
-    assert normalize_brightness("SET_COLOR", requested, current)["brightness"] == 120
-    # Explicit values also include defaults supplied by confirmed teachings.
-    params = {**requested, "brightness": 0}
-    assert normalize_brightness("SET_COLOR", params, current) == params
-    edge_lamp.command("explicit_zero", "SET_COLOR", params)
-    assert edge_lamp.bridge._last_led_snapshot == ("OFF", 0, 0, 0, 0)
+def test_steady_omitted_values_retain_firmware_memory_across_power_and_blink(edge_lamp):
+    requested = {"r": 160, "g": 40, "b": 220, "brightness": 120}
+    edge_lamp.command("first", "SET_STEADY", requested)
+    edge_lamp.command("off", "TURN_OFF", {})
+    edge_lamp.command("restore", "SET_STEADY", {})
+    assert edge_lamp.bridge._last_led_snapshot[:5] == ("ON", 160, 40, 220, 120)
+    edge_lamp.command("blink", "BLINK", {"r": 255, "g": 255, "b": 0})
+    edge_lamp.command("restore_after_blink", "SET_STEADY", {})
+    assert edge_lamp.bridge._last_led_snapshot[:5] == ("ON", 160, 40, 220, 120)
+    edge_lamp.command("color_only", "SET_STEADY", {"r": 20, "g": 30, "b": 40})
+    assert edge_lamp.bridge._last_led_snapshot[:5] == ("ON", 20, 30, 40, 120)
 
 
 @pytest.mark.parametrize("action,params,target", [
-    ("SET_STATE", {"state": "OFF"}, "OFF"),
-    ("SET_STATE", {"state": "ON"}, "ON"),
-    ("SET_COLOR", {"r": 20, "g": 30, "b": 40}, "ON"),
+    ("TURN_OFF", {}, "OFF"),
+    ("SET_STEADY", {}, "ON"),
+    ("SET_STEADY", {"r": 20, "g": 30, "b": 40}, "ON"),
 ])
 def test_continuous_blink_survives_ticks_and_stops_only_on_new_command(edge_lamp, action, params, target):
     lamp = edge_lamp
@@ -501,3 +504,49 @@ def test_explicit_blink_cycles_still_wait_for_real_completion(edge_lamp, count):
     lamp.tick()
     assert lamp.machine.state == "OFF" and not lamp.driver._blinking
     assert lamp.events[-1][1]["result"] == "ok"
+
+
+@pytest.mark.parametrize("params", [
+    {"r": 255}, {"r": 1, "g": 2}, {"r": 0, "g": 0, "b": 0},
+    {"brightness": 0}, {"brightness": True}, {"state": "ON"},
+])
+def test_steady_invalid_output_is_rejected_before_reservation_or_dispatch(boundary, params):
+    assert not valid_lamp_params("SET_STEADY", params)
+    with pytest.raises(ValidationError):
+        visible_schemas(lighting_only=True)["set_led_steady"](**params)
+    result = boundary.run("SET_STEADY", params)
+    assert result["result"] == "rejected"
+    assert not boundary.calls
+    assert physical_tasks.get("request_one", unit_id=UNIT, session_id="session_one") is None
+
+
+def test_only_three_physical_actions_and_exact_source_transitions_are_declared():
+    current = card()
+    assert set(LAMP_SKILLS) == {"SET_STEADY", "TURN_OFF", "BLINK"}
+    assert {action: spec["name"] for action, spec in LAMP_SKILLS.items()} == {
+        "SET_STEADY": "常亮", "TURN_OFF": "关灯", "BLINK": "闪烁"}
+    region = current["state_machine"]["regions"][0]
+    assert region["control_group_by"] == "action"
+    commands = [edge for edge in region["transitions"] if edge.get("action")]
+    assert len(commands) == 9
+    destinations = {"SET_STEADY": "ON", "TURN_OFF": "OFF", "BLINK": "BLINKING"}
+    for src in region["states"]:
+        outgoing = [edge for edge in commands if edge["src"] == src]
+        assert {edge["action"]: edge["dst"] for edge in outgoing} == destinations
+        assert all(not edge["params"] for edge in outgoing if edge["action"] != "BLINK")
+    model = visible_schemas(lighting_only=True)["set_led_steady"]
+    assert model().model_dump(exclude_none=True) == {}
+    assert model(brightness=80).brightness == 80
+    assert model(r=0,g=80,b=0).g == 80
+    assert model.model_json_schema()["dependentRequired"] == ACTION_SCHEMAS["SET_STEADY"]["dependentRequired"]
+    assert model.model_json_schema()["not"] == ACTION_SCHEMAS["SET_STEADY"]["not"]
+
+
+@pytest.mark.parametrize("action", ["SET_STATE", "SET_COLOR"])
+def test_retired_lamp_actions_are_rejected_not_remapped(boundary, action):
+    result = boundary.run(action, {})
+    assert result["result"] == "rejected"
+    assert not boundary.calls
+    with pytest.raises(ValueError, match="retired lamp actions"):
+        build_card_from_manifest({"unit_id": UNIT,"name":"灯","agent_type":"actuator",
+            "firmware_ver":"0.4.0","fsm_version":FSM_VERSION,"capabilities":[{"action":action}]})

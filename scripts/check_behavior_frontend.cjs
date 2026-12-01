@@ -18,7 +18,7 @@ from edge.lamp_contract import FSM_VERSION
 dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring','firmware_ver':'0.3.0',
     'agent_type':'actuator','fsm_version':FSM_VERSION,
-    'capabilities':[{'action':'SET_COLOR'},{'action':'SET_STATE'},{'action':'BLINK'}]})
+    'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
 print(json.dumps({key:{'card':card,'catalog':catalog_for(card)} for key,card in [('go2',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
 const compile = file => transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code;
@@ -31,7 +31,7 @@ const html = fs.readFileSync('app/index.html','utf8');
   verbose('Browser launched');
   try {
     const page = await browser.newPage();
-    page.setDefaultTimeout(10000);
+    page.setDefaultTimeout(30000);
     const errors=[];
     page.on('pageerror',error=>{errors.push(error.message);console.error('Workspace:',error.message);});
     page.on('console',message=>{if(message.type()==='error' && !message.text().startsWith('Failed to load resource:'))console.error('Browser:',message.text());});
@@ -135,7 +135,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         __key=key;
         const card={...__fixtures[key].card,_online:true};
         __root.render(React.createElement(FsmDevicePage,{key,unitId:card.unit_id,device:card,
-          liveState:{state:key==='go2'?__state:{ism:'OFF',ts:Date.now()/1000}},actor:'admin',sessionId:'workspace-test',onBack(){}}));
+          liveState:{state:key==='go2'?__state:(window.__lampState || {ism:'OFF',ts:Date.now()/1000})},actor:'admin',sessionId:'workspace-test',onBack(){}}));
       };
       __render();
       window.__heartbeat=setInterval(()=>{
@@ -168,6 +168,40 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.equal(await page.$$eval('[data-direct-control]',nodes=>nodes.some(node=>node.textContent.includes('紧急制停'))),false,
       'Safety commands must not enter the board action groups');
     console.log('PASS: real product loader, no feedback cards or collapsed parameters, independent stop and no entry side effects.');
+    if(process.argv.includes('--lamp')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
+      await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-direct-control]').length===3);
+      assert.deepEqual(await page.$$eval('[data-capability-tab="actions"]',rows=>rows.map(row=>row.textContent)),['动作']);
+      assert.deepEqual(await page.$$eval('[data-direct-control] [data-field="action"]',rows=>rows.map(row=>row.selectedOptions[0].textContent).sort()),['关灯','常亮','闪烁'].sort());
+      const steady='[data-control-action="SET_STEADY"]';
+      assert.deepEqual(await page.$$eval(`${steady} input`,rows=>rows.map(row=>row.value)),['','','','']);
+      for(const field of ['r','g','b'])await page.type(`${steady} [data-field="${field}"]`,'0');
+      assert.equal(await page.$eval(`${steady} .behavior-execute`,node=>node.disabled),true,'Black steady output cannot masquerade as ON');
+      await page.click(`${steady} [data-field="b"]`,{clickCount:3});await page.keyboard.press('Backspace');await page.type(`${steady} [data-field="b"]`,'50');
+      assert.equal(await page.$eval(`${steady} .behavior-execute`,node=>node.disabled),false);
+      await page.type(`${steady} [data-field="brightness"]`,'0');
+      assert.equal(await page.$eval(`${steady} .behavior-execute`,node=>node.disabled),true);
+      for(const field of ['r','g','b','brightness']){await page.click(`${steady} [data-field="${field}"]`,{clickCount:3});await page.keyboard.press('Backspace');}
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Parameter editing cannot emit a command');
+      for(const value of ['OFF','ON','BLINKING']) {
+        await page.evaluate(value=>{window.__lampState={ism:value,ts:Date.now()/1000};__render('lamp');},value);
+        await page.waitForFunction(value=>[...document.querySelectorAll('[data-direct-control]')].every(node=>node.dataset.controlSource===value),{},value);
+        for(const action of ['SET_STEADY','TURN_OFF','BLINK']) {
+          const selector=`[data-control-action="${action}"]`;
+          const before=await page.evaluate(()=>__writes.length);
+          await page.waitForSelector(`${selector} .behavior-execute:not([disabled])`);
+          await page.click(`${selector} .behavior-execute`);
+          await page.waitForFunction(before=>__writes.length>before,{},before);
+          assert.deepEqual(await page.evaluate(()=>__writes.at(-1).body),{action,params:action==='BLINK'?{count:0}:{}},'The UI sends only the three canonical physical actions');
+          assert.equal(await page.$eval(selector,node=>node.dataset.controlSource),value,'An accepted command cannot invent the measured state');
+        }
+      }
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'lamp-three-actions.png')});}
+      assert.deepEqual(errors,[]);
+      console.log('PASS: exactly three lamp actions, complete source-dependent transitions, inherited steady values, schema validation and canonical physical dispatch.');
+      return;
+    }
     if(process.argv.includes('--library')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{
@@ -410,7 +444,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
       await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-behavior-node]').length===3);
       const color=fixture.lamp.card.state_machine.regions.flatMap(region=>region.transitions)
-        .find(edge=>edge.action==='SET_COLOR' && edge.src==='OFF');
+        .find(edge=>edge.action==='SET_STEADY' && edge.src==='OFF');
       const control=await page.evaluate(id=>{
         const graph=BehaviorDraft.baseGraph(__fixtures.lamp.card,__fixtures.lamp.catalog);
         const edge=graph.edges.find(edge=>edge.alternatives?.some(option=>option.id===id));
@@ -429,8 +463,8 @@ const html = fs.readFileSync('app/index.html','utf8');
         JSON.stringify(await page.$eval(colorCard,node=>({title:node.querySelector('.behavior-execute').title,
           inputs:[...node.querySelectorAll('input')].map(input=>({field:input.dataset.field,value:input.value})),rect:node.getBoundingClientRect().toJSON()}))));
       await page.click(`${colorCard} .behavior-execute`);
-      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_COLOR'));
-      const params=await page.evaluate(()=>__writes.find(write=>write.body?.action==='SET_COLOR').body.params);
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_STEADY'));
+      const params=await page.evaluate(()=>__writes.find(write=>write.body?.action==='SET_STEADY').body.params);
       assert.equal(params.r,10);assert.equal(params.g,20);assert.equal(params.b,30);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior' || write.url.includes('/board/proposals'))),false);
       assert.deepEqual(errors,[]);
@@ -549,7 +583,7 @@ const html = fs.readFileSync('app/index.html','utf8');
     if(process.argv.includes('--surfaces')) {
       const directory=process.env.SCREENSHOT_DIR;
       if(directory)fs.mkdirSync(directory,{recursive:true});
-      for(const [width,height] of [[1440,1000],[390,844]]) {
+      for(const [width,height] of [[1920,1080],[1440,1000],[1366,600],[1366,420],[1200,800],[1024,768],[390,844],[320,568]]) {
         await page.setViewport({width,height});
         const deviceFrames=[];
         for(const key of ['go2','lamp']) {
@@ -565,11 +599,13 @@ const html = fs.readFileSync('app/index.html','utf8');
             throw error;
           }
           const frame=await page.evaluate(()=>{
-            const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {left:r.left,width:r.width,bottom:r.bottom};};
+            const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,bottom:r.bottom,right:r.right};};
             const transform=new DOMMatrix(getComputedStyle(document.querySelector('.behavior-board__world')).transform);
             const eventCards=[...document.querySelectorAll('[data-behavior-edge]')];
             const ports=eventCards.map(card=>card.querySelectorAll('[data-behavior-event-port]').length);
-            return {body:rect('.device-page__body'),header:parseFloat(getComputedStyle(document.querySelector('.device-page__header')).paddingLeft),
+            return {body:rect('.device-page__body'),board:rect('.device-state-workspace'),chat:rect('.device-page__chat'),
+              shelfPadding:parseFloat(getComputedStyle(document.querySelector('.behavior-shelf')).paddingLeft),
+              header:parseFloat(getComputedStyle(document.querySelector('.device-page__header')).paddingLeft),
               input:rect('.chat-input'),inputPadding:parseFloat(getComputedStyle(document.querySelector('.chat-input')).paddingLeft),
               scale:transform.a,font:parseFloat(getComputedStyle(document.querySelector('.behavior-state__label')).fontSize)*transform.a,ports};
           });
@@ -580,7 +616,12 @@ const html = fs.readFileSync('app/index.html','utf8');
           assert.deepEqual(await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.querySelectorAll('[data-port-kind="state"]').length)),Array(key==='go2'?4:3).fill(4));
           const writablePorts=await page.$$eval('[data-behavior-edge]:not(.behavior-transition--observation)',rows=>rows.map(row=>row.querySelectorAll('[data-behavior-event-port]').length));
           assert(writablePorts.every(count=>count===2),'Every editable event card must have two explicit connection ports');
-          assert(frame.input.bottom<=height+1,'The shared input must stay inside the viewport');
+          assert(frame.input.bottom<=height+1,`The shared input must stay inside the viewport (${key} ${width}x${height}, bottom=${frame.input.bottom})`);
+          assert(Math.abs(frame.body.width-Math.min(width,1600))<1,'The workspace must follow the prototype width, up to 1600px');
+          assert(frame.shelfPadding<=32,'Nested workspace gutters must not grow with outer page margins');
+          assert(frame.chat.top>=frame.board.bottom-1,'The board must stay above chat, as in the prototype');
+          assert(Math.abs(frame.chat.width-frame.body.width)<1,'Chat must use the full workspace width');
+          assert(Math.abs(frame.header-frame.body.left-frame.inputPadding)<1,'The header and full-width composer must share the prototype gutter');
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
           deviceFrames.push(frame);
           if(directory)await page.screenshot({path:path.join(directory,`${key}-${width}.png`)});
@@ -591,13 +632,13 @@ const html = fs.readFileSync('app/index.html','utf8');
           React.createElement(ChatPanel,{messages:[],onSend(){},inputAvatar:React.createElement(CompanionAvatar,{unitId:'steward',size:48})}))));
         await page.waitForSelector('.space-page > .chat-panel');
         const home=await page.evaluate(()=>({width:document.querySelector('.space-page > .chat-panel').getBoundingClientRect().width,
+          content:document.querySelector('.chat-panel__content').getBoundingClientRect().width,
+          input:document.querySelector('.chat-input').getBoundingClientRect().width,
           header:parseFloat(getComputedStyle(document.querySelector('.space-header')).paddingLeft),
           inputPadding:parseFloat(getComputedStyle(document.querySelector('.chat-input')).paddingLeft)}));
-        for(const frame of deviceFrames) {
-          assert(Math.abs(frame.body.width-home.width)<1,'Device and home pages must share one content width');
-          assert(Math.abs(frame.header-home.header)<1,'Device and home headers must share one gutter');
-          assert.equal(frame.inputPadding,home.inputPadding,'Every conversation must share the same input gutter');
-        }
+        assert.equal(home.width,width,'The home frame must fill the window independently of the device workspace');
+        assert.equal(home.content,Math.min(width,1120),'Home conversation must expand with the window up to its reading limit');
+        assert.equal(home.input,home.content,'The home composer must align with conversation content');
         if(directory)await page.screenshot({path:path.join(directory,`home-${width}.png`)});
       }
       assert.deepEqual(errors,[]);

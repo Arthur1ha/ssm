@@ -28,7 +28,7 @@ def test_manifest_preserves_identity_transport_and_public_skills():
     assert card["tags"] == ["lighting", "ambiance"]
     assert card["transport"] == {"kind": "mqtt", "task_topic": "ssm/task/esp32_desk_led/{task_id}"}
     assert {skill["id"] for skill in card["skills"]} == {
-        "set_light_state", "set_light_color", "blink_light", "adjust_lighting"}
+        "set_light_steady", "turn_off_light", "blink_light", "adjust_lighting"}
     for capability in capabilities():
         skill = next(s for s in card["skills"] if s["invoke"]["action"] == capability["action"])
         assert skill["params_schema"] == capability["params_schema"]
@@ -59,7 +59,7 @@ def test_unknown_actions_are_not_advertised():
     assert build_card_from_manifest(manifest) == build_card_from_manifest(LED_MANIFEST)
 
 
-@pytest.mark.parametrize("version", [None, 1, 2])
+@pytest.mark.parametrize("version", [None, 1, 2, 3])
 def test_retired_lamp_firmware_is_rejected(version):
     with pytest.raises(ValueError, match="unsupported lamp fsm_version"):
         build_card_from_manifest({**LED_MANIFEST, "fsm_version": version})
@@ -69,12 +69,12 @@ def test_manifest_replaces_the_previous_declaration():
     registry = CardRegistry()
     topic = "ssm/agents/esp32_desk_led/manifest"
     registry.handle_message(topic, json.dumps(LED_MANIFEST))
-    updated = {**LED_MANIFEST, "name": "updated", "capabilities": [{"action": "SET_STATE"}]}
+    updated = {**LED_MANIFEST, "name": "updated", "capabilities": [{"action": "SET_STEADY"}]}
     registry.handle_message(topic, json.dumps(updated))
     card = registry.get_static_card("esp32_desk_led")
     assert card["name"] == "updated"
-    assert [s["id"] for s in card["skills"]] == ["set_light_state"]
-    assert "widgets" not in card
+    assert [s["id"] for s in card["skills"]] == ["set_light_steady", "adjust_lighting"]
+    assert card["widgets"][0]["action"] == "SET_STEADY"
 
 
 def test_self_described_card_has_no_legacy_fallback():

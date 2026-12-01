@@ -15,7 +15,7 @@ class _Cards:
         return ({
             "esp32_desk_led": {"unit_id": "esp32_desk_led", "device_id": "esp32_desk",
                                  "agent_type": "actuator", "online": True,
-                                 "skills": [{"id": "set_light_state"}],
+                                 "skills": [{"id": "set_light_steady"}],
                                  "state": {"ts": 1000, "ism": "ON"}},
             "go2": {"unit_id": "go2", "device_id": "go2", "agent_type": "robot",
                     "online": True, "skills": [{"id": "go2_sport"}],

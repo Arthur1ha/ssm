@@ -141,7 +141,7 @@ def test_dispatch_marks_busy_before_a_fast_result_can_return(agent, api_boundary
         agent._state.store_task_result(payload['task_id'], {'result': 'ok'})
 
     monkeypatch.setattr(intents, '_mqtt_publish', publish)
-    task_id = intents._dispatch_mqtt_task('esp32_desk_led', 'SET_STATE', {'state': 'ON'},
+    task_id = intents._dispatch_mqtt_task('esp32_desk_led', 'SET_STEADY', {},
                                         {'session_id': 'test', 'actor': 'admin'})
     assert task_id.startswith('task_')
     assert not agent.is_busy_for_game()
@@ -181,7 +181,7 @@ def test_direct_mqtt_loopback_tracks_only_the_lamp(agent, api_boundary, monkeypa
     if evicted:
         from cloud.esp32 import physical_tasks
         physical_tasks.reserve(task_id, unit_id='esp32_desk_led', session_id='test',
-                               action='SET_STATE', params={'state': 'ON'})
+                               action='SET_STEADY', params={})
         physical_tasks.record_result(task_id, 'esp32_desk_led', {'result': 'ok'})
         for index in range(300):
             agent._state.store_task_result(str(index), {'result': 'ok'})
@@ -202,7 +202,7 @@ def test_device_query_release_requires_original_task_ownership(agent, api_bounda
     monkeypatch.setattr(main, 'emit_agent_event', lambda *_args, **_kw: None)
     task_id = 'task_' + 'b' * 32
     physical_tasks.reserve(task_id, unit_id='esp32_desk_led', session_id='owner',
-                           action='SET_STATE', params={'state': 'ON'})
+                           action='SET_STEADY', params={})
     agent._state.mark_task_pending(task_id)
     result = {'task_id': task_id, 'unit_id': 'esp32_desk_led', 'session_id': 'wrong',
               'result': 'unknown', 'error': 'receipt_unavailable', 'execution_active': False}

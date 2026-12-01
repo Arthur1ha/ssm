@@ -49,4 +49,8 @@ def permits_skill(target: str, skill_id: str, params: dict, origin: str, *,
         return delegated and isinstance(params.get("goal"), str) and bool(params["goal"].strip())
     if skill_id == "blink_light":
         return delegated
-    return skill_id == "set_light_state" and params.get("state") in {"ON", "OFF"}
+    if skill_id in {"set_light_steady", "turn_off_light"}:
+        from edge.lamp_contract import valid_params
+        action = "SET_STEADY" if skill_id == "set_light_steady" else "TURN_OFF"
+        return valid_params(action, params) and (delegated or not params)
+    return False

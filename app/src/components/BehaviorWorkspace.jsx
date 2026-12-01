@@ -133,6 +133,8 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
     const sourcePort=item.sourcePort || saved?.sourcePort || (sourceNode?facing(sourceNode,input):'bottom');
     const targetPort=item.targetPort || saved?.targetPort || (targetNode?facing(targetNode,output):'top');
     const geometry={id:item.id,x,y,width,height,sourceNode,targetNode,index,left,right,input,output,inputSide,outputSide,sourcePort,targetPort,measured:!!measured};
+    if(item.sources && !item.editing)geometry.sourceBranches=item.sources.map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean)
+      .map(node=>({id:item.id+':from:'+node.id,sourceNode:node,sourcePort:node.x>x?'left':'right'}));
     cache.cards.set(item.id,{x,y,width,height,sourcePort,targetPort,inputSide,outputSide,measured:!!measured});
     if(item.position && !saved)occupied.push(geometry);
     return geometry;
@@ -149,8 +151,9 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
   });
   const boxes=[...nodeBoxes,...cards],tasks=[],used=[],routeIds=new Set();
   const slotGroups=new Map();
-  for(const geometry of [...cards,...links]){
+  for(const geometry of [...cards,...cards.flatMap(item=>item.sourceBranches || []),...links]){
     for(const role of ['source','target']){
+      if(role==='source' && geometry.sourceBranches)continue;
       const node=geometry[role+'Node'];if(!node)continue;
       const key=node.id+':'+geometry[role+'Port'];
       if(!slotGroups.has(key))slotGroups.set(key,[]);slotGroups.get(key).push({geometry,role});
@@ -175,7 +178,9 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
   for(const geometry of cards){
     geometry.segments=[];
     const item=graph.edges.find(row=>row.id===geometry.id),{sourceNode,targetNode,input,output}=geometry;
-    if(sourceNode)add(geometry,point(sourceNode,geometry.sourcePort,geometry.sourceOffset),geometry.sourcePort,input,geometry.inputSide,[sourceNode.id]);
+    if(geometry.sourceBranches)for(const branch of geometry.sourceBranches)
+      add(geometry,point(branch.sourceNode,branch.sourcePort,branch.sourceOffset),branch.sourcePort,input,geometry.inputSide,[branch.sourceNode.id]);
+    else if(sourceNode)add(geometry,point(sourceNode,geometry.sourcePort,geometry.sourceOffset),geometry.sourcePort,input,geometry.inputSide,[sourceNode.id]);
     const routeNodes=[...(item.via || []).map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean),...(targetNode?[targetNode]:[])];
     let previous=output,previousSide=geometry.outputSide,previousNode=null;
     routeNodes.forEach((node,index)=>{
@@ -211,7 +216,9 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
   const structural=signature(original.definition)!==signature(definition);
   const nodes=[...graph.nodes],oldPath=[original.source,...(original.via || []),original.target]
     .map(nodeId=>nodes.find(node=>node.id===nodeId)).filter(Boolean);
-  const source=nodes.find(node=>node.id===original.source);
+  const firstSpec=B.stepEdges(definition.steps?.[0],catalog)[0];
+  const source=original.sources?nodes.find(node=>node.field===firstSpec?.state_field && node.value===firstSpec?.src)
+    :nodes.find(node=>node.id===original.source);
   const findState=(state,near)=>{
     if(!state)return null;
     let node=oldPath.find(row=>row.field===state.field && row.value===state.value)
@@ -231,7 +238,7 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
     // completes only after the executor confirms its stable completion state.
     completionTarget=findState(B.stepEnd(definition.steps[definition.steps.length-1],catalog),source)?.id || target;
   }
-  const edited={...original,definition:B.copy(definition),target,via,completionTarget,
+  const edited={...original,source:source?.id || original.source,sources:undefined,definition:B.copy(definition),target,via,completionTarget,
     editing:true,dirty:true,base:false,
     ...(graph.kind==='base' && !original.editing?{controlOriginal:B.copy(original)}:{})};
   const edges=graph.edges.map(item=>item.id===id?edited:item);
@@ -251,6 +258,12 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const compactBase=next=>{
     if(next.kind!=='base')return next;
     const nodes=next.nodes.map(node=>({...node}));
+    if(next.edges.some(item=>item.sources)) {
+      nodes.forEach((node,index)=>{node.x=900;node.y=110+index*200;});
+      return {...next,nodes,edges:next.edges.map(item=>item.sources && !item.editing ? {...item,
+        position:item.position || {x:160,y:(nodes.find(node=>node.id===item.target)?.y || 110)-22},
+        inputSide:item.inputSide || 'left',outputSide:item.outputSide || 'right',targetPort:item.targetPort || 'left'}:item)};
+    }
     const degree=node=>next.edges.filter(item=>item.source!==item.target && (item.source===node.id || item.target===node.id)).length;
     const hub=[...nodes].sort((a,b)=>degree(b)-degree(a))[0];
     if(hub){
@@ -517,7 +530,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     // Selection changes only selection, never the camera or inline block size.
     manualView.current=true;
     setSelected(item.id);setMenu(null);
-    const first=item.definition?.steps?.[0]?.transition_ids?.[0];
+    const definition=item.sources?B.baseControlChoice(item,liveState)?.definition:item.definition;
+    const first=definition?.steps?.[0]?.transition_ids?.[0];
     callbacks.current.onSelection?.({id:first,transition_id:first,teaching_id:item.teaching_id,proposal_id:item.proposal_id});
   };
   const updateEdge=(id,update)=>changeGraph(previous=>{
@@ -545,7 +559,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(existing){updateDefinition(existing.id,B.appendStep(existing.definition,material,material.params,catalog));return;}
     const step=B.compatibleStep(material,B.admissionState(node),material.params);
     if(!step)throw new Error('这个状态不能执行所选动作，请选择兼容的状态。');
-    const related=current.kind==='base' && current.edges.find(item=>item.source===node.id && !item.editing
+    const related=current.kind==='base' && current.edges.find(item=>(item.sources || [item.source]).includes(node.id) && !item.editing
       && item.alternatives?.some(choice=>step.transition_ids.includes(choice.controlSpec?.id)));
     if(related){updateDefinition(related.id,B.definitionFor([step]));return;}
     remember();
@@ -571,8 +585,13 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       if(material.kind==='state') {
         changeGraph(previous=>{previous.nodes.push({...B.copy(material),id:uid('state'),x:point.x,y:point.y,loose:true});return previous;});
       } else if(target?.edge) {
-        const current=graphRef.current.edges.find(row=>row.id===target.edge);
+        let current=graphRef.current.edges.find(row=>row.id===target.edge);
         if(!current)return;
+        if(current.sources) {
+          const choice=B.baseControlChoice(current,liveState);
+          if(!choice)throw new Error('等待设备同步当前状态。');
+          current={...current,...choice,id:current.id};
+        }
         if(current.readOnly)throw new Error('这是设备反馈，请选择可编排的动作转换。');
         if(current.controlTransition && !current.definition && material.kind==='event')throw new Error('这项控制不能添加触发事件，请先选择可编排动作。');
         let definition;
@@ -655,7 +674,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       if(!structural && !options.length){setError('这两个状态之间没有可编排的合法转换。');return;}
       if(current.kind==='base'){
         const spec=options[0];if(spec){
-          const existing=current.edges.find(item=>item.source===from.id && item.target===to.id && !item.editing
+          const existing=current.edges.find(item=>(item.sources || [item.source]).includes(from.id) && item.target===to.id && !item.editing
             && item.alternatives?.some(choice=>choice.controlSpec?.id===spec.id));
           if(existing)updateDefinition(existing.id,B.definitionFor([B.stepFor(spec)]));
           else{remember();const id=uid('edge');setGraph({...current,dirty:true,edges:[...current.edges,{id,
@@ -900,7 +919,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     manualView.current=true;
     setGraph(previous=>({...previous,edges:previous.edges.map(edge=>edge.id===item.id?
       {...edge,...next,id:edge.id,name:next.label,source:edge.source,target:edge.target,base:true,dirty:false,
-        alternatives:edge.alternatives.map(option=>option.id===next.id?next:option)}:edge)}));
+        alternatives:edge.alternatives.map(option=>option.id===next.id?next:edge.sources?{...option,controlParams:B.copy(params),
+          definition:option.controlSpec?.trainable?B.definitionFor([B.stepFor(option.controlSpec,params)]):null}:option)}:edge)}));
     setSelected(item.id);setError('');
     const first=next.definition?.steps?.[0]?.transition_ids?.[0];
     callbacks.current.onSelection?.(first?{id:first,transition_id:first}:null);
@@ -917,7 +937,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     patchBaseControl(item,next,params);
   };
   const editBaseControlParam=(item,key,value)=>{
-    const selected=(item.alternatives || []).find(choice=>choice.id===item.controlTransition?.id);if(!selected)return;
+    const selected=B.baseControlChoice(item,liveState);if(!selected)return;
     const params=B.copy(selected.controlParams || {});
     if(value===undefined)delete params[key];else params[key]=value;
     if(key==='direction')delete params[String(value).startsWith('turn_')?'distance_m':'angle_deg'];
@@ -926,7 +946,10 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     patchBaseControl(item,selected,params);
   };
   const renderControlTransition=(item,geometry)=>{
-    const choices=item.alternatives || [],selected=choices.find(choice=>choice.id===item.controlTransition?.id) || choices[0];
+    const allChoices=item.alternatives || [];
+    const currentChoice=item.sources?B.baseControlChoice(item,liveState):null;
+    const choices=item.sources?[currentChoice || allChoices[0]].filter(Boolean):allChoices;
+    const selected=choices.find(choice=>choice.id===item.controlTransition?.id) || choices[0];
     if(!selected)return null;
     const spec=selected.controlSpec,definition=selected.definition,params=selected.controlParams || {};
     const native=selected.controlTransition.velocity_control;
@@ -946,7 +969,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const parameterIssues=B.parameterIssues(spec?.params_schema || {},params,spec?.selector_params || {});
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}
-    const controlIssue=reason || parameterIssues[0] || velocityIssue || '';
+    const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || parameterIssues[0] || velocityIssue || '';
     const eventOptions=capabilities.events.filter(option=>definition && B.stepEdges(definition.steps[0],catalog).every(row=>row.events?.includes(option.id)));
     const eventCards=capabilities.eventCards.map(group=>group.variants?{...group,variants:group.variants.filter(option=>eventOptions.some(row=>row.id===option.id))}:group)
       .filter(group=>!group.manual && (group.variants?group.variants.length:eventOptions.some(option=>option.id===group.id)));
@@ -956,7 +979,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       try{updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));}catch(error){setError(error.message);}
     };
     return <div key={item.id} ref={element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
-      data-behavior-edge={item.id} data-direct-control={selected.controlTransition.id} data-step-count={1}
+      data-behavior-edge={item.id} data-direct-control={selected.controlTransition.id}
+      data-control-action={selected.controlTransition.action} data-control-source={selected.controlTransition.src} data-control-target={selected.controlTransition.dst} data-step-count={1}
       data-native-velocity={native?'true':undefined} data-velocity-phase={native?velocityPhase:undefined}
       className={`behavior-transition behavior-transition--control${selected.id===item.controlTransition?.id && edge?.id===item.id?' is-selected':''}`}
       style={{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={selected.label}
@@ -1127,7 +1151,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     <div className="behavior-board-region">
     {boardNavigation}
     <section className="behavior-board" aria-label="状态机编排白板">
-      <header className="behavior-board__heading"><span>{graph.kind==='base'?'基础状态机':(graph.edges.find(item=>item.definition)?.name || '新的教导')}</span><span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.length} 条转换</span>
+      <header className="behavior-board__heading"><span>{graph.kind==='base'?'基础状态机':(graph.edges.find(item=>item.definition)?.name || '新的教导')}</span><span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>
         <div className="behavior-board__tools">
           {canEdit && <button type="button" onClick={organize} aria-label="自动整理白板">整理</button>}
           <button type="button" onClick={()=>zoom(1/1.2)} aria-label="缩小白板">−</button>

@@ -1,11 +1,12 @@
 """ESP32 card 暴露 chat_endpoint 的测试。"""
+from edge.lamp_contract import FSM_VERSION
 from cloud.cards.builder import build_card_from_manifest
 
 
 def test_led_card_has_chat_endpoint():
     manifest = {
         "unit_id": "esp32_desk_led", "name": "桌面灯", "agent_type": "actuator",
-        "capabilities": [{"action": "SET_STATE"}], "fsm_version": 3, "firmware_ver": "0.3.0",
+        "capabilities": [{"action": "SET_STEADY"}], "fsm_version": FSM_VERSION, "firmware_ver": "0.3.0",
     }
     card = build_card_from_manifest(manifest)
     assert card["transport"]["kind"] == "mqtt"

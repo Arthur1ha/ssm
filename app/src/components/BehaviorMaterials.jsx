@@ -15,7 +15,7 @@ const BehaviorMaterials = (() => {
     white:'白色',red:'红色',yellow:'黄色',blue:'蓝色',green:'绿色',cyan:'青色',purple:'紫色',
     manual:'手动',reactive:'自主',normal:'普通',remote:'遥控',idle:'待命',play:'互动',explore:'探索',rest:'休息'};
   const names = {NAVIGATE:'导航',NAVIGATE_COORDINATE:'导航',VISUAL_NAVIGATE:'视觉导航',FIND_OBJECT:'找物',
-    MOVE:'按距离移动',SET_COLOR:'调色',BLINK:'闪烁',SET_LED:'机身灯',OBSERVE:'观察'};
+    MOVE:'按距离移动',SET_STEADY:'常亮',TURN_OFF:'关灯',BLINK:'闪烁',SET_LED:'机身灯',OBSERVE:'观察'};
   // Labels are presentation only. Renaming observations in the capability
   // fingerprint would invalidate otherwise unchanged saved teachings.
   const eventNames = {'sensor.sound_detected':'检测到声音','sensor.light_changed':'光线变化'};
@@ -66,6 +66,8 @@ function BehaviorKindIcon({kind='event',className=''}) {
 
 function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[],compact=false,disabled=false}) {
   const required=new Set(schema.required || []);
+  for(const [key,dependencies] of Object.entries(schema.dependentRequired || {}))
+    if(values[key]!==undefined)dependencies.forEach(dependency=>required.add(dependency));
   const fields=BehaviorMaterials.visibleFields(schema,fixed).filter(([key])=>
     !(key==='distance_m' && String(values.direction || '').startsWith('turn_'))
     && !(key==='angle_deg' && values.direction && !String(values.direction).startsWith('turn_')));
@@ -103,6 +105,7 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
   const variant=item.variants?.find(option=>option.id===value?.variant) || item.variants?.[0] || item;
   const params=value?.params || (item.kind==='event'?BehaviorDraft.eventDefaults(variant):{});
   const name=BehaviorMaterials.label(item);
+  const issues=BehaviorDraft.parameterIssues?.(variant.schema,params) || [];
   const material=()=>({...variant,kind:item.kind,params});
   const update=(key,next)=>{
     const updated={...params};
@@ -137,6 +140,7 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
     </select>}
     <BehaviorParameterFields schema={variant.schema} values={params} labels={variant.parameterLabels} compact
       fixed={variant.fixed} onChange={update} disabled={disabled}/>
+    {issues.length>0 && <span className="behavior-material__availability" role="status">{issues[0]}</span>}
     {unavailable && <span className="behavior-material__availability" role="status">{availabilityReason}</span>}
     {onRemove && <button type="button" className="behavior-icon-button" onClick={event=>{event.stopPropagation();onRemove();}} aria-label="删除未连接组件">×</button>}
   </div>;

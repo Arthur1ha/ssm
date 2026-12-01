@@ -13,7 +13,7 @@ from edge.lamp_contract import FSM_VERSION
 dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'test_lamp','name':'测试灯','firmware_ver':'test',
  'agent_type':'actuator','fsm_version':FSM_VERSION,
- 'capabilities':[{'action':'SET_STATE'},{'action':'SET_COLOR'},{'action':'BLINK'}]})
+ 'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
 print(json.dumps({name:{'card':card,'catalog':catalog_for(card)} for name,card in [('dog',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
 const {card,catalog}=fixtures.dog;
@@ -210,11 +210,29 @@ const lampStates=new Set(lampBase.nodes.map(node=>node.value));
 const lampRegion=lamp.card.state_machine.regions.find(region=>region.id===lamp.card.state_machine.primary_region);
 assert.deepEqual(lampBase.links.map(link=>link.observationTransition.id).sort(),
   lampRegion.transitions.filter(raw=>!raw.action && !raw.safety && lampStates.has(raw.src) && lampStates.has(raw.dst)
-    && !lampBase.edges.some(edge=>lampBase.nodes.find(node=>node.id===edge.source)?.value===raw.src
+    && !lampBase.edges.some(edge=>(edge.sources || [edge.source]).some(id=>lampBase.nodes.find(node=>node.id===id)?.value===raw.src)
       && lampBase.nodes.find(node=>node.id===edge.target)?.value===raw.dst)).map(raw=>raw.id).sort(),
   'Lamp return observations do not duplicate directions already represented by a command.');
+assert.equal(lampBase.edges.length,3,'The shared base controls contain exactly three action blocks.');
 const lampChoices=lampBase.edges.flatMap(edge=>edge.alternatives || []);
-assert(lampChoices.some(choice=>B.stepEdges(choice.definition.steps[0],lamp.catalog).some(edge=>edge.action==='SET_COLOR')),'Color changes cannot disappear from grouped state relations.');
+assert.deepEqual([...new Set(lampChoices.map(choice=>choice.controlSpec.action))].sort(),['SET_STEADY','TURN_OFF','BLINK'].sort());
+for(const group of lampBase.edges) {
+  assert.equal(group.sources.length,3,'Each action retains every declared state source.');
+  assert.equal(new Set(group.alternatives.map(choice=>choice.controlSpec.action)).size,1);
+  for(const value of ['OFF','ON','BLINKING'])assert.equal(B.baseControlChoice(group,{ism:value}).controlTransition.src,value);
+  assert.equal(B.baseControlChoice(group,{}),undefined,'Missing telemetry cannot choose a source.');
+  for(const choice of group.alternatives) {
+    assert(group.sources.some(id=>lampBase.nodes.find(node=>node.id===id).value===choice.controlSpec.src));
+    assert.equal(lampBase.nodes.find(node=>node.id===group.target).value,choice.controlSpec.dst);
+  }
+}
+const steady=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='SET_STEADY');
+assert.deepEqual(B.schemaDefaults(steady.schema),{},'Opening without parameters restores firmware memory instead of a frontend color.');
+assert.deepEqual(B.parameterIssues(steady.schema,{}),[]);
+for(const invalid of [{brightness:0},{r:0,g:0,b:0},{r:30}])
+  assert(B.parameterIssues(steady.schema,invalid).length,'The shared schema rejects darkness and incomplete RGB.');
+assert.deepEqual(B.parameterIssues(steady.schema,{r:30,g:0,b:0,brightness:1}),[]);
+assert(lampChoices.some(choice=>B.stepEdges(choice.definition.steps[0],lamp.catalog).some(edge=>edge.action==='SET_STEADY')),'Color changes cannot disappear from grouped state relations.');
 assert(lampChoices.some(choice=>B.stepEdges(choice.definition.steps[0],lamp.catalog).some(edge=>edge.action==='BLINK' && edge.src==='BLINKING')));
 for(const choice of lampChoices) {
   for(const selected of B.stepEdges(choice.definition.steps[0],lamp.catalog))

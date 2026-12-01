@@ -157,7 +157,7 @@ def test_old_lamp_turn_cannot_dispatch_after_activity_switch(bus, lamp_handler, 
     def model_return(text, unit, context, dispatch, **_kwargs):
         bus.current[0] = activity(next_activity) if next_activity else None
         with pytest.raises(PermissionError, match="peer_context_superseded"):
-            dispatch(unit, "SET_STATE", {"state": "ON"}, context, "lamp_chat", task_id="late_A")
+            dispatch(unit, "SET_STEADY", {}, context, "lamp_chat", task_id="late_A")
         return {"result": "cancelled", "error": "peer_context_superseded"}
 
     agent.run_user_loop = model_return
@@ -175,7 +175,7 @@ def test_current_lamp_turn_can_dispatch_serial_steps_and_reply(bus, lamp_handler
 
     def model_return(text, unit, context, dispatch, **_kwargs):
         for index in range(2):
-            dispatch(unit, "SET_STATE", {"state": "ON"}, context, "lamp_chat", task_id=f"task_{index}")
+            dispatch(unit, "SET_STEADY", {}, context, "lamp_chat", task_id=f"task_{index}")
         return {"result": "ok", "reply": "已经调好了。", "task_id": "task_1"}
 
     agent.run_user_loop = model_return
@@ -193,7 +193,7 @@ def test_lamp_turn_rechecks_control_epoch_even_when_mode_returns_to_reactive(bus
     def model_return(text, unit, context, dispatch, **_kwargs):
         agent._autonomy_epoch += 2
         with pytest.raises(PermissionError, match="peer_context_superseded"):
-            dispatch(unit, "SET_STATE", {"state": "ON"}, context, "lamp_chat", task_id="late_epoch")
+            dispatch(unit, "SET_STEADY", {}, context, "lamp_chat", task_id="late_epoch")
         return {"result": "cancelled", "error": "peer_context_superseded"}
 
     agent.run_user_loop = model_return
@@ -217,7 +217,7 @@ def test_expired_lamp_turn_blocks_other_effects_but_keeps_queries(bus, lamp_hand
     def model_return(text, unit, context, dispatch, **_kwargs):
         bus.current[0] = activity("act_B")
         for tool, params in (
-            ("set_led_state", {"state": "ON"}),
+            ("set_led_steady", {}),
             ("request_peer_skill", {"target_unit_id": DOG, "skill_id": "go2_sport", "params": {"cmd": "Hello"}}),
             ("send_message", {"target": DOG, "content": "旧活动不要另发消息。"}),
         ):
@@ -253,9 +253,9 @@ def test_control_takeover_during_publish_cannot_be_adopted_by_old_peer_turn(bus,
     monkeypatch.setattr(sys.modules["cloud.api.intents"], "_dispatch_mqtt_task", publish_with_takeover)
 
     def model_return(text, unit, context, dispatch, **_kwargs):
-        dispatch(unit, "SET_STATE", {"state": "ON"}, context, "lamp_chat", task_id="already_sent")
+        dispatch(unit, "SET_STEADY", {}, context, "lamp_chat", task_id="already_sent")
         with pytest.raises(PermissionError, match="peer_context_superseded"):
-            dispatch(unit, "SET_STATE", {"state": "OFF"}, context, "lamp_chat", task_id="must_not_send")
+            dispatch(unit, "TURN_OFF", {}, context, "lamp_chat", task_id="must_not_send")
         return {"result": "ok", "reply": "原动作已派发。", "task_id": "already_sent"}
 
     agent.run_user_loop = model_return

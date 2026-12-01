@@ -46,13 +46,7 @@ class _Cards:
         self.cards = {
             "go2": {"unit_id": "go2", "device_id": "go2", "online": True,
                     "agent_type": "robot", "skills": []},
-            "esp32_desk_led": {
-                "unit_id": "esp32_desk_led", "device_id": "esp32_desk",
-                "online": lamp_online, "agent_type": "actuator",
-                "skills": [{"id": "set_light_state", "invoke": {"action": "SET_STATE"},
-                            "params_schema": {"type": "object", "required": ["state"],
-                                              "properties": {"state": {"enum": ["ON", "OFF"]}}}}],
-            },
+
         }
         from cloud.peers.capability_chain_checks import _lamp_card
         self.cards["esp32_desk_led"] = {**_lamp_card(), "online": lamp_online}
@@ -94,7 +88,7 @@ class _State:
 def _request(*, request_id="peer_test", context=None):
     return gateway.request_peer_skill(
         initiator_unit_id="go2", target_unit_id="esp32_desk_led",
-        skill_id="set_light_state", params={"state": "ON"},
+        skill_id="set_light_steady", params={},
         context=context or ExecutionContext("ses_test", "visitor", False,
                                             expires_at=int(time.time()) + 60),
         origin_kind="user_delegated", request_id=request_id, timeout=0.01,

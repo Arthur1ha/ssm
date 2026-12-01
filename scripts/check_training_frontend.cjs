@@ -25,18 +25,18 @@ assert.match(inspect({action:'Sit',label:'坐下',trigger_condition:'收到坐�
 assert.match(inspect({trigger:'done',event_label:'有限闪烁完成',guard_label:'闪烁前为熄灭'}, [], {}),
   /闪烁前为熄灭/, 'A separately declared event guard must remain visible');
 const lampCatalog={hash:'lamp-current',events:[],limits:{cooldown_s:{minimum:1,maximum:3600}},
-  presentation:{actions:{SET_COLOR:'调色',BLINK:'闪烁'},parameters:{SET_COLOR:{r:'红色',g:'绿色',b:'蓝色',brightness:'亮度'},BLINK:{count:'次数'}}},
-  transitions:[{id:'color',action:'SET_COLOR',src:'ON',dst:'ON',source_label:'常亮',destination_label:'常亮',fixed_params:[],
+  presentation:{actions:{SET_STEADY:'常亮',BLINK:'闪烁'},parameters:{SET_STEADY:{r:'红色',g:'绿色',b:'蓝色',brightness:'亮度'},BLINK:{count:'次数'}}},
+  transitions:[{id:'color',action:'SET_STEADY',src:'ON',dst:'ON',source_label:'常亮',destination_label:'常亮',fixed_params:[],
     params_schema:{properties:{r:{type:'integer',minimum:0,maximum:255},g:{type:'integer',minimum:0,maximum:255},b:{type:'integer',minimum:0,maximum:255},brightness:{type:'integer',minimum:0,maximum:255}}}},
     {id:'blink',action:'BLINK',src:'OFF',dst:'BLINKING',source_label:'熄灭',destination_label:'闪烁',fixed_params:[],
       params_schema:{properties:{count:{type:'integer',minimum:0,maximum:20},
         r:{type:'integer',minimum:0,maximum:255},g:{type:'integer',minimum:0,maximum:255},b:{type:'integer',minimum:0,maximum:255}}}}]};
 const reading = {teaching_id:'reading',desired_status:'enabled',name:'阅读灯光',load_status:'awaiting_load',
   definition:{situation:'准备看书时',steps:[{transition_ids:['color'],defaults:{r:255,g:236,b:210,brightness:200}}]}};
-const colorTransition = {action:'SET_COLOR',label:'调色',trigger:'CMD_COLOR'};
+const colorTransition = {action:'SET_STEADY',label:'常亮',trigger:'CMD_STEADY'};
 const light = inspect(colorTransition,[reading],lampCatalog);
 assert.match(light,/准备看书/);
-assert.match(light,/调色/);
+assert.match(light,/常亮/);
 for(const value of ['255','236','210','200'])assert.ok(light.includes(value),'Non-default color parameters must remain visible');
 assert.doesNotMatch(light,/设备原有规则|已保存|已加载|已应用|awaiting_load/);
 assert.doesNotMatch(inspect(colorTransition,[{...reading,desired_status:'removed'}],lampCatalog),/准备看书/);
@@ -128,7 +128,7 @@ assert.doesNotMatch(createProposal,/修改前|修改后|规则草案|未添加|�
 assert.match(createProposal,/开心/);
 assert.match(createProposal,/3/);
 const combined=renderToStaticMarkup(React.createElement(context.window.TransitionInspector,{transitions:[
-  {src:'BLINKING',dst:'OFF',trigger:'CMD_OFF',action:'SET_STATE',label:'关灯',event_label:'请求关灯'},
+  {src:'BLINKING',dst:'OFF',trigger:'CMD_OFF',action:'TURN_OFF',label:'关灯',event_label:'请求关灯'},
   {src:'BLINKING',dst:'OFF',trigger:'BLINK_DONE',label:'闪烁结束',event_label:'有限闪烁完成',guard_label:'闪烁前为熄灭'}
 ]}));
 assert.equal((combined.match(/aria-label="预置事件"/g) || []).length,1);

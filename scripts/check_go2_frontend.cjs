@@ -24,7 +24,7 @@ const grouped = context.window.stateGraphLinks([
 assert.equal(grouped.length,1,'A node pair must have one line');
 assert.equal(grouped[0].directions.length,2);
 assert.equal(grouped[0].directions[0].edges.length,2,'Automatic rule was discarded behind a manual rule');
-assert.equal(context.window.stateGraphLinks([{src:'on',dst:'on',hasTeaching:true,transition:{action:'SET_COLOR'}}]).length,1,
+assert.equal(context.window.stateGraphLinks([{src:'on',dst:'on',hasTeaching:true,transition:{action:'SET_STEADY'}}]).length,1,
   'A taught parameter change disappeared because its physical state stays the same');
 assert.equal(context.window.stateTransitionLabel({trigger:'action_completed',label:'动作完成并确认姿态'}),'动作执行完毕');
 const sittingNode = {id:'body:sitting',label:'坐下',current:false};

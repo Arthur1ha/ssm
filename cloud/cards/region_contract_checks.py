@@ -18,7 +18,7 @@ def lamp(version=FSM_VERSION):
     return build_card_from_manifest({'firmware_ver': '0.3.0',
         "unit_id": "esp32_desk_led", "parent_id": "esp32_desk",
         "name": "桌面灯", "agent_type": "actuator", "fsm": "led", "fsm_version": version,
-        "capabilities": [{"action": "SET_STATE"}, {"action": "SET_COLOR"}, {"action": "BLINK"}],
+        "capabilities": [{"action": "SET_STEADY"}, {"action": "TURN_OFF"}, {"action": "BLINK"}],
     })
 
 
@@ -70,7 +70,7 @@ def test_transition_explanations_are_complete_and_do_not_change_capabilities(dev
                 key: value for key, value in rewritten_edge.items() if key != "trigger_condition"}
 
 
-@pytest.mark.parametrize("version", [None, 1, 2])
+@pytest.mark.parametrize("version", [None, 1, 2, 3])
 def test_retired_firmware_is_rejected(version):
     with pytest.raises(ValueError, match="unsupported lamp fsm_version"):
         lamp(version)
@@ -211,3 +211,50 @@ def test_reject_invalid_contextual_joystick(field, value):
     widget = next(item for item in card['widgets'] if item['type'] == 'joystick')
     widget[field] = value
     assert all(item['type'] != 'joystick' for item in normalize_card(card)['widgets'])
+
+
+@pytest.mark.parametrize("group_by", ["state", "", 1, None, ["action"]])
+def test_control_grouping_accepts_only_declared_action_mode(group_by):
+    card = lamp()
+    card["state_machine"]["regions"][0]["control_group_by"] = group_by
+    with pytest.raises(ValueError, match="control_group_by"):
+        normalize_card(card)
+
+
+@pytest.mark.parametrize("retired", ["SET_STATE", "SET_COLOR"])
+@pytest.mark.parametrize("legacy_states", [False, True])
+def test_self_described_retired_lamp_actions_are_rejected_by_discovery(retired, legacy_states):
+    declaration = lamp()
+    declaration["unit_id"] = declaration["device_id"] = "unrelated_name"
+    declaration["skills"] = [skill for skill in declaration["skills"] if skill["invoke"]["action"]]
+    declaration["skills"][0]["invoke"]["action"] = retired
+    if legacy_states:
+        region = declaration["state_machine"]["regions"][0]
+        region["states"].append("COLOR")
+    with pytest.raises(ValueError, match="retired lamp actions"):
+        normalize_card(declaration)
+    registry = CardRegistry()
+    registry.handle_message("ssm/agents/unrelated_name/card", json.dumps(declaration))
+    assert registry.get_static_card("unrelated_name") is None
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda card: card["skills"][0]["params_schema"]["properties"]["brightness"].update(minimum=0),
+    lambda card: card["state_machine"]["regions"][0]["transitions"][0].update(dst="BLINKING"),
+    lambda card: card["state_machine"]["regions"][0]["transitions"][0].update(action="UNDECLARED"),
+    lambda card: card["state_machine"]["regions"][0]["transitions"][0].update(params={"r": 0,"g": 0,"b": 0}),
+])
+def test_self_described_lamp_cannot_disagree_with_firmware_contract(mutation):
+    declaration = lamp()
+    mutation(declaration)
+    with pytest.raises(ValueError, match="lamp"):
+        normalize_card(declaration)
+
+
+def test_self_described_lamp_cannot_have_skill_without_its_transitions():
+    declaration = lamp()
+    declaration["state_machine"]["regions"][0]["transitions"] = [
+        edge for edge in declaration["state_machine"]["regions"][0]["transitions"]
+        if edge.get("action") != "TURN_OFF"]
+    with pytest.raises(ValueError, match="same actions"):
+        normalize_card(declaration)

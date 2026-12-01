@@ -22,7 +22,9 @@ def dialogue_bus(monkeypatch):
     monkeypatch.setenv("SSM_MQTT_SIGNING_SECRET", "peer-dialogue-offline-test-secret")
     activity = {"activity_id": "act_dialogue", "status": "active", "devices": {
         unit: {"status": "joined"} for unit in (LAMP, DOG)}}
-    store = SimpleNamespace(current=lambda: activity, record_event=Mock(return_value={"recorded": True}))
+    store = SimpleNamespace(current=lambda: activity, record_event=Mock(return_value={"recorded": True}),
+        game_allows=lambda activity_id, invitation_id: (
+            activity_id == activity['activity_id'] and activity['status'] == 'active' and bool(invitation_id)))
     monkeypatch.setattr("cloud.space.activity.get_activity_store", lambda: store)
     monkeypatch.setattr("cloud.peers.social.get_activity_store", lambda: store)
     now, sent, received = [time.time()], [], []
@@ -172,7 +174,7 @@ def test_exception_after_physical_progress_reports_unknown_with_original_task(di
     h.deliver_last()
 
     def run(_text, _unit, context, dispatch, **_kwargs):
-        dispatch(LAMP, "SET_STATE", {"state": "ON"}, context, "peer_autonomous", task_id="physical_reserved")
+        dispatch(LAMP, "SET_STEADY", {}, context, "peer_autonomous", task_id="physical_reserved")
         raise RuntimeError("reply handling failed after dispatch")
 
     agent = SimpleNamespace(run_user_loop=run, get_autonomy_mode=lambda: "reactive", mark_peer_command=Mock())

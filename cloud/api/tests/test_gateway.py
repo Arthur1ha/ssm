@@ -183,7 +183,7 @@ async def test_esp32_command_has_server_session_for_edge_correlation(client, api
     csrf = await login_admin(client)
     response = await client.post(
         "/api/commands/esp32_desk_led",
-        json={"action": "SET_COLOR", "params": {"r": 1, "g": 2, "b": 3, "brightness": 120}},
+        json={"action": "SET_STEADY", "params": {"r": 1, "g": 2, "b": 3, "brightness": 120}},
         headers=csrf,
     )
     assert response.status_code == 202

@@ -13,9 +13,9 @@ class FsmTransition(TypedDict):
     id: NotRequired[str]  # 稳定转换标识
     src: str        # 源状态
     dst: str        # 目标状态
-    trigger: str    # 触发命令名（ESP32: CMD_ON；Go2: Sit 等）
+    trigger: str    # 触发命令名（ESP32: CMD_STEADY；Go2: Sit 等）
     label: str      # 人类可读按钮文案，如「开灯」
-    action: NotRequired[str]   # MQTT action 名（如 SET_STATE），供前端直接派发
+    action: NotRequired[str]   # MQTT action 名（如 SET_STEADY），供前端直接派发
     params: NotRequired[dict]  # 该转移的默认 params（颜色/亮度等）
     training_disabled: NotRequired[bool]
     training_events: NotRequired[list[str]]
@@ -51,6 +51,7 @@ class StateRegion(TypedDict):
     state_field: str
     states: list[str]
     transitions: list[FsmTransition]
+    control_group_by: NotRequired[Literal["action"]]  # 相同动作的来源合并显示，执行仍选精确转换
     views: NotRequired[dict[str, StateView]]
     layout: NotRequired[dict[str, dict[str, float]]]
     parent: NotRequired[dict[str, str]]  # {region, state} activation condition
@@ -81,7 +82,7 @@ class StateMachine(TypedDict):
 class SkillInvoke(TypedDict):
     """技能调用信息：描述如何触发该技能。
 
-    MQTT 类型设备：action 字段对应 ESP32 command 名称（如 SET_STATE）。
+    MQTT 类型设备：action 字段对应 ESP32 command 名称（如 SET_STEADY）。
     HTTP 类型设备：action 可为空字符串，endpoint 由 transport 层给出。
     """
 

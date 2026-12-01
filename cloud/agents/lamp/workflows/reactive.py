@@ -27,7 +27,7 @@ from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.observability import emit_agent_event
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
 
-PHYSICAL = {"set_led_state", "set_led_color", "blink_led"}
+PHYSICAL = {"turn_off_led", "set_led_steady", "blink_led"}
 VISIBLE = PHYSICAL | {"send_message", "request_peer_skill", "list_peers", "get_space_context"}
 
 

@@ -6,11 +6,6 @@ from ism import State, Trigger
 from config import DEVICE_ID, UNIT_LIGHT, UNIT_IR, UNIT_SOUND, UNIT_LED
 from lamp_contract import BLINK_DEFAULT, DEFAULT_ON_BRIGHTNESS, valid_params
 
-_LED_STATE_TRIG = {
-    "OFF":    Trigger.CMD_OFF,
-    "ON":     Trigger.CMD_ON,
-}
-
 
 class TriggerMap:
     def __init__(self, bsm, ism_led, ism_light, ism_ir, mqtt):
@@ -46,37 +41,30 @@ class TriggerMap:
     #  LED execution — ISM validates first, then BSM acts
     # ─────────────────────────────────────────────────────────
     def _exec_led(self, action, params):
-        if not valid_params(action, params, allow_defaults=True):
+        if not valid_params(action, params):
             raise ValueError("invalid lamp action parameters")
-        trigger = {"SET_COLOR": Trigger.CMD_COLOR, "BLINK": Trigger.CMD_BLINK}.get(action)
-        if action == "SET_STATE":
-            trigger = _LED_STATE_TRIG.get(params.get("state"))
-        if action == "SET_COLOR":
-            color = (params.get("r", 255), params.get("g", 255),
-                     params.get("b", 255), params.get("brightness", DEFAULT_ON_BRIGHTNESS))
-            if color[3] == 0 or not any(color[:3]):
-                trigger = Trigger.CMD_OFF
+        trigger = {"SET_STEADY": Trigger.CMD_STEADY, "TURN_OFF": Trigger.CMD_OFF,
+                   "BLINK": Trigger.CMD_BLINK}.get(action)
         if not trigger or not self._ism_led.allows(trigger):
             return False
         # Hardware runs before committing the public state; failures never announce a target state.
-        if action == "SET_COLOR":
-            if trigger == Trigger.CMD_OFF:
-                self._bsm.led_set_state("OFF")
-            else:
-                self._bsm.led_set_color(*color)
-                self._last_on = color
-        elif action == "SET_STATE":
-            if trigger == Trigger.CMD_OFF:
-                self._bsm.led_set_state("OFF")
-            else:
-                self._bsm.led_set_color(*self._last_on)
+        if action == "SET_STEADY":
+            color = tuple(params.get(key, self._last_on[index])
+                          for index, key in enumerate(("r", "g", "b", "brightness")))
+            if self._ism_led.state == State.ON and color == self._last_on:
+                self._publish_led_state()
+                return True
+            self._bsm.led_set_color(*color)
+            self._last_on = color
+        elif action == "TURN_OFF":
+            if self._ism_led.state == State.OFF:
+                self._publish_led_state()
+                return True
+            self._bsm.led_set_state("OFF")
         elif action == "BLINK":
             blink = (params.get("r", 255), params.get("g", 255),
                      params.get("b", 255), params.get("count", BLINK_DEFAULT))
             blink_id = self._bsm.led_blink(*blink)
-
-        else:
-            return False
 
         was_blinking = self._ism_led.state == State.BLINKING
         if action == "BLINK":
@@ -243,12 +231,14 @@ class TriggerMap:
             values = self._blink_config[:3] + (255, self._blink_config[3])
         else:
             values = (0, 0, 0, 0)
-        snapshot = (state,) + values
+        snapshot = (state,) + values + self._last_on
         if not force and snapshot == self._last_led_snapshot:
             return
         payload = {"unit_id": UNIT_LED,
                    "ism": state, "r": values[0], "g": values[1],
-                   "b": values[2], "brightness": values[3], "ts": unix_time()}
+                   "b": values[2], "brightness": values[3], "ts": unix_time(),
+                   "last_on": {"r": self._last_on[0], "g": self._last_on[1],
+                               "b": self._last_on[2], "brightness": self._last_on[3]}}
         if state == State.BLINKING:
             payload["count"] = values[4]
         self._mqtt.publish("ssm/agents/{}/state".format(UNIT_LED), payload, retain=True)

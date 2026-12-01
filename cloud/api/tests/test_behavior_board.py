@@ -10,6 +10,7 @@ from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.go2.tests.test_graph_entry import entry, ScriptedModel  # noqa: F401
 from cloud.go2.command_request_checks import device  # noqa: F401
 from cloud.space.execution import ExecutionContext
+from cloud.agents.common.training.lamp_contract_checks import lamp_training  # noqa: F401
 
 
 @pytest.fixture
@@ -213,9 +214,9 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
         state.store_task_result(task_id, {'result': 'ok'})
         return task_id
     monkeypatch.setattr(intents, '_dispatch_mqtt_task', dispatch)
-    on = next(edge for edge in catalog['transitions'] if edge['action'] == 'SET_STATE'
+    on = next(edge for edge in catalog['transitions'] if edge['action'] == 'SET_STEADY'
               and edge['src'] == 'OFF' and edge['dst'] == 'ON')
-    color = next(edge for edge in catalog['transitions'] if edge['action'] == 'SET_COLOR'
+    color = next(edge for edge in catalog['transitions'] if edge['action'] == 'SET_STEADY'
                  and edge['src'] == 'ON')
     payload = {'action': 'run_behavior', 'request_id': 'lamp-triangle', 'params': {
         'name': '灯光组合', 'capability_hash': catalog['hash'],
@@ -227,9 +228,22 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
     assert response.status_code == 200, response.text
     result = response.json()['result']
     assert result['result'] == 'ok', result
-    assert [item[0] for item in calls] == ['SET_STATE', 'SET_COLOR']
+    assert [item[0] for item in calls] == ['SET_STEADY', 'SET_STEADY']
     assert len({item[2] for item in calls}) == 2
     assert len(model.inputs) == 1
     assert not store.list_records(unit_id, space_id='main')
     again = await client.post('/api/commands/' + unit_id, json=payload, headers=headers)
     assert again.status_code == 200 and len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('defaults', [{'r': 0, 'g': 0, 'b': 0}, {'brightness': 0},
+                                     {'r': 120}, {'r': 120, 'g': 30}])
+async def test_visual_lamp_proposal_rejects_dark_or_partial_steady_defaults(client, app, lamp_training, defaults):
+    app.include_router(training_router)
+    headers = await login_admin(client)
+    response = await client.post('/api/training/board/proposals',
+                                 json=lamp_training.request(defaults), headers=headers)
+    assert response.status_code == 422, response.text
+    assert store.list_records(lamp_training.card['unit_id'], space_id='main') == []
+    assert service.snapshot(lamp_training.card['unit_id'], lamp_training.session)['proposals'] == []

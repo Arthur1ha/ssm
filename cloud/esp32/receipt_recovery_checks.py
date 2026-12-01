@@ -52,11 +52,11 @@ def test_lost_receipt_releases_only_queried_task_without_reexecution(
     edge, calls, receipts = bridge
     state = ESP32State()
     task = "task_" + "a" * 32
-    physical_tasks.reserve(task, unit_id=UNIT, session_id="session", action="SET_STATE",
-                           params={"state": "ON"})
+    physical_tasks.reserve(task, unit_id=UNIT, session_id="session", action="SET_STEADY",
+                           params={})
     state.mark_task_pending(task)
     state.mark_task_pending("another")
-    command = {"session_id": "session", "action": "SET_STATE", "params": {"state": "ON"}}
+    command = {"session_id": "session", "action": "SET_STEADY", "params": {}}
     edge.on_mqtt(f"ssm/task/{UNIT}/{task}", command)
     assert calls == ["ON"]
     if cache_lost:
@@ -89,7 +89,7 @@ def test_query_does_not_end_an_active_finite_blink(bridge):
 
 def test_unknown_requires_explicit_device_release_and_keeps_late_success(tmp_path, monkeypatch):
     monkeypatch.setattr(physical_tasks, "PHYSICAL_TASKS_DIR", tmp_path)
-    physical_tasks.reserve("task", unit_id=UNIT, session_id="s", action="SET_STATE", params={})
+    physical_tasks.reserve("task", unit_id=UNIT, session_id="s", action="SET_STEADY", params={})
     state = ESP32State()
     state.mark_task_pending("task")
     result = {"result": "unknown", "error": "receipt_unavailable"}

@@ -22,7 +22,7 @@ def teaching_api(monkeypatch, tmp_path):
                'expires_at': time.time() + 300}
     session['training_source'] = service.UserText(session['session_id'], '只用于审计的原会话原话')
     definition = {'steps': [{'transition_ids': [edge['id'] for edge in catalog['transitions']
-                        if edge['action'] == 'SET_COLOR'],
+                        if edge['action'] == 'SET_STEADY'],
                     'defaults': {'r': 160, 'g': 50, 'b': 255, 'brightness': 20}}],
                   'origins': ['user_delegated'], 'situation': '准备阅读时'}
     requests = []

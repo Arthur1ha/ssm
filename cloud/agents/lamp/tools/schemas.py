@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from cloud.esp32.tool_registry import TOOL_DECLARATIONS
 
@@ -30,12 +30,25 @@ def _physical_schema(name: str, tool: str, params_schema: dict | None = None, *,
         fields["evidence_refs"] = (list[str] if require_evidence else list[str] | None,
             Field(default=... if require_evidence else None, min_length=1, max_length=8,
                   description="引用本轮 space.decision_evidence 的 ref；游戏出题必须含观察依据"))
+    @model_validator(mode="after")
+    def complete_rgb(self):
+        if declaration.get("action") != "SET_STEADY":
+            return self
+        values = [getattr(self, channel, None) for channel in ("r", "g", "b")]
+        if any(value is not None for value in values) and not all(value is not None for value in values):
+            raise ValueError("RGB must be provided together or omitted together")
+        if declaration.get("action") == "SET_STEADY" and all(value == 0 for value in values):
+            raise ValueError("常亮不能设置全黑，请使用关灯")
+        return self
+
     return create_model(name, __doc__=declaration["description"],
-                        __config__=ConfigDict(extra="forbid", strict=True), **fields)
+                        __config__=ConfigDict(extra="forbid", strict=True,
+                            json_schema_extra={key: schema[key] for key in ("dependentRequired", "not") if key in schema}),
+                        __validators__={"complete_rgb": complete_rgb}, **fields)
 
 
-SetLedState = _physical_schema("SetLedState", "set_led_state")
-SetLedColor = _physical_schema("SetLedColor", "set_led_color")
+TurnOffLed = _physical_schema("TurnOffLed", "turn_off_led")
+SetLedSteady = _physical_schema("SetLedSteady", "set_led_steady")
 BlinkLed = _physical_schema("BlinkLed", "blink_led")
 
 
@@ -72,8 +85,8 @@ class SendMessage(BaseModel):
 
 
 SCHEMAS = {
-    "set_led_state": SetLedState,
-    "set_led_color": SetLedColor,
+    "turn_off_led": TurnOffLed,
+    "set_led_steady": SetLedSteady,
     "blink_led": BlinkLed,
     "list_peers": ListPeers,
     "get_space_context": GetSpaceContext,

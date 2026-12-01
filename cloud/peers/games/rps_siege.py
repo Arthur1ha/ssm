@@ -227,7 +227,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
                 {"session_id": ctx.session_id, "actor": ctx.actor, "persist": False,
                  "expires_at": ctx.expires_at}, source="peer_autonomous", task_id=task_id)
 
-        tool = {"SET_STATE": "set_led_state", "SET_COLOR": "set_led_color"}[action]
+        tool = {"TURN_OFF": "turn_off_led", "SET_STEADY": "set_led_steady"}[action]
         def guard(name, arguments):
             check()
             if name != tool or arguments != params:
@@ -261,9 +261,8 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
 
     async def identify(state):
         answer = await decision("lamp", "identify", state)
-        await physical("SET_STATE", {"state": "ON"}, "identify:power")
-        await physical("SET_COLOR", answer["color"], "identify:color")
-        # The cue is only handed to the dog after both physical receipts.
+        await physical("SET_STEADY", answer["color"], "identify:color")
+        # The cue follows the one confirmed steady-color command.
         confirmed_at = time.monotonic()
         record("message", answer["speech"], emotion=answer.get("emotion"), role="lamp", stage="identification")
         return {"identification": {"shape": "圆球灯", "color": answer["color"],
@@ -347,9 +346,6 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         nonlocal adjudicated_winner
         check()
         choices, terms, number = state["choices"], state["terms"], state["round"]
-        current = (agent._state.actuator_snapshot().get(LAMP, {}).get("state") or {})
-        if current.get("ism") != "ON":
-            await physical("SET_STATE", {"state": "ON"}, f"{number}:power")
         color = terms["lamp_mapping"][choices["lamp"]["choice"]]
         command = terms["go2_mapping"][choices["go2"]["choice"]]
         async def dog_gesture():
@@ -378,7 +374,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         # Dispatch both without waiting for either receipt. Collect both
         # outcomes before scoring; never leave a sibling task unobserved.
         results = await asyncio.gather(
-            physical("SET_COLOR", color, f"{number}:color"), dog_gesture(), return_exceptions=True)
+            physical("SET_STEADY", color, f"{number}:color"), dog_gesture(), return_exceptions=True)
         for result in results:
             if isinstance(result, BaseException):
                 raise result
@@ -423,7 +419,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         if result.get("result") != "ok":
             raise GameStopped("game_switch_off_gesture_unconfirmed:" + str(result.get("error") or result.get("result")))
         check()
-        await physical("SET_STATE", {"state": "OFF"}, "prize:off")
+        await physical("TURN_OFF", {}, "prize:off")
         return {"result": "ok", "reason": "go2_won_lamp_off_confirmed"}
 
     async def perform(state):

@@ -195,10 +195,12 @@
         if(field.readOnly && catalog?.bindings?.[key]!=null)params[key]=catalog.bindings[key];
       const choice={id:raw.id,label:capabilityLabel(card,catalog,spec),controlTransition:copy(raw),controlSpec:copy(spec),controlParams:params,
         definition:spec.trainable?definitionFor([stepFor(spec,params)]):null,via:[]};
-      const key=`${source.id}:${target.id}`;
+      const shared=region.control_group_by==='action';
+      const key=shared?JSON.stringify([raw.action,target.id,spec.params_schema,spec.selector_params]):`${source.id}:${target.id}`;
       if(!groups.has(key))groups.set(key,{...copy(choice),id:`base_edge_${groups.size}`,source:source.id,target:target.id,
         name:choice.label,alternatives:[],base:true,dirty:false});
-      groups.get(key).alternatives.push(choice);
+      const group=groups.get(key);group.alternatives.push(choice);
+      if(shared)group.sources=unique([...(group.sources || []),source.id]);
     }
     for(const edge of groups.values()){
       const native=edge.alternatives.find(choice=>choice.controlTransition.velocity_control);
@@ -210,11 +212,16 @@
     // event/action card. A command already represents a shared direction.
     const links=(region?.transitions || []).filter(raw=>!raw.action && !raw.safety).flatMap(raw=>{
       const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst);
-      if(!source || !target || groups.has(`${source.id}:${target.id}`))return [];
+      if(!source || !target || [...groups.values()].some(group=>group.target===target.id && (group.sources || [group.source]).includes(source.id)))return [];
       return [{id:`base_link_${raw.id}`,source:source.id,target:target.id,label:raw.label,
         observationTransition:copy(raw),readOnly:true}];
     });
     return {nodes,edges:[...groups.values()],links,materials:[],kind:'base',dirty:false};
+  }
+  function baseControlChoice(item,state={}) {
+    const choices=item.alternatives || [];
+    return item.sources?choices.find(choice=>state[choice.controlSpec.state_field]===choice.controlSpec.src)
+      :choices.find(choice=>choice.id===item.controlTransition?.id) || choices[0];
   }
   function restoreLayout(graph, layout) {
     if (!layout || !Array.isArray(layout.nodes)) return graph;
@@ -305,6 +312,15 @@
   function parameterIssues(schema, params, fixed = {}, prefix = '') {
     const issues = [];
     const merged = {...fixed, ...params};
+    for(const [key,dependencies] of Object.entries(schema?.dependentRequired || {})) {
+      if(merged[key]===undefined)continue;
+      for(const dependency of dependencies)if(merged[dependency]===undefined)
+        issues.push(`${prefix}${schema.properties?.[dependency]?.title || dependency}需要填写`);
+    }
+    const denied=schema?.not;
+    if(denied && (denied.required || []).every(key=>merged[key]!==undefined)
+      && Object.entries(denied.properties || {}).every(([key,spec])=>!Object.hasOwn(spec,'const') || merged[key]===spec.const))
+      issues.push(`${prefix}颜色不能为全黑，请使用关灯动作`);
     for (const key of schema?.required || []) if (merged[key] === undefined || merged[key] === '') issues.push(schema.properties?.[key]?.readOnly
       ? '请先连接并等待定位后设置坐标。' : `${prefix}${schema.properties?.[key]?.title || key}需要填写`);
     for (const [key, value] of Object.entries(merged)) {
@@ -385,7 +401,7 @@
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
     capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, definitionFor,
-    optionsBetween, nodeFor, controlStates, baseGraph, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
+    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

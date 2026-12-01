@@ -13,8 +13,7 @@ class Trigger:
     SENSOR_FAIL      = "SENSOR_FAIL"
     SENSOR_RECOVERED = "SENSOR_RECOVERED"
     CMD_OFF          = "CMD_OFF"
-    CMD_ON           = "CMD_ON"
-    CMD_COLOR        = "CMD_COLOR"
+    CMD_STEADY       = "CMD_STEADY"
     CMD_BLINK        = "CMD_BLINK"
     CMD_RESET        = "CMD_RESET"
     BLINK_DONE       = "BLINK_DONE"
@@ -31,16 +30,13 @@ SENSOR_TABLE = {
 
 LED_TABLE = {
     (State.OFF,      Trigger.CMD_OFF):   State.OFF,
-    (State.OFF,      Trigger.CMD_ON):    State.ON,
-    (State.OFF,      Trigger.CMD_COLOR): State.ON,
+    (State.OFF,      Trigger.CMD_STEADY): State.ON,
     (State.OFF,      Trigger.CMD_BLINK): State.BLINKING,
     (State.ON,       Trigger.CMD_OFF):   State.OFF,
-    (State.ON,       Trigger.CMD_ON):    State.ON,
-    (State.ON,       Trigger.CMD_COLOR): State.ON,
+    (State.ON,       Trigger.CMD_STEADY): State.ON,
     (State.ON,       Trigger.CMD_BLINK): State.BLINKING,
     (State.BLINKING, Trigger.CMD_OFF):   State.OFF,
-    (State.BLINKING, Trigger.CMD_ON):    State.ON,
-    (State.BLINKING, Trigger.CMD_COLOR): State.ON,
+    (State.BLINKING, Trigger.CMD_STEADY): State.ON,
     (State.BLINKING, Trigger.CMD_BLINK): State.BLINKING,
 }
 

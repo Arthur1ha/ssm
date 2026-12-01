@@ -3,20 +3,21 @@
 from typing import Any
 
 from copy import deepcopy
-from edge.lamp_contract import ACTION_SCHEMAS, BLINK_DEFAULT, DEFAULT_ON_BRIGHTNESS, valid_params
+from edge.lamp_contract import ACTION_SCHEMAS, BLINK_DEFAULT, valid_params
 
 PHYSICAL_TIMEOUT = 20.0
 
 # Public subset and its tool association live here; hardware argument limits
 # are the versioned firmware contract, consumed by the receiver as well.
 LAMP_SKILLS = {
-    "SET_STATE": {"tool": "set_led_state", "id": "set_light_state", "name": "开关灯",
-                  "description": "切换灯环的照明状态"},
-    "SET_COLOR": {"tool": "set_led_color", "id": "set_light_color", "name": "设置灯光颜色",
-                  "description": "一次设置 RGB 和亮度并亮起指定颜色；省略亮度时保留当前非零值，熄灭时使用默认开灯亮度。显式 brightness=0 仍为关灯。相对调节以执行前状态选定目标，颜色和亮度合并一次设置，成功后结束本次调整"},
-    "BLINK": {"tool": "blink_led", "id": "blink_light", "name": "闪烁灯光",
-              "description": "默认持续闪烁（count=0），直到开灯、关灯或调色；回执确认已启动。仅明确指定正整数次数时，闪完恢复先前灯光并确认完成"},
+    "SET_STEADY": {"tool": "set_led_steady", "id": "set_light_steady", "name": "常亮",
+                   "description": "一次设置常亮，可同时指定完整 RGB 和亮度。省略 RGB 或亮度时沿用固件保存的上次有效常亮值；RGB须整组提供且不能全黑，亮度范围1–255；需要熄灭时使用关灯。不先开灯再调色。成功后结束本次调整"},
+    "TURN_OFF": {"tool": "turn_off_led", "id": "turn_off_light", "name": "关灯",
+                 "description": "关闭灯环并停止闪烁，保留上次有效常亮颜色和亮度；无业务参数"},
+    "BLINK": {"tool": "blink_led", "id": "blink_light", "name": "闪烁",
+              "description": "默认持续闪烁（count=0），直到常亮或关灯；回执确认已启动。仅明确指定正整数次数时，闪完恢复先前灯光并确认完成"},
 }
+
 PHYSICAL_ACTIONS = {
     action: {"tool": metadata["tool"], "timeout": PHYSICAL_TIMEOUT}
     for action, metadata in LAMP_SKILLS.items()
@@ -111,18 +112,6 @@ def valid_lamp_params(action: str, params: Any, *, card: dict | None = None) -> 
     return valid_params(action, params, schemas=schemas)
 
 
-def normalize_brightness(action: str, params: dict, current: dict) -> dict:
-    """Preserve lit brightness; setting a color while dark also lights it up."""
-    if action != "SET_COLOR" or "brightness" in params:
-        return params
-    brightness = current.get("brightness")
-    definition = ACTION_SCHEMAS["SET_COLOR"]["properties"]["brightness"]
-    if (type(brightness) is not int or
-            not definition["minimum"] <= brightness <= definition["maximum"]):
-        raise ValueError("current brightness is unavailable")
-    return {**params, "brightness": brightness or DEFAULT_ON_BRIGHTNESS}
-
-
 def fsm_allows(card: dict, current_ism: str, action: str, params: dict) -> bool:
     """Precheck declared transitions; the edge ISM remains final authority."""
     machine = card.get("state_machine") or {}
@@ -132,8 +121,6 @@ def fsm_allows(card: dict, current_ism: str, action: str, params: dict) -> bool:
         return False
     for edge in transitions:
         if edge.get("src") != current_ism or edge.get("action") != action:
-            continue
-        if action == "SET_STATE" and (edge.get("params") or {}).get("state") != params.get("state"):
             continue
         return True
     return False

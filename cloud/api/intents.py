@@ -697,18 +697,13 @@ def _dispatch_mqtt_task(
         raise HTTPException(status_code=503, detail="unit is offline")
     if unit_id == os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led"):
         from cloud.esp32.tool_registry import (
-            valid_lamp_params, normalize_brightness, fsm_allows,
+            valid_lamp_params, fsm_allows,
         )
         from cloud.api.main import _esp32_state
         current = (_esp32_state.actuator_snapshot().get(unit_id, {}).get("state") or {})
         current_ism = str(current.get("ism") or (card.get("state") or {}).get("ism") or "")
         if not valid_lamp_params(action, params, card=card):
             raise HTTPException(status_code=400, detail="invalid lamp action parameters")
-        if action == "SET_COLOR" and "brightness" not in params:
-            try:
-                params = normalize_brightness(action, params, current)
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not fsm_allows(card, current_ism, action, params):
             raise HTTPException(status_code=409, detail="lamp action is unavailable in the current FSM state")
     if (card.get("transport") or {}).get("kind") != "mqtt":

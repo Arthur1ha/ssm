@@ -74,6 +74,21 @@ def _validate_schema(schema: dict, params: dict) -> None:
         raise ValueError("missing required skill parameters")
     if set(params) - set(fields):
         raise ValueError("unknown skill parameters")
+    for key, dependencies in schema.get("dependentRequired", {}).items():
+        if key in params and set(dependencies) - params.keys():
+            raise ValueError("dependent skill parameters must be supplied together")
+    forbidden = schema.get("not")
+    if forbidden is not None:
+        # The public scalar schemas use a forbidden combination of constants.
+        # Keep this constraint at the shared skill/teaching boundary as well
+        # as the device receiver; invalid teachings must never be saved.
+        properties = forbidden.get("properties", {})
+        if not properties or any(set(spec) != {"const"} for spec in properties.values()):
+            raise ValueError("unsupported forbidden skill parameter schema")
+        if (not (set(forbidden.get("required", [])) - params.keys())
+                and all(key not in params or params[key] == spec["const"]
+                        for key, spec in properties.items())):
+            raise ValueError("forbidden skill parameter combination")
     for key, value in params.items():
         spec = fields[key]
         kind = spec.get("type")
@@ -369,7 +384,7 @@ def request_peer_skill(
             timeout = min(SEARCH_SERVER_TIMEOUT_S, context.expires_at - time.time())
         action = str((skill.get("invoke") or {}).get("action") or "")
         if target_unit_id not in {"go2", "cloud_orchestrator"} and skill_id not in {
-            "set_light_state", "blink_light", "adjust_lighting",
+            "set_light_steady", "turn_off_light", "blink_light", "adjust_lighting",
         }:
             raise PermissionError("peer lamp skill is not permitted")
         _skill_policy(initiator_unit_id, target_unit_id, skill_id, params, origin)

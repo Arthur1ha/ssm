@@ -22,7 +22,7 @@ async def test_parameter_edit_requires_session_csrf_and_preserves_rule_identity(
     assert saved['teaching_id'] == record['teaching_id'] and saved['revision'] == 2
     assert saved['definition']['steps'][0]['defaults'] == {'count': 3}
     assert (await client.patch(url, json=payload, headers=headers)).status_code == 409
-    invalid = {**payload, 'expected_revision': 2, 'action': 'SET_STATE'}
+    invalid = {**payload, 'expected_revision': 2, 'action': 'SET_STEADY'}
     assert (await client.patch(url, json=invalid, headers=headers)).status_code == 422
 
 

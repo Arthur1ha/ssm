@@ -51,7 +51,7 @@ def teachings(monkeypatch, tmp_path):
         catalog = catalog_for(cards[role])
         if role == "lamp":
             steps = [{"transition_ids": [edge["id"] for edge in catalog["transitions"]
-                                         if edge["action"] == "SET_COLOR"], "defaults": PURPLE}]
+                                         if edge["action"] == "SET_STEADY"], "defaults": PURPLE}]
             situation = "阅读、看书时"
         else:
             stand, hello = [next(edge for edge in catalog["transitions"]

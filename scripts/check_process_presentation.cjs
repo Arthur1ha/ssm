@@ -28,11 +28,11 @@ assert(context.processResultNotes(actualActivity).some(note=>note.text==='皮皮
 assert(!JSON.stringify(context.processResultNotes(actualActivity)).includes('esp32_desk_led'));
 assert.equal(context.processRecord({...call,observation:{frame_id:'frame-1',as_of:100,proximity:'near'}}).observation.frame_id,'frame-1');
 assert(!JSON.stringify(context.processResultNotes({...call,observation:{frame_id:'frame-1',as_of:100,proximity:'near'}})).includes('frame-1'));
-const reading={...call,agent_id:'esp32_desk_led',tool:'set_led_color',status:'ok',fact_kind:'result',result_kind:'action',
+const reading={...call,agent_id:'esp32_desk_led',tool:'set_led_steady',status:'ok',fact_kind:'result',result_kind:'action',
   arguments:{r:255,g:234,b:198,brightness:170,task_id:'task_hidden'},
   decision_basis:{reason:'阅读需要偏暖的中性白和适合看字的亮度。',evidence:[]},
   public_result:{result:'ok',task_id:'task_hidden',request_id:'request_hidden',future_field:'must-not-render'}};
-assert.equal(context.processFactTitle(reading),'调整灯光');
+assert.equal(context.processFactTitle(reading),'常亮');
 assert.equal(context.processActionDetail(reading).text,'设为暖白，亮度设为 67%');
 assert.equal(context.processResultNotes(reading).length,0,'A successful receipt acquired a redundant success paragraph');
 assert.doesNotMatch(JSON.stringify(context.processResultNotes(reading)),/task_hidden|request_hidden|future_field|must-not-render/);

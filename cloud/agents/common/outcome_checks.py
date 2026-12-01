@@ -132,8 +132,8 @@ async def test_graph_uses_recovery_with_original_steps_and_checkpointed_context(
     executions = []
     arguments = {"r": 255, "g": 190, "b": 125, "brightness": 180}
     responses = iter([
-        AIMessage(content="", tool_calls=[{"name": "set_led_color", "args": arguments, "id": "one"}]),
-        AIMessage(content="", tool_calls=[{"name": "set_led_color", "args": arguments, "id": "two"}]),
+        AIMessage(content="", tool_calls=[{"name": "set_led_steady", "args": arguments, "id": "one"}]),
+        AIMessage(content="", tool_calls=[{"name": "set_led_steady", "args": arguments, "id": "two"}]),
         AIMessage(content="调好了，暖白。"),
     ])
 
@@ -153,7 +153,7 @@ async def test_graph_uses_recovery_with_original_steps_and_checkpointed_context(
                    initial_context={"lamp_before": {"values": {"ism": "OFF"}}})
     saver = FileCheckpointSaver(tmp_path / "checkpoints")
     await run_role_graph(run, model=Model(),
-        tool_schemas={"set_led_color": {"name": "set_led_color", "description": "设置灯色",
+        tool_schemas={"set_led_steady": {"name": "set_led_steady", "description": "设置灯色",
                                       "parameters": {"type": "object", "properties": {}}}},
         build_messages=lambda current: role_messages("按真实结果回复", current.goal),
         execute=execute, checkpointer=saver, effect_ledger=FileEffectLedger(tmp_path / "effects"))

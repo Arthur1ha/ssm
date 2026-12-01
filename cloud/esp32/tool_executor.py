@@ -5,7 +5,7 @@ import time
 import uuid
 
 from cloud.esp32.tool_registry import (
-    PHYSICAL_ACTIONS, fsm_allows, normalize_brightness, valid_auxiliary_params, valid_lamp_params,
+    PHYSICAL_ACTIONS, fsm_allows, valid_auxiliary_params, valid_lamp_params,
 )
 from cloud.space.execution import ExecutionContext
 from cloud.observability import emit_agent_event
@@ -45,10 +45,8 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
     """
     from cloud.esp32.physical_tasks import get, reserve, record_result
 
-    if action not in PHYSICAL_ACTIONS or not isinstance(params, dict):
+    if not isinstance(params, dict):
         return {"result": "rejected", "error": "invalid_lamp_action"}
-    if context.training_ref and card is None:
-        return {"result": "blocked", "error": "training_unavailable"}
     if (context.space_id != "main" or context.actor not in {"admin", "visitor", "agent"}
             or context.origin_kind not in {"user_delegated", "agent_autonomous"}):
         return {"result": "rejected", "error": "invalid_context"}
@@ -56,6 +54,21 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
         return {"result": "rejected", "error": "expired_context"}
     if context.origin_kind == "agent_autonomous" and context.persist:
         return {"result": "rejected", "error": "autonomous_persistence_forbidden"}
+    if action not in PHYSICAL_ACTIONS:
+        # Retirement prevents new dispatch, not reading a prior physical fact.
+        # Never invent an ID or normalize an old command into a new action.
+        if action in {"SET_STATE", "SET_COLOR"} and task_id:
+            try:
+                previous = get(task_id, unit_id=unit_id, session_id=context.session_id,
+                               action=action, request_params=params,
+                               origin_kind=context.origin_kind)
+            except ValueError as exc:
+                return {"result": "rejected", "error": str(exc), "task_id": task_id}
+            if previous is not None:
+                return {**previous, "action": action}
+        return {"result": "rejected", "error": "invalid_lamp_action"}
+    if context.training_ref and card is None:
+        return {"result": "blocked", "error": "training_unavailable"}
     task_id = task_id or "task_" + uuid.uuid4().hex
     request_params = dict(params)
     try:
@@ -65,6 +78,8 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                        origin_kind=context.origin_kind)
         if previous is not None:
             return {**previous, "action": action}
+        if not valid_lamp_params(action, params, card=card):
+            return {"result": "rejected", "error": "invalid_lamp_action", "task_id": task_id}
         from cloud.space.user_goals import get_goal_registry
         get_goal_registry().check(context.goal_revision)
         if card is not None:
@@ -91,20 +106,11 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                     if not training['allowed']:
                         return {"result": "blocked", "error": "training_blocked", **training}
                     params = training['params']
-                if action == "SET_COLOR" and card:
-                    machine = card.get('state_machine') or {}
-                    regions = machine.get('regions') or [machine]
-                    edge = next((edge for region in regions for edge in region.get('transitions', [])
-                                 if edge.get('id') == training['transition_id']), None)
-                    if edge:
-                        base = edge.get('params') or {}
-                        params = {**{key: base[key] for key in ('r', 'g', 'b') if key in base}, **params}
                 if action == "BLINK" and "count" not in params:
                     from cloud.esp32.tool_registry import BLINK_DEFAULT
                     params = {**params, "count": BLINK_DEFAULT}
                 if not valid_lamp_params(action, params, card=card):
                     return {"result": "rejected", "error": "invalid_lamp_action"}
-                params = normalize_brightness(action, params, current)
                 if card is not None:
                     if card.get("unit_id") != unit_id or not card.get("online"):
                         return {"result": "blocked", "error": "lamp_unavailable"}

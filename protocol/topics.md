@@ -29,7 +29,7 @@ ssm/agents/{device_id}/{type} # 整机级（status / location）
 
 | Topic | 发布者 | 格式 |
 |-------|--------|------|
-| `ssm/agents/{unit_id}/manifest` | ESP32 智能体（当前为灯） | `{"unit_id": "...", "parent_id":"...", "agent_type": "actuator", "tags":[...], "capabilities": [...], "ts": ...}`；灯的新版 manifest 带 `"fsm_version":3`，云端据此选择卡片；空 payload = 单元缺席或撤销旧声明。传感器不再发布非空 manifest；新固件启动/重连时发送一次空 retained payload 清理旧声明，云端发现层也忽略旧传感器 manifest。 |
+| `ssm/agents/{unit_id}/manifest` | ESP32 智能体（当前为灯） | `{"unit_id": "...", "parent_id":"...", "agent_type": "actuator", "tags":[...], "capabilities": [...], "ts": ...}`；灯的新版 manifest 带 `"fsm_version":4`，云端据此选择卡片；空 payload = 单元缺席或撤销旧声明。传感器不再发布非空 manifest；新固件启动/重连时发送一次空 retained payload 清理旧声明，云端发现层也忽略旧传感器 manifest。 |
 | `ssm/agents/{unit_id}/card` | Go2 / 云端编排器（retained）| 完整 AgentCard JSON；空 payload = 撤销能力声明。编排器使用内部 `unit_id=cloud_orchestrator`、`agent_type=decision`，仅进入同伴视图，不进入物理设备列表 |
 | `ssm/agents/cloud_orchestrator/status` | 云端编排器（retained + LWT） | `"online"` 或 `"offline"`；同伴请求可用性以此为准，不能以保留的 card 推断在线 |
 
@@ -37,7 +37,7 @@ ssm/agents/{device_id}/{type} # 整机级（status / location）
 
 | Topic | 发布者 | 格式 |
 |-------|--------|------|
-| `ssm/agents/{unit_id}/state` | ESP32 | 灯：`{"unit_id":"esp32_desk_led","ism":"ON","r":255,"g":200,"b":80,"brightness":180,"ts":1234567890}`；`OFF` 时 RGB/亮度全为 0；`BLINKING` 时附带 `count`，RGB/亮度是闪烁配置而非瞬时相位。旧固件的 `BRIGHT/DIM/COLOR/BLINK` 在迁移期仍可被展示。传感器继续在各自 unit_id 下发送独立的当前读数，不合并到灯的状态。 |
+| `ssm/agents/{unit_id}/state` | ESP32 | 灯：`{"unit_id":"esp32_desk_led","ism":"ON","r":255,"g":200,"b":80,"brightness":180,"last_on":{"r":255,"g":200,"b":80,"brightness":180},"ts":1234567890}`；`OFF` 时 RGB/亮度全为 0；`BLINKING` 时附带 `count`，RGB/亮度是闪烁配置而非瞬时相位。v4 仅使用 `OFF/ON/BLINKING`，不把旧固件状态别名作为当前契约。传感器继续在各自 unit_id 下发送独立的当前读数，不合并到灯的状态。 |
 
 
 ### Go2 分层运行快照（state schema v2）
@@ -103,7 +103,7 @@ ESP32 的 `ts` 为 Unix 秒。上电后先通过 NTP 校准 RTC，并按 MicroPy
 
 | Topic | 发布者 | 格式 |
 |-------|--------|------|
-| `ssm/task/{unit_id}/{task_id}` | Cloud | `{"task_id":"...","session_id":"...","action":"SET_STATE","params":{"state":"ON"},"actor":"admin\|visitor\|agent","persist":false,"space_id":"main","ts":1234567890}`；灯的正式命令为 `SET_STATE`（`ON/OFF`）、`SET_COLOR`（`r/g/b/brightness`）、`BLINK`（`r/g/b/count`）；v3 默认 `count=0` 持续闪烁，只有明确指定 `1..20` 次数时才自动结束。持续闪烁启动后即回传 `ok`（`ism_state=BLINKING`），有限次数则等待恢复后回传成功。不携带云端 service token，发布者由 broker ACL 限制为 API/编排器账号 |
+| `ssm/task/{unit_id}/{task_id}` | Cloud | `{"task_id":"...","session_id":"...","action":"SET_STEADY","params":{},"actor":"admin\|visitor\|agent","persist":false,"space_id":"main","ts":1234567890}`；灯的正式命令仅为 `SET_STEADY`（常亮，`r/g/b/brightness` 可选）、`TURN_OFF`（关灯，空参数）、`BLINK`（闪烁，`r/g/b/count`）；`fsm_version=4` 默认 `count=0` 持续闪烁，只有明确指定 `1..20` 次数时才自动结束。省略 `count` 同样为持续闪烁。持续闪烁启动后即回传 `ok`（`ism_state=BLINKING`），有限次数则等待恢复后回传成功。不携带云端 service token，发布者由 broker ACL 限制为 API/编排器账号 |
 | `ssm/result/{unit_id}/{task_id}` | ESP32 | `{"task_id":"...","session_id":"...","result":"executing\|ok\|cancelled\|blocked\|error\|unknown","ism_state":"ON","ts":...}`；仅接收与持久任务账本中已登记归属一致的回执 |
 | `ssm/task_query/{unit_id}/{task_id}` | API | `{"task_id":"...","unit_id":"...","session_id":"..."}`；只查询原任务回执，不执行物理动作；旧固件未订阅时不会误作动作命令 |
 
@@ -113,13 +113,13 @@ ESP32 的 `ts` 为 Unix 秒。上电后先通过 NTP 校准 RTC，并按 MicroPy
 
 任务消息可附带 `trace_id`（用户任务根 ID）、`run_id`（发起智能体运行）和 `request_id`（同伴请求）；ESP32 在回执中回传收到的关联字段，异步 `BLINK` 完成回执也沿用同一组值。这些字段只用于观测，不参与权限判断或设备动作选择。
 
-云端执行 `SET_COLOR` 时，显式亮度（含教导选定的亮度）保持原值；省略亮度则保留当前正亮度，当前亮度为 0 时采用现有灯契约默认亮度 30，使调色同时点亮。显式 `brightness=0` 仍表示熄灭。云端在原任务账本内记录补全后的实际参数，重试沿用原值。固件在 RGB/亮度换算后按 `WS2812_MAX_VAL=30` 限制物理输出峰值，常亮、调色和闪烁共用该上限；当前为电池供电低亮测试档。参数范围仍为 0–255，上报参数不代表限幅后的像素值。超限时三个通道同乘上限与峰值之比并取整，保持 RGB 比例至整数精度；不分别截断通道。未超限时直接输出，达到上限后继续提高亮度参数不会增加物理亮度。
+`SET_STEADY` 的 RGB 必须整组提供或整组省略，提供时禁止全黑，亮度提供时必须为 `1..255`；亮度 `0` 或全黑请求直接拒绝，不改写成关灯、不执行硬件。关灯必须显式使用 `TURN_OFF`。省略 RGB 或亮度由固件从上次有效常亮配置补齐；首次启动配置沿用固件默认值。云端不得从闪烁输出或已熄灭的物理读数推断补全值，也不注入固定颜色。常亮在一次硬件写入中同时设置颜色和亮度，结束闪烁后不先亮旧颜色。物理状态快照附带 `last_on={r,g,b,brightness}` 作为设备真实保存的有效常亮配置；它与正在输出的 RGB/亮度分离，不证明当前正在发光。旧 `SET_STATE/SET_COLOR` 命令和 v1–v3 manifest/旧灯自描述卡拒绝接入。原任务重试和查询仍保留其确切 action、参数、任务身份及结果，不把旧物理请求转换为新动作重放。固件在 RGB/亮度换算后按 `WS2812_MAX_VAL=30` 限制物理输出峰值，常亮、调色和闪烁共用该上限；当前为电池供电低亮测试档。颜色通道范围仍为 0–255，常亮亮度为 1–255，上报参数不代表限幅后的像素值。超限时三个通道同乘上限与峰值之比并取整，保持 RGB 比例至整数精度；不分别截断通道。未超限时直接输出，达到上限后继续提高亮度参数不会增加物理亮度。
 
 > 当前固件只订阅灯任务及其回执查询主题，没有离线自动控灯规则；传感器只上报状态和事件。云端离线不触发新的自主动作，已启动的硬件 tick 继续运行。
 
 ### 灯的语义技能（控制面 Card，数据面 HTTP → MQTT）
 
-灯 manifest 含 `SET_COLOR` 时，云端 Card builder 额外公开 `adjust_lighting(goal)`。Card 的设备级 `transport` 仍是 MQTT；该技能的 `invoke.transport` 可覆盖为受校验的同源路径 `/api/internal/esp32/{unit_id}/agent/tasks`。其余灯技能仍按 MQTT `ssm/task/{unit_id}/{task_id}` 派发。Card 校验只允许灯自身的内部语义端点接收服务令牌，禁止外部 URL 和跨 unit 路径。
+灯 manifest 含 `SET_STEADY` 时，云端 Card builder 额外公开 `adjust_lighting(goal)`。Card 的设备级 `transport` 仍是 MQTT；该技能的 `invoke.transport` 可覆盖为受校验的同源路径 `/api/internal/esp32/{unit_id}/agent/tasks`。其余灯技能仍按 MQTT `ssm/task/{unit_id}/{task_id}` 派发。Card 校验只允许灯自身的内部语义端点接收服务令牌，禁止外部 URL 和跨 unit 路径。
 
 编排器把定性照明目标作为 `goal` 发给灯大脑；灯规划具体 RGB、亮度和动作，并通过现有 MQTT 数据面执行。语义请求持有原 `task_id`，服务端将它关联到物理 `task_id`。与 Go2、管家一致，Graph 将 `accepted` 按动作成功处理，投影为 `result=ok` 并保留 `device_result=accepted`；任务是否终结由下面的 `final` 契约决定。`executing/timeout/unknown` 暂停后续步骤，HTTP 超时后查询 `/api/internal/esp32/{unit_id}/agent/tasks/{task_id}`，不重新提交物理命令。
 
@@ -226,7 +226,7 @@ Go2 加入活动后仍配置为 `free_explore`，启动事件及活动原话从�
 
 活动消息与动作还可附 `decision_basis={reason,evidence:[{ref,kind,source,as_of,summary,status?}]}`。`reason` 是最多 400 字的选择摘要，`evidence` 最多 8 条；摘要由当前共享上下文或真实工具观察生成，不接受模型自填的观察事实。模型通过工具参数 `decision_reason` 与 `evidence_refs` 引用 `space.decision_evidence`，发送或执行前重新校验引用；未知、过期和跨活动的观察不能支持新动作。物理工具剥离这些解释参数后才下发硬件。消息气泡直接展示正文，不自动拼接决策原因；邀请简短说明邀请和必要玩法，回执校验与安全执行细节留在内部协议。PWA 在统一折叠过程面板中按需展示当时保存的来源、时间和摘要；历史依据不因当前已过期而丢失，也不代表当前状态。
 
-活动与聊天的公开过程使用同一投影：`run_id/parent_run_id/step_id` 关联原 Graph 运行及步骤，`tool/action`、`target_unit_id`、`skill_id`、`arguments`、`requested_text`、`result_state` 保留有界公开事实。`arguments` 最多 32 个标量参数，不含上下文、凭据、模型提示或私有推理；标识最多 120 字。灯能力统一使用模型工具名 `set_led_state/set_led_color/blink_led`；活动写入、SSE 与历史读取均从 `LAMP_SKILLS` 归一化，旧文件不迁移、硬件 MQTT 命令不改变。`capability_name` 从既有灯能力声明或目标 Card 派生；同任务合并只依赖真实 task/run/step 身份，不按名称或相邻时间猜测关联。`state_at_event` 仍是当时最近反馈，不证明当前动作造成该状态。详情缺字段时保持缺失，不能补造原因或观测。
+活动与聊天的公开过程使用同一投影：`run_id/parent_run_id/step_id` 关联原 Graph 运行及步骤，`tool/action`、`target_unit_id`、`skill_id`、`arguments`、`requested_text`、`result_state` 保留有界公开事实。`arguments` 最多 32 个标量参数，不含上下文、凭据、模型提示或私有推理；标识最多 120 字。灯能力统一使用模型工具名 `set_led_steady/turn_off_led/blink_led`；活动写入、SSE 与历史读取均从 `LAMP_SKILLS` 归一化，历史事件保留原始工具身份并仅作只读展示，新的硬件 MQTT 命令严格使用 v4 三动作。`capability_name` 从既有灯能力声明或目标 Card 派生；同任务合并只依赖真实 task/run/step 身份，不按名称或相邻时间猜测关联。`state_at_event` 仍是当时最近反馈，不证明当前动作造成该状态。详情缺字段时保持缺失，不能补造原因或观测。
 
 猜拳的 `type=activity,event_type=action_result,stage=rps_result` 事件在双方展示动作回执确认后附 `game_round={round,choices,mapping,winner}`：`choices` 以真实 unit_id 为键，值为 `rock|scissors|paper`；`mapping` 保存该轮对应的灯 `color={r,g,b,brightness?}` 与中文 `label`，狗的 `action=go2_sport,arguments={cmd},label`，各项同时含 `choice`；`winner` 为获胜 unit_id 或 `draw`。双方锁定后开始并发派发时，先发布 `event_type=action_progress,stage=rps_dispatched,game_throw={round,choices,mapping}`，字段与上述回合一致但不含 `winner`；它仅公开本轮将执行的拳型，不证明发送成功、物理完成或胜负。前端从该事件同时显示双方手势，直到同一 `game_instance_id`、同轮回执判决或整局终结；普通发言和内部任务不打断展示，旧轮回执不清除新轮手势。出拳台词在公开展示阶段、判决之前发布；双方锁定前不发布秘密选择，未确认回合不发布胜负。历史虚拟形象沿用回执后的公开结果，不将其当作当前物理姿态；旧游戏记录没有结构化结果时不解析自由文本补造。
 
@@ -256,9 +256,9 @@ Go2 加入活动后仍配置为 `free_explore`，启动事件及活动原话从�
 
 `color_hunt`、`rps_siege` 和 `push_delivery` 均声明双向邀请，邀请发起方与角色职责分离。邀请发送、接收处理及接受开局前检查双方实时任务占用；未知、离线、用户/教导任务、物理回执未确认、导航或手动运动中不能开局。Go2 在 `life_state=explore` 但无具体 `life_task_id`、无导航/运动的轮次间可以参与，不能仅凭 `idle` 或灯的照明状态推断无任务。发起中的邀请按已有消息记录占位，交叉邀请不能启动第二局。已开局游戏不再用“双方空闲”条件拒绝自身正在执行的任务。
 
-`color_hunt` 在任一方向达成接受后，灯依据本活动内新鲜的环境观察自行选色，开灯和设色前均须引用真实观察；没有依据就如实结束。狗邀请灯时，灯完成真实设色准备后才给出接受消息，狗按原邀请 ID 去重后执行；接受消息沿用原邀请期限，真实执行结果通过关联消息回到原邀请，不把接受等同于完成。狗重新观察并自行选候选目标，视觉导航须返回 `ok` 且目标描述匹配本局；精确接近以 `confirmation=odom_stopped_and_visual_recheck` 确认，自动降级找物则要求 `outcome=nearby`、`found=true`、`stop.result=ok` 且找物任务 ID 与降级关联一致，才确认找到；游戏不安排后续变色、返航、关灯或姿态剧情。
+`color_hunt` 在任一方向达成接受后，灯依据本活动内新鲜的环境观察自行选色，常亮动作设置颜色前须引用真实观察；没有依据就如实结束。狗邀请灯时，灯完成真实设色准备后才给出接受消息，狗按原邀请 ID 去重后执行；接受消息沿用原邀请期限，真实执行结果通过关联消息回到原邀请，不把接受等同于完成。狗重新观察并自行选候选目标，视觉导航须返回 `ok` 且目标描述匹配本局；精确接近以 `confirmation=odom_stopped_and_visual_recheck` 确认，自动降级找物则要求 `outcome=nearby`、`found=true`、`stop.result=ok` 且找物任务 ID 与降级关联一致，才确认找到；游戏不安排后续变色、返航、关灯或姿态剧情。
 
-`push_delivery`（指挥官与送货员）已开放双向邀请，不要求安装推板。接受后角色 Graph 确认灯指挥、狗找货和配送，灯按用户要求或真实观察公布具体货物；狗复用原搜索 Graph，以原任务的 `nearby`、目标身份及停稳回执确认找到，不将找到解释为接触或送达。狗报告找到并等待灯的目的地指令，灯依据新鲜观察选择真实目的地和本单约定灯色；双方确认订单后开灯、设色并核验回执，冻结本单货物、目的地和颜色。`go2_push_cargo` 先根据同一画面的货物和目的地估算方向，必要时绕到货物背向目的地的一侧，使机器狗、货物、目的地大致共线再前进。`positioned|aligned|approached` 仅为前置步骤；`directional_push_attempted=true`、`confirmation=directional_move_and_stop` 且 `stop.result=ok` 表示朝指定方向的推送尝试已完成，本局可结束。不要求精确到位或接触后仍看见脚边货物，不强制后退复查，不凭此声称货物实际移动或已送达，`delivered=false`。观察时货物原本已在目的地附近的真实回执仍可按 `cargo_near_destination_and_stopped` 报告到位。距离用本次视觉建议或显式有限正数，不设固定步长；沿用原运动权限、教学校验、完整地图、持久去重及真实停稳。货物观察最多等待 3 秒的新鲜站立反馈，允许停稳后的遥测投影延迟，不凭停稳回执伪造姿态。邀请、角色确认、选货、找货、等待指令、灯色、位置调整、推送及结果进入原活动时间线。用户介入、灯色改变、设备断连、定位会话改变或整局期限到达会中断，旧局不重放。
+`push_delivery`（指挥官与送货员）已开放双向邀请，不要求安装推板。接受后角色 Graph 确认灯指挥、狗找货和配送，灯按用户要求或真实观察公布具体货物；狗复用原搜索 Graph，以原任务的 `nearby`、目标身份及停稳回执确认找到，不将找到解释为接触或送达。狗报告找到并等待灯的目的地指令，灯依据新鲜观察选择真实目的地和本单约定灯色；双方确认订单后用一次常亮动作设置颜色和亮度并核验回执，冻结本单货物、目的地和颜色。`go2_push_cargo` 先根据同一画面的货物和目的地估算方向，必要时绕到货物背向目的地的一侧，使机器狗、货物、目的地大致共线再前进。`positioned|aligned|approached` 仅为前置步骤；`directional_push_attempted=true`、`confirmation=directional_move_and_stop` 且 `stop.result=ok` 表示朝指定方向的推送尝试已完成，本局可结束。不要求精确到位或接触后仍看见脚边货物，不强制后退复查，不凭此声称货物实际移动或已送达，`delivered=false`。观察时货物原本已在目的地附近的真实回执仍可按 `cargo_near_destination_and_stopped` 报告到位。距离用本次视觉建议或显式有限正数，不设固定步长；沿用原运动权限、教学校验、完整地图、持久去重及真实停稳。货物观察最多等待 3 秒的新鲜站立反馈，允许停稳后的遥测投影延迟，不凭停稳回执伪造姿态。邀请、角色确认、选货、找货、等待指令、灯色、位置调整、推送及结果进入原活动时间线。用户介入、灯色改变、设备断连、定位会话改变或整局期限到达会中断，旧局不重放。
 
 配送找货阶段的 `go2_find_object` 由可信任务上下文绑定原始 `cargo`，模型只选择调用时机，不需要重填目标描述；绑定发生在共享 Graph 校验、检查点和动作去重登记前，实际目标身份及停稳仍由原工具回执核验。
 
@@ -266,7 +266,7 @@ Go2 加入活动后仍配置为 `free_explore`，启动事件及活动原话从�
 
 `rps_siege`（猜拳攻灯）沿用同一邀请与结果链，阶段顺序为接受参与、公开双方映射、确认规则、认灯定位、秘密选拳与并发展示、判胜负、兑现奖惩。接受握手只确认双方愿意参与准备，不以前置亮灯、认灯或已有映射为条件。灯的结构化提议包含三个RGB颜色和逐项颜色名称，狗的提议包含三个受动作契约支持的不同动作。执行器据此生成完整公开对应关系，动作名称沿用动作契约；双方的 `mapping_proposal` 消息先进入活动时间线，再由 `agreement` 分别记录接受或拒绝，不另行发布整份静态规则或执行流程。双方接受后发布 `terms_confirmed`，固定映射和奖惩规则，再进入认灯。规则阶段不猜测目标位置，不以尚未认灯拒绝制定规则；普通聊天不能代替正式约定。
 
-认灯保留灯模型自选识别色的步骤，开灯及设色物理回执确认后才提供提示。用户描述灯是蓝紫色球体并会放在狗的视野内；视觉问题和狗的识别决策均带此线索，但摆放承诺、同伴自述不能代替当前相机观察。狗使用设色确认后的新画面，综合球形、蓝紫色外观线索、实际发光、当前识别色和周边特征辨认，不因色调差异单独否定候选，也不凭同色物体认定身份。识别色与出拳无关，不能要求亮灯后一直保持蓝紫色。`recognition` 记录结果；观察不足或候选不唯一则保留规则并结束，不出拳。成功后将观察支持的固定目标保存于 `target_identification`，目标描述保留位置、形状或固定标记，出拳变色不换目标；此前确认的 `canonical_terms` 映射不改写。
+认灯保留灯模型自选识别色的步骤，一次常亮设色物理回执确认后才提供提示。用户描述灯是蓝紫色球体并会放在狗的视野内；视觉问题和狗的识别决策均带此线索，但摆放承诺、同伴自述不能代替当前相机观察。狗使用设色确认后的新画面，综合球形、蓝紫色外观线索、实际发光、当前识别色和周边特征辨认，不因色调差异单独否定候选，也不凭同色物体认定身份。识别色与出拳无关，不能要求亮灯后一直保持蓝紫色。`recognition` 记录结果；观察不足或候选不唯一则保留规则并结束，不出拳。成功后将观察支持的固定目标保存于 `target_identification`，目标描述保留位置、形状或固定标记，出拳变色不换目标；此前确认的 `canonical_terms` 映射不改写。
 
 一把定胜负、平局重来。两个角色的选择分别保存于既有 LangGraph 检查点，不把对手当前选择传入决策上下文。双方锁定后 `reveal` 并发派发灯变色和狗动作，各自沿用稳定任务ID与原执行门禁，不等待灯回执后才派发狗动作；网络和设备响应不保证硬件精确同步。两边结果都收集后才判拳，一方失败、未知或中断不判胜、不履约。每次模型返回后重检活动归属、用户介入及期限，过期决定不得公布或继续派发。
 

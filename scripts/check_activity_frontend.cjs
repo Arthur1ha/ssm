@@ -109,9 +109,9 @@ assert(completedSearch.some(step => step.event.task_id === 'activity-search' && 
 assert.equal(projectActivityEvents([...searchSteps,event('scene-copy','observation',{
   source:'go2.camera',text:'前方有纸箱。',media_ref:'/api/activity-photo-1',observation_event_id:'search-observation-1'})]).length,4,
   'A shared scene duplicated a search photo');
-const lampPlan=event('lamp-plan','action',{unit_id:lamp.unit_id,task_id:'light-task',action:'set_led_color',
+const lampPlan=event('lamp-plan','action',{unit_id:lamp.unit_id,task_id:'light-task',action:'set_led_steady',
   state_at_event:{status:'current',as_of:now-10,values:{ism:'ON',r:255,g:200,b:80}}});
-const lampResult=event('lamp-result','action_result',{unit_id:lamp.unit_id,task_id:'light-task',action:'set_led_color',status:'ok',
+const lampResult=event('lamp-result','action_result',{unit_id:lamp.unit_id,task_id:'light-task',action:'set_led_steady',status:'ok',
   state_at_event:{status:'current',as_of:now-9,values:{ism:'ON',r:0,g:0,b:255}}});
 // Public state rendering reads only the saved, current snapshot.
 assert.equal(context.activityPhysicalLabel(lamp,lampResult.state_at_event.values),'常亮 · 蓝色');
