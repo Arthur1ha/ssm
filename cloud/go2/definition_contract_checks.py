@@ -31,27 +31,30 @@ def test_action_copy_preview_and_deadline_follow_one_definition(monkeypatch):
 
 
 def test_axis_limit_reaches_card_model_receiver_and_adapter(monkeypatch):
-    monkeypatch.setitem(actions.VELOCITY_LIMITS, "x", .2)
+    monkeypatch.setitem(actions.VELOCITY_LIMITS, "x", .4)
     skill = get_card_skill("go2_move")
     assert skill["params_schema"] == tool_schemas()["go2_move"]["parameters"]
     assert skill["params_schema"]["properties"]["speed"]["maximum"] == actions.VELOCITY_LIMITS['z']
-    assert actions.resolve_move_speed('forward') == .2
+    assert actions.resolve_move_speed('forward') == .3
+    assert actions.resolve_move_speed('forward', .4) == .4
     with pytest.raises(ValueError, match="maximum"):
-        actions.validate_move_goal({"direction": "forward", "distance_m": 1, "speed": .21})
+        actions.validate_move_goal({"direction": "forward", "distance_m": 1, "speed": .41})
     actions.validate_move_goal({"direction": "turn_right", "angle_deg": 30, "speed": .8})
     with pytest.raises(ValueError, match="range"):
-        Go2Connection._validate_velocity(x=.21)
-    widget = next(w for w in _build_go2_card()["widgets"] if w["type"] == "joystick")
-    assert widget["params_schema"]["properties"]["x"]["maximum"] == .2
+        Go2Connection._validate_velocity(x=.41)
+    control = next(edge["velocity_control"] for region in _build_go2_card()["state_machine"]["regions"]
+                   for edge in region["transitions"] if edge.get("velocity_control"))
+    assert control["directions"]["forward"]["max_speed"] == .4
 
 
-def test_angular_limit_reaches_joystick_and_relative_turn_without_linear_cap(monkeypatch):
+def test_angular_limit_reaches_native_control_and_relative_turn_without_linear_cap(monkeypatch):
     monkeypatch.setitem(actions.VELOCITY_LIMITS, "z", .7)
     assert actions.resolve_move_speed('turn_right') == .7
     assert actions.resolve_move_speed('turn_left', .6) == .6
     assert actions.resolve_move_speed('forward') == .3
-    widget = next(w for w in _build_go2_card()["widgets"] if w["type"] == "joystick")
-    assert widget["params_schema"]["properties"]["z"]["maximum"] == .7
+    control = next(edge["velocity_control"] for region in _build_go2_card()["state_machine"]["regions"]
+                   for edge in region["transitions"] if edge.get("velocity_control"))
+    assert control["directions"]["turn_left"]["max_speed"] == .7
     with pytest.raises(ValueError, match="maximum"):
         actions.validate_move_goal({"direction": "turn_left", "angle_deg": 30, "speed": .71})
 

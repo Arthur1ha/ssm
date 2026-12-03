@@ -32,25 +32,9 @@ function trainingTransitionIds(record) {
   const definition = record?.definition || record?.after?.definition || {};
   return [...new Set((definition.steps || []).flatMap(step => step.transition_ids || []))];
 }
-function trainingAssociationLabel(record, catalog) {
-  const definition = record?.definition || {};
-  if (definition.trigger) return trainingTransitionView(record,catalog).eventText;
-  return definition.situation || ({happy:'开心时',curious:'好奇时',confused:'困惑时',surprised:'惊讶时',
-      angry:'生气时',sad:'难过时',relaxed:'放松时'})[definition.emotion] || trainingRuleText(record);
-}
-/* Comparison changes saved associations only. Card topology, live posture and
- * command admission keep using the current device snapshot in both views. */
 function trainingPreviousRecord(record) {
   if (!record || record.revision === 1) return null;
   return record.history?.find(item => item.revision === record.revision - 1) || null;
-}
-function trainingComparisonRecords(records, teachingId, before) {
-  if (!before || !teachingId) return records;
-  return records.flatMap(record => {
-    if (record.teaching_id !== teachingId) return [record];
-    const previous = trainingPreviousRecord(record);
-    return previous ? [previous] : [];
-  });
 }
 function trainingRecordProjection(record, catalog) {
   if (!record || record.stepSummaries) return record;
@@ -73,8 +57,6 @@ function trainingNeedsConfirmation(record, catalog) {
   return !!(record.execution_reasons?.some(reason => reason.code === 'capability_changed')
     || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash && !compatible);
 }
-/* Every phase belongs to one exact rule version, connection, run and step.
- * A receipt cannot stand in for a camera observation or measured posture. */
 const trainingEmotionLabels = {neutral:'平常',happy:'开心',curious:'好奇',confused:'困惑',surprised:'惊讶',angry:'生气',sad:'难过',relaxed:'放松'};
 const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度',cooldown_s:'执行间隔'};
 function trainingValueText(value, schema = {}) {
@@ -207,34 +189,30 @@ function trainingRuleHeading(record,catalog) {
 // Only the saved definition and its current Card projection describe a rule.
 // Alternatives in one step are not a sequence, and optional display summaries
 // cannot replace an event, action parameter or condition from that definition.
-function trainingRuleSentence(record,catalog,{transitionIds,_tokens}={}) {
+function trainingRuleSentence(record,catalog) {
   const projected=trainingRecordProjection(record?.after && !record.definition ? {...record.after,stepSummaries:record.stepSummaries} : record,catalog);
   const definition=projected?.definition || {};
   const groups=trainingRuleView(projected,catalog);
   const view=trainingTransitionView(projected,catalog);
-  const parameterText=(path,value,schema)=>_tokens?.[path] || trainingValueText(value,schema);
   const endWhen=text=>/[时后]$/.test(text) ? text : `${text}时`;
   const visualTarget=trainingVisionTarget(definition.trigger);
   const sharedText=trainingSharedEventText(definition.trigger,catalog);
   let cause;
-  if(visualTarget!=null)cause=`看到${parameterText('event:target',visualTarget)}时`;
+  if(visualTarget!=null)cause=`看到${trainingValueText(visualTarget)}时`;
   else if(sharedText)cause=endWhen(sharedText);
-  else if(definition.emotion!=null)cause=`${parameterText('emotion',definition.emotion,{'x-enum-labels':trainingEmotionLabels})}时`;
+  else if(definition.emotion!=null)cause=`${trainingValueText(definition.emotion,{'x-enum-labels':trainingEmotionLabels})}时`;
   else if(definition.situation)cause=endWhen(definition.situation);
   else if(definition.trigger){
     const spec=catalog?.events?.find(event=>event.id===definition.trigger.event_id);
     const fields=Object.entries(definition.trigger.where || {}).map(([key,value])=>{
       const schema=spec?.params_schema?.properties?.[key];
-      return `${schema?.title || trainingParameterLabels[key] || key}为${parameterText(`event:${key}`,value,schema)}`;
+      return `${schema?.title || trainingParameterLabels[key] || key}为${trainingValueText(value,schema)}`;
     });
     cause=`${view.event}${fields.length ? `（${fields.join('、')}）` : ''}事件发生时`;
   }else cause=(definition.origins || []).length===1 && definition.origins[0]==='agent_autonomous' ? '自主决策时' : '收到请求时';
   if(definition.situation && (definition.trigger || definition.emotion!=null))cause=`${cause}，且${endWhen(definition.situation)}`;
-  const selectedIds=transitionIds && new Set(transitionIds);
   const steps=trainingSteps(projected).map(step=>{
-    const candidates=(step.transition_ids || []).map(id=>catalog?.transitions?.find(edge=>edge.id===id)).filter(Boolean);
-    const selected=selectedIds ? candidates.filter(edge=>selectedIds.has(edge.id)) : [];
-    const edges=selected.length ? selected : candidates;
+    const edges=(step.transition_ids || []).map(id=>catalog?.transitions?.find(edge=>edge.id===id)).filter(Boolean);
     const actions=[...new Set(edges.map(edge=>edge.action))];
     const group=groups[step.step_index+1];
     const defaults=step.defaults || {};
@@ -243,10 +221,9 @@ function trainingRuleSentence(record,catalog,{transitionIds,_tokens}={}) {
     let action;
     const used=new Set();
     if(actions.includes('BLINK') || (!edges.length && /闪烁/.test(fallback))){
-      const countPath=`step:${step.step_index}:count`;
       action='count' in defaults ? defaults.count===0
-        ? `持续闪烁${_tokens?.[countPath] ? `（次数 ${_tokens[countPath]}）` : ''}`
-        : `闪烁 ${parameterText(countPath,defaults.count)} 次` : '闪烁';
+        ? '持续闪烁'
+        : `闪烁 ${trainingValueText(defaults.count)} 次` : '闪烁';
       used.add('count');
     }else if(destinations.length && (step.goal_state || edges.every(edge=>edge.src!==edge.dst) && !Object.keys(defaults).length)){
       action=`切换到${destinations.join('或')}`;
@@ -255,7 +232,7 @@ function trainingRuleSentence(record,catalog,{transitionIds,_tokens}={}) {
       : fallback;
     const params=Object.entries(defaults).filter(([key])=>!used.has(key)).map(([key,value])=>{
       const field=group?.fields?.find(item=>item.key===key);
-      return `${field?.label || trainingParameterLabels[key] || key} ${parameterText(`step:${step.step_index}:${key}`,value,field?.schema)}`;
+      return `${field?.label || trainingParameterLabels[key] || key} ${trainingValueText(value,field?.schema)}`;
     });
     if(params.length)action+=`（${params.join('、')}）`;
     const conditions=(step.conditions || []).filter(condition=>{
@@ -271,23 +248,8 @@ function trainingRuleSentence(record,catalog,{transitionIds,_tokens}={}) {
     if(conditions.length)action=`满足${conditions.join('且')}时，${action}`;
     return action;
   });
-  const interval=definition.cooldown_s!=null ? `；执行间隔 ${parameterText('cooldown_s',definition.cooldown_s)} 秒` : '';
+  const interval=definition.cooldown_s!=null ? `；执行间隔 ${trainingValueText(definition.cooldown_s)} 秒` : '';
   return `${cause}，${steps.join('，然后') || '状态转移待同步'}${interval}。`;
-}
-let trainingRulePartsRevision=0;
-function trainingRuleParts(record,catalog,options={}) {
-  const fields=trainingRuleView(record,catalog).flatMap(group=>group.fields).filter(field=>field.editable);
-  const prefix=`\uE000SSM${++trainingRulePartsRevision}:`;
-  const tokens=Object.fromEntries(fields.map((field,index)=>[field.path,`${prefix}${index}\uE001`]));
-  const sentence=trainingRuleSentence(record,catalog,{...options,_tokens:tokens});
-  const pattern=new RegExp(`${prefix}(\\d+)\uE001`,'g');
-  const parts=[];let previous=0;
-  for(const match of sentence.matchAll(pattern)){
-    if(match.index>previous)parts.push({text:sentence.slice(previous,match.index)});
-    parts.push({field:fields[Number(match[1])]});previous=match.index+match[0].length;
-  }
-  if(previous<sentence.length)parts.push({text:sentence.slice(previous)});
-  return parts;
 }
 function trainingRuleChanges(before,after,catalog) {
   const flatten=record=>Object.fromEntries(trainingRuleView(trainingRecordProjection(record,catalog),catalog)
@@ -344,70 +306,6 @@ function trainingParameterPatch(record, catalog, values) {
   }
   return patch;
 }
-function trainingActivityEvent(previous, item, unitId, now = Date.now()/1000) {
-  const revision = item?.revision ?? item?.version;
-  const terminal = item?.fact_kind === 'result' && item.public_result?.training_run_finished === true;
-  const skipped = item?.fact_kind === 'result' && item.public_result?.skipped === true;
-  if (item?.type !== 'agent_progress' || item.result_kind !== 'training'
-    || (item.agent_id || item.unit_id) !== unitId || !item.teaching_id
-    || !Number.isInteger(revision) || revision < 1
-    || item.revision != null && item.version != null && item.revision !== item.version
-    || !item.run_id || !item.step_id || !item.transition_id && !terminal && !skipped || !item.device_epoch
-    || !Number.isInteger(item.step_index) || item.step_index < 0 || !Number.isInteger(item.sequence)
-    || !Number.isFinite(item.ts) || item.ts > now + 1 || now - item.ts > 90
-    || !['observation','call','result'].includes(item.fact_kind)) return previous;
-  if (item.fact_kind === 'observation' && (!item.observation_event_id || !item.observation_id
-    || !Number.isFinite(item.as_of) || item.as_of > now + 1 || now - item.as_of > 5)) return previous;
-  const runKey = `${revision}:${item.device_epoch}:${item.run_id}`;
-  const sameRun = previous && previous.revision === revision && previous.device_epoch === item.device_epoch
-    && previous.run_id === item.run_id;
-  const same = sameRun && previous.step_id === item.step_id;
-  const sourceAsOf = Number.isFinite(item.as_of) ? item.as_of : null;
-  if (previous && (revision < previous.revision || previous.retiredRuns?.includes(runKey)
-    || (sameRun ? previous.run_result && !terminal || item.sequence <= previous.sequence || item.step_index < previous.step_index
-      || same && !terminal && item.transition_id !== previous.transition_id
-      : sourceAsOf != null && previous.sourceAsOf != null && previous.device_epoch === item.device_epoch
-        ? sourceAsOf <= previous.sourceAsOf : item.ts <= previous.ts))) return previous;
-  const retiredRuns = [...(previous?.retiredRuns || [])];
-  if (previous && !sameRun) retiredRuns.push(`${previous.revision}:${previous.device_epoch}:${previous.run_id}`);
-  const steps = {...(sameRun ? previous.steps : {})};
-  if (!terminal) steps[item.step_index] = {...(same ? steps[item.step_index] : {}),step_id:item.step_id,
-    transition_id:item.transition_id,step_index:item.step_index,[item.fact_kind]:item};
-  return {...(same ? previous : {}),...(sameRun && previous.observation ? {observation:previous.observation} : {}),
-    teaching_id:item.teaching_id,revision,device_epoch:item.device_epoch,
-    run_id:item.run_id,step_id:item.step_id,step_index:item.step_index,transition_id:item.transition_id,
-    sequence:item.sequence,ts:item.ts,sourceAsOf:sourceAsOf ?? (sameRun ? previous.sourceAsOf : null),
-    retiredRuns:retiredRuns.slice(-16),steps,...(terminal ? {run_result:item} : {[item.fact_kind]:item})};
-}
-function trainingActivityFor(record, activities, epoch, now = Date.now()/1000) {
-  const activity = activities?.[record.teaching_id];
-  const step = record.definition?.steps?.[activity?.step_index];
-  const terminal = activity?.run_result?.public_result?.training_run_finished === true;
-  if (!activity || record.desired_status !== 'enabled' || activity.revision !== record.revision
-    || activity.device_epoch !== epoch || now - activity.ts > (terminal || activity.result ? 12 : 90)
-    || !step || !(step.transition_ids?.includes(activity.transition_id)
-      || activity.transition_id == null && (terminal || activity.result?.public_result?.skipped === true))) return null;
-  return activity;
-}
-function trainingActivitySummary(record, activity) {
-  if (!activity) return null;
-  const total = record.definition?.steps?.length || 0;
-  const terminal = activity.run_result?.public_result;
-  const observedCount = Object.values(activity.steps || {}).filter(step=>
-    (step.result?.status || step.result?.public_result?.result) === 'ok').length;
-  const completed = terminal && Number.isInteger(terminal.step_count)
-    ? Math.max(0,Math.min(total,terminal.step_count)) : observedCount;
-  const result = terminal?.result || activity.result?.status || activity.result?.public_result?.result;
-  const count = `${completed}/${total}`;
-  const text = terminal ? result === 'ok' ? `本次完成 · ${count}`
-    : ['accepted','executing','timeout','unknown'].includes(result) ? `等待确认 · ${count}`
-      : result === 'cancelled' ? `本次已中断 · ${count}` : completed ? `本次部分完成 · ${count}` : `本次未完成 · ${count}`
-    : ['executing','timeout','unknown','accepted'].includes(result) ? `等待确认 · ${count}`
-      : result && result !== 'ok' ? `本次未完成 · ${count}`
-        : completed === total && total ? `正在收尾 · ${count}`
-          : activity.call || completed ? `执行中 · ${count}` : '已感知';
-  return {text,completed,total,terminal:!!terminal,result,error:terminal?.error || activity.result?.public_result?.error};
-}
 function trainingProposalOpen(proposal) {
   return !!proposal && !proposal.confirmed && !proposal.cancelled && !proposal.superseded
     && !proposal.superseded_by && !proposal.expired;
@@ -454,8 +352,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
   const [readErrors, setReadErrors] = useState({});
   const [proposalErrors, setProposalErrors] = useState({});
   const [resetVersion, setResetVersion] = useState(0);
-  const [activities, setActivities] = useState({});
-  const [recentChange, setRecentChange] = useState(null);
   const snapshotValue = useRef(null);
   const generation = useRef(0);
   const allUnits = useRef([]);
@@ -475,12 +371,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     try {
       const data = await apiClient.request(`/api/devices/${encodeURIComponent(unitId)}/training`);
       if (!current(token) || sequence !== snapshotRequest.current) return;
-      if (snapshotValue.current) {
-          const changed = (data.records || []).filter(record => !snapshotValue.current.records?.some(old =>
-            old.teaching_id === record.teaching_id && old.revision === record.revision))
-            .sort((a,b) => b.updated_at - a.updated_at)[0];
-          if (changed) setRecentChange({teaching_id:changed.teaching_id,revision:changed.revision});
-      }
       snapshotValue.current = data; setSnapshot(data);
       setCatalogs(previous=>({...previous,[unitId]:data.catalog}));
       setReadErrors(previous => ({...previous,snapshot:''})); return data;
@@ -528,30 +418,21 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
   }, [unitId, sessionId, canEdit]);
   useEffect(() => {
     setSnapshot(null); setAllRecords([]); setCatalogs({}); setProposals([]); setError(''); setReadErrors({}); setProposalErrors({});
-    setActivities({}); setRecentChange(null);
     snapshotValue.current = null;
     load(); loadHistory();
     return () => { generation.current++; };
   }, [load, loadHistory]);
   useEffect(() => {
     const refresh = () => { load(); loadHistory(); if (allUnits.current.length) loadAll(); };
-    const reconnected = () => { setActivities({}); refresh(); };
+    const reconnected = refresh;
     const onEvent = event => {
       const item = event.detail?.payload || event.detail || {};
-      if (unitId && item.type === 'agent_progress' && item.result_kind === 'training') {
-        setActivities(previous => {
-          const next = trainingActivityEvent(previous[item.teaching_id],item,unitId);
-          return next === previous[item.teaching_id] ? previous : {...previous,[item.teaching_id]:next};
-        });
-        return;
-      }
       if (!item.type?.startsWith('training.') || unitId && item.unit_id && item.unit_id !== unitId) return;
       if (item.type === 'training.reset') {
         generation.current++;
         snapshotRequest.current++; allRequest.current++; historyRequest.current++;
         proposalRequests.current.clear();
         setSnapshot(null); setProposals([]); setProposalErrors({}); setError('');
-        setActivities({}); setRecentChange(null);
         snapshotValue.current = null;
         setAllRecords(previous => item.unit_id ? previous.filter(record => record.unit_id !== item.unit_id) : []);
         setResetVersion(previous => previous + 1);
@@ -614,8 +495,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       snapshotValue.current=apply(snapshotValue.current);
       setSnapshot(apply);
       setAllRecords(previous=>previous.map(item=>item.teaching_id===removed.teaching_id ? removed : item));
-      setActivities(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>id!==removed.teaching_id)));
-      setRecentChange(previous=>previous?.teaching_id===removed.teaching_id ? null : previous);
       setError('');
       void load();void loadHistory();if(allUnits.current.length)void loadAll();
       return true;
@@ -647,33 +526,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     if (!current(token)) return saved;
     setSnapshot(previous=>previous ? {...previous,records:(previous.records || []).map(item=>item.teaching_id===saved.teaching_id ? saved : item)} : previous);
     setAllRecords(previous=>previous.map(item=>item.teaching_id===saved.teaching_id ? saved : item));
-    setRecentChange({teaching_id:saved.teaching_id,revision:saved.revision});
     await load(); if (allUnits.current.length) await loadAll();
-    return saved;
-  };
-  const setEnabled = async (record,enabled) => {
-    if (!canEdit) throw new Error('需要管理员操作');
-    const token=generation.current;
-    invalidateReads();
-    let saved;
-    try {
-      saved=await apiClient.request(`/api/training/${encodeURIComponent(record.teaching_id)}/enabled`,{
-        method:'PUT',body:{enabled,expected_revision:record.revision}});
-    } catch (e) {
-      if (e.status===409) {void load();throw new Error('教导已有新版本，请重新读取后操作');}
-      throw new Error(apiErrorText(e,'教导状态未确认，请重新读取后重试'));
-    }
-    if (!current(token)) return saved;
-    if (saved?.teaching_id!==record.teaching_id || saved.desired_status!==(enabled?'enabled':'disabled')
-        || !Number.isInteger(saved.revision) || saved.revision<=record.revision)
-      throw new Error('尚未取得教导状态回执，请重新读取后确认');
-    invalidateReads();
-    const apply=previous=>previous ? {...previous,records:(previous.records || []).map(item=>
-      item.teaching_id===saved.teaching_id?saved:item)}:previous;
-    snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
-    setAllRecords(previous=>previous.map(item=>item.teaching_id===saved.teaching_id?saved:item));
-    setActivities(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>id!==saved.teaching_id)));
-    setError('');void load();if(allUnits.current.length)void loadAll();
     return saved;
   };
   const saveDraft = async draft => {
@@ -722,12 +575,11 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     return saved;
   };
   return {catalog:snapshot?.catalog, records:snapshot?.records || [], allRecords,
-    catalogs,saveParameters,saveDraft,setEnabled,
-    activities,recentChange,
-    edges:snapshot?.edge_annotations || [], proposals, proposal, proposalErrors,
+    catalogs,saveParameters,saveDraft,
+    proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};
 }
 Object.assign(window, {useTraining,useSessionTranscript,trainingRuleText,trainingSteps,trainingTransitionIds,
-  trainingRuleView,trainingValueText,trainingFieldInputValue,trainingParameterPatch,trainingRuleHeading,trainingRuleSentence,trainingRuleParts,trainingRuleChanges,trainingTransitionView,
-  trainingAssociationLabel,trainingPreviousRecord,trainingComparisonRecords,trainingRecordProjection,trainingNeedsConfirmation,
-  trainingActivityEvent,trainingActivityFor,trainingActivitySummary,trainingProposalOpen,trainingTimeline});
+  trainingRuleView,trainingValueText,trainingFieldInputValue,trainingParameterPatch,trainingRuleHeading,trainingRuleSentence,trainingRuleChanges,trainingTransitionView,
+  trainingPreviousRecord,trainingRecordProjection,trainingNeedsConfirmation,
+  trainingProposalOpen,trainingTimeline});

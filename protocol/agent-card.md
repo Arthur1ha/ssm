@@ -17,9 +17,9 @@ SSM Card 是 MQTT retained 控制面的能力声明。`ssm/agents/{unit_id}/card
 
 ## 状态机
 
-有状态机时需声明 `primary_region` 和非空的 `regions`；状态、转换、预览和布局只在区域内声明一次。区域的 `state_field` 是实时 payload 的字段名，例如灯的 `ism`、Go2 的 `body_state`。根层只放区域选择、连接、执行反馈、新鲜度和画布配置，不再保留 `state_field/states/transitions/views/layout/initial` 副本。没有状态快照时 UI 显示“状态待同步”。
+有状态机时需声明 `primary_region` 和非空的 `regions`；状态、转换和预览只在区域内声明一次。区域的 `state_field` 是实时 payload 的字段名，例如灯的 `ism`、Go2 的 `body_state`。根层只放区域选择、连接、执行反馈和新鲜度，不再保留 `state_field/states/transitions/views/layout/initial` 副本。白板布局由前端及已保存教导管理，不从 Card 读取旧图坐标或画布配置。没有状态快照时 UI 显示“状态待同步”。
 
-每条转移的 `src`、`dst` 必须在 `states` 中，`trigger` 和 `label` 必填；`action` 为空或省略表示设备观测或任务事件驱动的自动转移，只展示，不派发命令。`safety=true` 仅走独立安全按钮，不进入白板节点、动作分组或连线；Card 安全声明及底层停止能力保留。状态图显示节点及命令／自动事件关系，当前态与合法可请求出边重点显示；自环仍可作为操作入口，例如再次闪烁或关闭探索许可。`views` 可给状态和运行时占位态提供标签、说明和预览。支持 `light_ring`、`robot_pose`、`image`、`generic`；`image.src` 必须是同源绝对路径，未知类型拒绝 v1 卡，运行时缺少预览实现时显示文字。`layout` 可省略；声明坐标时应覆盖全部节点，消费者仍需根据节点数量避让，不能将部分固定坐标与另一种自动布局混排。
+每条转移的 `src`、`dst` 必须在 `states` 中，`trigger` 和 `label` 必填；`action` 为空或省略表示设备观测或任务事件驱动的自动转移，不派发命令。`safety=true` 仅走独立安全按钮，不进入白板节点、动作分组或连线；Card 安全声明及底层停止能力保留。白板按能力投影控制关系，真实状态高亮来自实时快照；自环仍可作为操作入口，例如再次闪烁或关闭探索许可。`views` 给状态提供标签、说明和预览类型。支持 `light_ring`、`robot_pose`、`image`、`generic`；`image.src` 必须是同源绝对路径，未知类型拒绝 v1 卡，运行时缺少预览实现时显示文字或通用图标。
 
 ### 并行区域与统一页面契约
 
@@ -37,7 +37,7 @@ SSM Card 是 MQTT retained 控制面的能力声明。`ssm/agents/{unit_id}/card
 - 公开技能可声明 `composable=true`；其编排边仍须在 `regions[].transitions` 中声明 `composable_skill=true`、确切 `skill_id`、相同公开 `action`、`completion=task_result` 及本区域的 `completion_state`。这些字段在 Card 接入时交叉校验。Go2 的有限导航、相对移动及找物以 `standing → moving` 表示运动任务，成功回执后的稳定状态为 `standing`；移动开始、停稳与目标验收继续来自原执行器，任务接单不表示完成，也不把反馈边当作用户可拖入的动作。
 - 基础移动由 `standing → moving` 的原生 `action=Move` 声明，携带 `velocity_control={action,prepare_action,stop_action,params_schema,directions}`。`directions` 声明单轴单位速度向量和各方向 `max_speed`；编辑参数只有方向与速度。点击开始沿原 `prepare_action` 准备后，通过既有认证速度通道续帧；点击停止发送原控制代次的零速度，实际停稳才回站立。准备成功、速度请求受理均不确认身体状态。失焦、离页、断连、反馈失效、权限或新目标接管终止续帧，旧异步回执不得恢复旧控制。该入口 `training_disabled=true`，不通过 `run_behavior` 或有限移动技能派发，不带地点、距离、转角或期限；持续更新与停止不绘制移动自循环。正式基础移动入口存在时设备页不重复展示摇杆。
 - Go2 显式声明 `moving → standing` 的“停止移动”命令转换，`trigger=action=StopMove`，点击沿现有认证命令通道发送官方指令。前端先终止本地速度续帧，并立即派发 `StopMove`，不等待零速度回执；该动作由同区域 `velocity_control.stop_action` 识别，不因普通请求忙碌、状态同步或姿态反馈缺失禁用，离线和权限限制仍有效。停止转换保留 `completion=unavailable`，不作为教导步骤；实时身体状态继续由执行适配更新，同方向已有命令转换时不重复绘制停稳反馈线。
-- 可选 `state_machine.diagram={width,height,sections:[{label,top}]}` 定义白板尺寸、分隔线与小标题；区域的 `diagram_group`、`node_radius` 和归一化 `layout` 坐标决定可见节点的分组、大小和位置。这些展示字段不改变运行状态、动作参数或权限。Go2 通过 `diagram.media_position="left"` 在白板左上竖排小尺寸视频和地图缩略图，两者使用相同的 16:9 外框，内容等比容纳并可点击放大；休息、待命、互动、探索置于右上“行为”，姿态和动作置于下方；连接仍只在设备标题显示。未声明媒体位置的旧 Card 沿用顶部媒体行，避免新前端遮挡旧坐标中的节点。
+- Go2 实况区在白板之外组合视频、地图及运行模式，连接状态显示在设备标题。Card 不再声明 `diagram`、区域 `layout`、`diagram_group` 或 `node_radius`；当前白板自行布局，教导的可编辑布局继续沿原保存接口存储。
 
 Go2 的连接、任务开始／结束、运动开始／停稳和姿态恢复均声明自动边。身体命令边描述可请求的目标或动作阶段；实际状态高亮来自同一连接的真实观测和执行阶段，不由点击、RPC 接受或固定延时推断。
 
@@ -135,27 +135,25 @@ Card 固定声明通用 `vision.target_presence`，教导使用 `trigger:{event_
 
 | 类型 | 必填字段 | 派发 |
 | --- | --- | --- |
-| `led_color` / `color_swatches` | `action` | `/api/commands/{unit_id}`，可选 `swatches` |
 | `connection` | `status_endpoint`、`connect_action`、`disconnect_action` | 状态读取同源端点，动作走命令 API |
-| `joystick` | `action` | 命令 API 串行发送速度与停止 |
 | `video` | 同源 `endpoint` | 优先读取同源 MJPEG 流，失败时回退到 `endpoint/snapshot?preview=true` 轻量快照；隐藏、断连或卸载时取消读取 |
 | `map` | 同源 `endpoint` | 同源地图图像 |
 
-摇杆可声明 `node_state`、`enter_action`、`exit_action`：选择对应节点时展开，或在已进入遥控时保持展开。节点和出入命令必须属于绑定区域的声明能力；进入命令被接受不会直接启用摇杆，仍等待实时 `enabled_when` 与动作门禁。双摇杆分别控制平移与转向，并合并为同一个速度向量；分别松手只清零对应分量，全部松手发送零速度，退出遥控发送停止命令。
+灯光颜色与亮度在白板转换参数中编辑，持续移动由原生 `velocity_control` 转换提供；不再声明旧调色板或摇杆 widget。`connection` 即使声明 `visible=false` 仍挂载自动连接逻辑，隐藏不等于停用。
 
-白板持续移动与摇杆共用 `controller_id/sequence` 速度入口。首帧须取得服务端接纳后才发送后续刷新，首帧等待覆盖旧任务清理与新鲜停稳校验；停止帧始终可立即发出。并发刷新中的旧序号以 `accepted/ignored=true/reason=superseded_velocity` 丢弃，前端不据此停止较新的有效速度流；已结束控制器返回 `reason=velocity_controller_closed`，前端终止续传。停止先于首帧到达时仍退役该控制器 ID，迟到首帧不得签发新目标或恢复运动；再次移动使用新 ID。
+白板持续移动沿用 `controller_id/sequence` 速度入口。首帧须取得服务端接纳后才发送后续刷新，首帧等待覆盖旧任务清理与新鲜停稳校验；停止帧始终可立即发出。并发刷新中的旧序号以 `accepted/ignored=true/reason=superseded_velocity` 丢弃，前端不据此停止较新的有效速度流；已结束控制器返回 `reason=velocity_controller_closed`，前端终止续传。停止先于首帧到达时仍退役该控制器 ID，迟到首帧不得签发新目标或恢复运动；再次移动使用新 ID。
 
-Go2 每次连接及重连后的首次运动准备在身体就绪后取得 `ClassicWalk(true)`（Sport API 2049）的成功回执，再允许移动；摇杆和所有任务 Move 共用经典行走，正常速度刷新不重复切换步态。步态未确认时阻止移动，保留连接及停止能力。Go2 点击“移动”直接完成运动准备并显示摇杆，不显示单独的进入/退出操控按钮或摇杆上方的操作说明。服务端在已有姿态、租约与连接门禁内取得 `StopMove` 确认后才发布 `control_mode=remote`；准备过程不发送非零速度，也不进入控制机身姿态的 `BalanceStand`。手动摇杆以 Sport 请求包发送 `Move(1008)` 的 `x/y/z`，松杆及失联看门狗发送 `StopMove(1003)`；每个请求有独立 ID，不等待回包阻塞后续输入。点击站立退出操控；切换到其他身体动作前先停止速度控制。自主导航也使用同一 Sport Move 通道。
+Go2 每次连接及重连后的首次运动准备识别 MotionSwitcher；MCF 模式在身体就绪后确认 `ClassicWalk(true)`（Sport API 2049），normal 模式不发送该接口，正常速度刷新不重复切换步态。步态未确认时阻止移动，保留连接及停止能力。白板持续移动沿已有姿态、租约与连接门禁完成运动准备，再通过 Sport `Move(1008)` 发送速度；准备过程不发送非零速度，也不进入控制机身姿态的 `BalanceStand`。每个请求有独立 ID，不等待回包阻塞后续输入；停止及失联看门狗沿原控制器与 `StopMove(1003)` 链路处理。切换到其他身体动作前先停止速度控制。自主导航也使用同一 Sport Move 通道。
 
 Go2 使用原生 `StopMove(1003)` 停止实际运动，云端任务通过原任务 ID 取消，探索通过 `stop_explore` 停止；不声明自定义 `STOP`、独立急停按钮或急停 HTTP 入口。原生 `StopMove` 在坐姿下可能触发起身，不作为无条件的会话清理或姿态动作前置命令。清零速度、退出遥控及新旧目标交接时，有新鲜静止证据且没有速度流或待完成身体动作，仅撤销软件控制，不发送原生停止；存在速度流、实际移动、待完成动作或身体证据不可用时仍立即发送停止。目标交接始终等待旧任务清理及新鲜线速度、角速度停稳证据，按原租约 generation 释放；软件清理或停止请求回执不能代替物理停稳。
 
-Go2 的姿态和动作在初始白板视口内全部可见，站立连接趴卧、坐下及下方动作。节点坐标及边缘留白均在画布范围内，默认无需平移寻找动作；默认显示状态转移连线。灯与 Go2 的实时状态通过白板节点标示，白板底部不再展示状态提示条。视频和地图从缩略图放大为页面内的有界浮窗，保持标题和对话入口可见，不调用全屏或遮罩整个页面。
+灯与 Go2 的实时状态通过白板节点标示，首次打开与显式切换视图适应完整白板，白板底部不再展示旧图状态提示条。视频和地图在独立实况区切换并可点击放大，不参与白板节点布局。
 
 区域可声明 `prepare_action:{via:"standing",action:"SPORT"}`。已确认坐姿或趴卧时，点击站立仅选择当前姿态对应的起身命令；点击以站立为起点的其他动作，通过 `SPORT` 的 `cmd` 与 `prepare_standing:true` 请求服务端准备。服务端 LangGraph 先执行起身，并等待同一连接、同一物理请求的站立完成回执，再发送目标动作。准备失败、身体反馈无效或任务取消均中止后续步骤。手动命令的 `dispatch_only` 保留手动请求准入，不取消页面对已知起始姿态的选择；关节反馈可用时仍等待实际动作变化及稳定目标姿态，超过短 HTTP 窗口通过已有任务查询取得完成结果。
 
 站立在白板上始终只有一个节点。起始姿态尚未确认时，该节点等待设备反馈，不弹出“起立／坐姿起身”供用户猜选；收到真实坐姿或趴卧反馈后，再自动选择对应的起身命令。
 
-未知 widget 会记录日志并跳过；已知 widget 缺必填字段或引用未知状态也跳过。控件可用 `state_field` 绑定指定区域字段，默认使用主区；`enabled_when` 为字段到 JSON 标量或标量数组的字典，逐项 AND 匹配，不支持表达式执行。`available_actions_field`、`blocked_actions_field`、`availability_key` 与区域的实时门禁语义相同。例如遥控摇杆声明 `enabled_when:{control_mode:"remote"}`，并绑定 `available_actions` 的 `Move` 键。
+未知 widget 会记录日志并跳过；已知 widget 缺必填字段或引用未知状态也跳过。控件可用 `state_field` 绑定指定区域字段，默认使用主区；`enabled_when` 为字段到 JSON 标量或标量数组的字典，逐项 AND 匹配，不支持表达式执行。白板手动动作继续复用绑定区域的实时门禁。
 
 `modes[]` 给出 `id`、`label`、`options`、同源读取端点 `get` 和命令名 `set_action`。可选 `state_field` 绑定实时模式值，有该值时优先于初始化 GET 结果，避免其他入口改模式后本页仍高亮旧值。模式切换统一走 `/api/commands/{unit_id}`，服务端仍校验管理员权限和允许值。模式命令只声明 `set_action`，不再保留 `set` 回退字段。模式是配置，不代表设备当前活动或照明状态；灯的 `manual/reactive` 不改变其 `OFF/ON/BLINKING` 事实。
 
@@ -199,11 +197,11 @@ API 生命周期持有 `cloud/space/timers.py` 的 `TimerRuntime`，从空间现
 
 教导记录、历史版本和白板提案可携带可选 `layout={nodes,edges}`。`nodes` 仅含 `id/field/value/x/y`，`edges` 仅含 `id`、可选 `sourceAnchor/targetAnchor:{x,y}`（状态节点边界上的归一化连接位置）、兼容旧布局的 `sourcePort/targetPort`（上右下左走线方向提示）、`inputSide/outputSide`（从事件卡的上右下左选择不同两侧）及 `position:{x,y}`。锚点的 `x/y` 必须为 `[0,1]` 内的有限数，且至少一个坐标为 `0` 或 `1`，不接受节点内部位置或额外字段；状态整圈边界都能连接，不再提供四个固定连接点。选中状态后提供明确的“连线”按钮，点击后选择目标状态；原边界拖动连接及键盘入口保留。点击空白、按 Esc 或取消连线清除连接状态和虚线；完成、失败、换视图及改选组件也不得留下预览线。合法状态对连接后直接展开事件与动作编辑，默认使用该状态对的合法动作，禁止凭连线制造设备能力。每类最多 64 个实例，节点和事件卡位置为有限数且绝对值不超过 100000。节点字段和值须属于 Card 已声明状态，布局不能定义动作、当前状态或权限。打开教导时仅将匹配当前定义投影的实例恢复布局，未知或过期实例不进入执行定义。未提供布局的既有记录继续按定义生成；聊天或参数更新未传布局时保留已保存布局。事件卡的输入／输出角色独立于边界方位，初次布局按源与目标位置分配走线及卡片空间，箭头始终沿逻辑源到目标；手动连接按角色更新，并保留落点在状态边界上的确切归一化位置，不从连接方位推断业务方向。初次布局后保持事件位置和连接锚点稳定，遥测更新、选择和参数编辑不触发全图重排，拖动只调整相关或被遮挡的连接；完整重新布局须显式点击“整理”。白板左侧导航默认收起，以小箭头展开或收回，展开后和白板同高，能力栏保持全宽；折叠不改变当前教导或草案。导航列基础状态机、教导名称、当前新草案及快速新建入口，长列表独立纵向滚动；每个教导条目的“…”在该条目右侧弹出紧凑浮动菜单，提供“重命名”和“删除”，不撑开侧栏；重命名将原名称文字原位替换为输入框，Enter 或失焦完成、Esc 取消，修改当前教导名称后由右上角保存按钮提交，不重命名 Card 声明的物理状态。删除复用确切版本和能力校验，取得删除回执后再移除，失败保留记录。删除当前打开教导后回基础视图并清除其草案；不展示历史、版本／加载状态或启停管理控件，设备设置不重复提供“我的教导”入口。原确认与结果位置继续区分配置保存、执行器加载和本次动作结果；初次进入或明确切换视图默认适应完整白板，不提供“原尺寸”或常驻拖动提示。
 
-旧白板提案入口 `POST /api/training/board/proposals` 仍接收完整 `ProposalRequest`（`unit_id/operation/name/definition/expected_revision/capability_hash` 和可选 `layout`，更新时带确切 `teaching_id`，替换待确认提案时带 `supersedes_proposal_id`），不提交 `user_text`。服务端以 `source_kind=visual_edit` 记录明确白板来源，复用原提案校验、确认卡片、版本保存及执行器加载链路；不把程序生成的说明伪装成用户原话。结构变化不使用仅参数快改接口。聊天命令可携带 `params.behavior_draft={definition,capability_hash,name,layout?}`；服务端校验当前目录与管理员资格后传给原角色 Graph，仅作为未保存草案上下文，不提供观察或执行授权。
+旧白板提案入口 `POST /api/training/board/proposals` 已移除，白板保存统一使用下述 `/board/save`。独立教导启停接口 `PUT /api/training/{teaching_id}/enabled` 同时退役，历史停用记录仍按原状态读取。历史 `source_kind=visual_edit` 提案仍沿原身份读取和确认，不清除已有记录。聊天命令可携带 `params.behavior_draft={definition,capability_hash,name,layout?}`；服务端校验当前目录与管理员资格后传给原角色 Graph，仅作为未保存草案上下文，不提供观察或执行授权。
 
 当前白板保存使用 `POST /api/training/board/save`：提交完整 `ProposalRequest` 和本次操作的 `save_id`，校验管理员 Cookie、CSRF、确切教导版本、能力及完整定义。点击右上角“保存”即确认这份可见配置，服务端复用原提案校验、版本提交及执行器加载链路，不再次弹确认卡。内部以 `source_kind=visual_save` 留审计，不进入待确认列表或聊天时间线；相同会话、设备及 `save_id` 的相同请求复用原保存回执，换内容复用 ID 拒绝，旧版本更新拒绝。保存不派发物理动作，保存回执不代表执行器已加载。新建和已保存教导共用此入口，基础状态机的临时编辑不进入保存。
 
-多转换白板在同一保存请求中增加 `connections`：每项包含 `id/source/target/via/completionTarget`、完整 `definition`，以及已有项的确切 `teaching_id/expected_revision`；顶层 `layout` 保存整张图。服务端逐条校验来源、动作、结束状态、权限、版本和冲突，在原分区锁内原子提交，任一失败均不落盘。每条边仍是原动作账本及执行器使用的真实记录；`board_groups` 仅保存组合与布局身份，不建立第二运行时。保存返回主记录和 `board={layout,edges}`，边带各自真实版本；快照为从属记录标记 `board_parent_id`，左侧只显示主条目，重新打开恢复所有方向及动作链。整体重命名、删除和启停作用于组内记录，删掉一条边仅撤销该边；保留历史回执，不从单条边结果推断整张图完成。
+多转换白板在同一保存请求中增加 `connections`：每项包含 `id/source/target/via/completionTarget`、完整 `definition`，以及已有项的确切 `teaching_id/expected_revision`；顶层 `layout` 保存整张图。服务端逐条校验来源、动作、结束状态、权限、版本和冲突，在原分区锁内原子提交，任一失败均不落盘。每条边仍是原动作账本及执行器使用的真实记录；`board_groups` 仅保存组合与布局身份，不建立第二运行时。保存返回主记录和 `board={layout,edges}`，边带各自真实版本；快照为从属记录标记 `board_parent_id`，左侧只显示主条目，重新打开恢复所有方向及动作链。整体重命名和删除作用于组内记录，删掉一条边仅撤销该边；保留历史回执，不从单条边结果推断整张图完成。
 
 转换三角通过现有同源 `POST /api/commands/{unit_id}`、`action=run_behavior`、`params={definition,capability_hash,name}` 和原 `request_id` 进入狗／灯自身 Graph。该明确手动请求执行一份临时有序定义，不保存、不启用事件教导，也不产生“看到主人”等观察事实；保留步骤条件、真实权限、原已保存全局约束及设备门禁。每步仍经过原训练工作流、动作账本和真实执行适配，未知或未完成结果截止后续步骤，同 ID 重试只读取原运行；模型不得为本次手动链补动作或换 ID 重做。保存、加载与执行完成分别报告。
 
@@ -215,7 +213,7 @@ API 生命周期持有 `cloud/space/timers.py` 的 `TimerRuntime`，从空间现
 
 Go2 视觉事件是整条已确认教导的启动事件：启动前检查本次新鲜观察，准入后在原运行内按顺序完成各步骤，人员或物体随后离开画面、原始观察过期均不撤销已经启动的行为。原观察保留真实时间及身份，不能投影为持续在场或新的身份确认；目标代次、明确停止或接管、连接 epoch、租约 generation、权限、规则版本、能力目录及实际姿态仍在执行边界复核。不得因观察消失重放已完成动作，超时或未知回执沿原任务查询。相同观察事件去重与运行互斥不构成冷却时间；用户未要求执行间隔时新教导的 `cooldown_s=null`，模型不得自行填写时间，不相关修改保留原配置，用户明确要求取消间隔时可清除。
 
-教导过程沿统一 `agent_progress` 事实发布，保留确切规则 ID/版本、设备 epoch、run_id、step_id 和 step_index；同次运行保留各步骤结果，步骤成功不能代表整条行为完成。派发前拦截、取消及目标已满足而跳过都须有相应结果，跳过不能伪造成派发。整次结束的结果包含 `public_result.training_run_finished=true`、`step_count`（已完成步骤，含目标已满足而跳过）、`total_steps` 及真实 `result/error/step_index`，序号晚于该次步骤事实。界面分别显示配置保存/加载状态、步骤状态和整次完成进度；只完成第一步时显示部分完成，不从第一步回执补全后续动作。
+教导过程沿统一 `agent_progress` 事实发布，保留确切规则 ID/版本、设备 epoch、run_id、step_id 和 step_index；同次运行保留各步骤结果，步骤成功不能代表整条行为完成。派发前拦截、取消及目标已满足而跳过都须有相应结果，跳过不能伪造成派发。整次结束的结果包含 `public_result.training_run_finished=true`、`step_count`（已完成步骤，含目标已满足而跳过）、`total_steps` 及真实 `result/error/step_index`，序号晚于该次步骤事实。配置保存/加载状态与执行结果分别展示；步骤和整次结果沿统一过程记录呈现，不再维护旧图的独立进度卡。只完成第一步不表示整条行为完成，不从第一步回执补全后续动作。
 
 执行器加载确认逐条校验设备归属、确切教导 ID、当前版本和保存的能力指纹；启用记录还必须匹配当前能力目录并通过定义校验。已删除、停用记录确认的是撤销，其保存的旧能力指纹无需匹配当前目录，不得因此阻断同批有效规则加载；确认撤销不会重新启用或执行该记录。
 
@@ -225,11 +223,11 @@ Go2 视觉事件是整条已确认教导的启动事件：启动前检查本次�
 
 `event_target` 为无首尾空白、1–200 字符的自由文本事件参数，仅适用于原正向视觉事件（`recognized=true` 或 `detected=true`），不能与非空 `event_params` 同时提交。服务端将“主人”“陌生人”“人”分别映射到对应的身份/在场事件，其他文本映射到 `vision.target_presence` 的 `target`，始终保留专用身份观察与普通物体观察的证据边界。转换前后的事件均须属于该设备声明的视觉事件族；目标事件仍须通过当前能力目录和首步骤 `training_events` 校验。不改动作、条件及步骤；仅保存文本不能证明主人在场。身份服务暂不可用不阻止保存未来事件，实际执行仍要求新鲜可信观察。未改变的保存不递增版本；改变参数后沿原 `teaching_id` 递增版本并等待新版本加载确认。
 
-直接删除自定义事件使用 `DELETE /api/training/{teaching_id}`，请求体为 `expected_revision` 与当前目录 `capability_hash`，校验管理员 Cookie 会话、CSRF、版本及能力目录。服务端沿原保存/确认边界递增原事件版本并标记删除，保留历史；审计草案使用 `source_kind=parameter_edit`，不进入聊天，不由浏览器伪造自然语言原话。浏览器取得确切 ID、递增版本及 `desired_status=removed` 的有效回执后，立即移除对应事件和其活动高亮；其他事件保持，连线不再关联任何自定义事件时才移除圆点。后续目录/历史刷新不阻塞删除完成反馈，删除前发起的旧读取不能恢复已删除事件；请求失败或回执不完整时保留原事件。删除不派发物理动作。
+直接删除自定义事件使用 `DELETE /api/training/{teaching_id}`，请求体为 `expected_revision` 与当前目录 `capability_hash`，校验管理员 Cookie 会话、CSRF、版本及能力目录。服务端沿原保存/确认边界递增原事件版本并标记删除，保留历史；审计草案使用 `source_kind=parameter_edit`，不进入聊天，不由浏览器伪造自然语言原话。浏览器取得确切 ID、递增版本及 `desired_status=removed` 的有效回执后，立即移除对应教导条目及其白板投影，其他教导保持。后续目录/历史刷新不阻塞删除完成反馈，删除前发起的旧读取不能恢复已删除事件；请求失败或回执不完整时保留原事件。删除不派发物理动作。
 
 聊天请求中的 `selection` 表示界面当前查看的教导或草案，供理解“改它”等承接语，不构成本轮必须修改旧教导的授权。独立的新约定允许 `propose_training(operation=create)`，即使当前选中了已保存教导或待确认草案，也不因缺少旧教导 ID 而拒绝，且不得自动替换选中草案；修改待确认草案须显式提交 `supersedes_proposal_id`。明确更新或删除仍校验选中目标、确切版本、权限及能力目录；模型不得为绕过选中目标校验把新建请求改成覆盖旧教导。
 
-模型的 `list_training` 从管理快照投影当前未删除记录，保留 `disabled` 状态、能力目录、当前定义及草案的确切 ID、版本、确认资格和失效原因；排除已删除记录、历史版本、原始 `source_text` 与审计连线注解。草案 `before` / `after` 及 `propose_training` 返回值同样不向模型传递历史或原始原话，草案以 `status` 区分 `pending`、`blocked`、`confirmed`、`cancelled`、`superseded`、`expired`。管理 API 与审计存储继续保留原记录。删除提交后该记录不再参与后续教导选择或步骤准入，不等待加载回执；历史留存不表示仍生效或待清理。查询本身不创建、保存或执行教导，查询或模型失败不得据此推测存在旧教导或待清理配置；已经准入或在途的物理动作仍按原任务记录与真实回执判断，配置删除不伪造动作停止结果。
+模型的 `list_training` 从管理快照投影当前未删除记录，保留 `disabled` 状态、能力目录、当前定义及草案的确切 ID、版本、确认资格和失效原因；排除已删除记录、历史版本和原始 `source_text`；管理快照不再生成旧图的 `edge_annotations`。草案 `before` / `after` 及 `propose_training` 返回值同样不向模型传递历史或原始原话，草案以 `status` 区分 `pending`、`blocked`、`confirmed`、`cancelled`、`superseded`、`expired`。管理 API 与审计存储继续保留原记录。删除提交后该记录不再参与后续教导选择或步骤准入，不等待加载回执；历史留存不表示仍生效或待清理。查询本身不创建、保存或执行教导，查询或模型失败不得据此推测存在旧教导或待清理配置；已经准入或在途的物理动作仍按原任务记录与真实回执判断，配置删除不伪造动作停止结果。
 
 基础状态机的查看、参数未修改的控制焦点不作为新对话草案的强制转换绑定。明确打开的教导／草案沿确切 ID 持续编辑；已修改且完整的基础转换通过 `behavior_draft` 传递该关系的定义与布局，不把其他独立控制拼成步骤。关闭展开保留可见选中和编辑内容；删除、撤销或保存导致对象身份变化时同步聊天上下文。
 

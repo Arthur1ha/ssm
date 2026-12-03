@@ -84,7 +84,7 @@ def test_mapping_is_confirmed_versioned_loaded_and_revocable(teaching):
     assert updated['revision'] == 2 and select(teaching.run) is None
     teaching.run.emotion = 'relaxed'
     assert select(teaching.run) == expected | {'revision': 2}
-    service.set_enabled(updated['teaching_id'], False, 2, teaching.session)
+    service.remove_record(updated['teaching_id'], 2, updated['capability_hash'], teaching.session)
     assert select(teaching.run) is None
 
 

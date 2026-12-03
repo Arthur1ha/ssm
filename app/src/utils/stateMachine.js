@@ -62,13 +62,6 @@ function stateActionVisible(region, transition, state) {
   const available = state?.[region.available_actions_field];
   return Array.isArray(available) && available.includes(transition.availability_key || transition.action);
 }
-function stateWidgetEnabled(widget, state) {
-  if (widget._disabled) return false;
-  if (widget.enabled_when && !Object.entries(widget.enabled_when).every(([key, expected]) =>
-    Array.isArray(expected) ? expected.includes(state?.[key]) : state?.[key] === expected)) return false;
-  const available = state?.[widget.available_actions_field];
-  return !Array.isArray(available) || available.includes(widget.availability_key || widget.action);
-}
 /* Clicking a target requests one declared, currently available transition.
  * Observation-only edges and indirect routes never become commands. */
 function stateNodeControl(node, edges) {
@@ -101,27 +94,6 @@ function stateNodeControl(node, edges) {
         || '当前状态不能直接切换到' + node.label,
   };
 }
-/* One physical line per unordered pair; keep every rule in its direction. */
-function stateGraphLinks(edges) {
-  const links = new Map();
-  for (const edge of edges) {
-    if (edge.src === edge.dst && !edge.hasTeaching) continue;
-    const [src,dst] = [edge.src,edge.dst].sort();
-    const id = JSON.stringify([src,dst]);
-    if (!links.has(id)) links.set(id,{id,src,dst,directions:[]});
-    const link = links.get(id), directionId = JSON.stringify([edge.src,edge.dst]);
-    let direction = link.directions.find(item => item.id === directionId);
-    if (!direction) { direction = {id:directionId,src:edge.src,dst:edge.dst,edges:[]}; link.directions.push(direction); }
-    direction.edges.push(edge);
-  }
-  return [...links.values()];
-}
-function stateLinkDirection(link, nodes, selectedDirection) {
-  return link.directions.find(direction => direction.id === selectedDirection)
-    || link.directions.find(direction => nodes.some(node => node.id === direction.src && node.current))
-    || link.directions.find(direction => direction.edges.some(edge => edge.active && !edge.reason))
-    || link.directions[0];
-}
 function stateTransitionLabel(transition) {
   return ({action_completed:'动作执行完毕',motion_observed:'开始移动',motion_stationary:'停止移动',
     BLINK_DONE:'闪烁结束'})[transition.trigger]
@@ -149,15 +121,9 @@ function stateCommandFeedback(machine, transition, result, describeResult) {
   const outcome = describeResult(result);
   return `${label}：${outcome}${/[。！？…]$/.test(outcome) ? '' : '。'}`;
 }
-/* Small graphs need a shallower default canvas; explicit Card diagrams win. */
-function stateGraphDimensions(nodeCount, diagram) {
-  return {width: diagram?.width || 600,
-    height: diagram?.height || (nodeCount <= 2 ? 200 : nodeCount <= 4 ? 320 : 600)};
-}
-
 /* Fold presentation-only parents into an observed child. Commands and gating
  * still belong to their original region; connection stays in the page header. */
-function stateBoardTopology(machine, state = {}, visibleTransitionIds = new Set()) {
+function stateBoardTopology(machine, state = {}) {
   const all = stateMachineRegions(machine);
   const regions = all.filter(region => region.id !== 'connection' && region.state_field !== 'connection_state');
   const primary = primaryStateRegion(machine);
@@ -168,18 +134,18 @@ function stateBoardTopology(machine, state = {}, visibleTransitionIds = new Set(
     visited.add(region.id);
     const nested = children(region, value);
     if (!nested.length) return key(region, value);
-    const child = nested.find(item => region.diagram_group && item.diagram_group === region.diagram_group)
+    const actions = new Set((region.transitions || []).map(edge => edge.action).filter(Boolean));
+    const child = nested.find(item => (item.transitions || []).some(edge => actions.has(edge.action)))
       || nested.find(item => item.id === primary?.id) || nested[0];
     return anchor(child, child.states.includes(state[child.state_field]) ? state[child.state_field] : child.states[0], visited);
   };
   const nodes = regions.flatMap(region => region.states.filter(value => !children(region, value).length)
     .map(value => ({id:key(region,value), value, region, view:region.views?.[value], label:region.views?.[value]?.label || value,
-      layout:region.layout?.[value], group:region.diagram_group, radius:region.node_radius,
       current:state[region.state_field] === value && stateRegionActive(region, all, state),
       retained:state[region.state_field] === value && region.retain_when_inactive && !stateRegionActive(region, all, state)})));
   const ids = new Set(nodes.map(node => node.id));
   const edges = regions.flatMap(region => (region.transitions || [])
-    .filter(edge => !edge.safety && (!edge.graph_hidden || visibleTransitionIds.has(edge.id))
+    .filter(edge => !edge.safety && !edge.graph_hidden
       && stateActionVisible(region, edge, state))
     .map((transition,index) => ({id:`${region.id}:${index}`,region,transition,
       src:anchor(region,transition.src),dst:anchor(region,transition.dst),
@@ -191,5 +157,5 @@ function stateBoardTopology(machine, state = {}, visibleTransitionIds = new Set(
   return {nodes,edges};
 }
 Object.assign(window, { stateMachineRegions, primaryStateRegion, stateRegionActive, stateRegionLabel,
-  stateMachineSummary, stateActionStopsMotion, stateActionReason, stateActionVisible, stateWidgetEnabled, stateNodeControl, stateBoardTopology,
-  stateGraphLinks, stateLinkDirection, stateTransitionLabel, stateCommandFeedback, stateGraphDimensions });
+  stateMachineSummary, stateActionStopsMotion, stateActionReason, stateActionVisible, stateNodeControl, stateBoardTopology,
+  stateTransitionLabel, stateCommandFeedback });

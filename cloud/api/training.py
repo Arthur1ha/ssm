@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from cloud.agents.common.training import service, store
 from cloud.agents.common.training.models import (
-    BrowserProposal, ConfirmRequest, EnabledRequest, LoadedRequest, ParameterEdit, ProposalRequest, TrustedSource, VisualSaveRequest,
+    BrowserProposal, ConfirmRequest, LoadedRequest, ParameterEdit, ProposalRequest, TrustedSource, VisualSaveRequest,
 )
 from cloud.api.auth import require_admin, require_admin_csrf, require_session
 from cloud.space.execution import ExecutionContext, require_service_context, require_authenticated_read
@@ -87,21 +87,6 @@ def proposal_history(unit_id: str | None = None, session: dict = Depends(require
     return _call(service.list_proposals, session, unit_id=unit_id)
 
 
-@router.post('/api/training/board/proposals', status_code=201)
-def propose_visual_training(request: ProposalRequest, session: dict = Depends(require_admin_csrf)):
-    """A deliberate visual edit has its own audit source, not a user utterance."""
-    from cloud.agents.common.training.board import validate_draft
-    if request.definition is None or request.operation == 'remove':
-        raise HTTPException(422, {'code': 'visual_definition_required'})
-    card = _call(service._target, request.unit_id, session['space_id'])
-    _call(validate_draft, {'definition': request.definition.model_dump(),
-        'layout': request.layout.model_dump(exclude_none=True) if request.layout is not None else None,
-        'capability_hash': request.capability_hash, 'name': request.name or '行为编排'}, card)
-    context = {**session, 'training_source': service.UserText(
-        session_id=session['session_id'], text='通过行为白板编排：' + (request.name or '行为编排'))}
-    return _call(service.propose, request.model_dump(exclude_unset=True), context, source_kind='visual_edit')
-
-
 @router.post('/api/training/board/save')
 def save_visual_training(request: VisualSaveRequest, session: dict = Depends(require_admin_csrf)):
     from cloud.agents.common.training.board import save_visual
@@ -134,11 +119,6 @@ def confirm_training(proposal_id: str, request: ConfirmRequest, session: dict = 
 @router.post('/api/training/proposals/{proposal_id}/cancel')
 def cancel_training(proposal_id: str, session: dict = Depends(require_admin_csrf)):
     return _call(service.cancel, proposal_id, session)
-
-
-@router.put('/api/training/{teaching_id}/enabled')
-def set_enabled(teaching_id: str, request: EnabledRequest, session: dict = Depends(require_admin_csrf)):
-    return _call(service.set_enabled, teaching_id, request.enabled, request.expected_revision, session)
 
 
 @router.post('/api/internal/training/{unit_id}/loaded')

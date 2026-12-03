@@ -78,7 +78,10 @@ async def test_all_removed_teachings_are_empty_current_query_without_purging_aud
 async def test_current_records_and_drafts_keep_definitions_identity_and_status_without_history(teaching_api):
     env = teaching_api
     record = env.save()
-    disabled = service.set_enabled(record['teaching_id'], False, record['revision'], env.session)
+    # A previously disabled persisted record remains readable after retiring
+    # the standalone enable/disable management endpoint.
+    disabled = store.commit(record | {'desired_status': 'disabled'},
+        expected_revision=record['revision'], proposal_id='historical-disabled')
     proposal = env.draft('新阅读事件')
     management = service.snapshot(env.unit_id, env.session)
     result = await tools.list_training({'unit_id': env.unit_id}, {}, env.api)

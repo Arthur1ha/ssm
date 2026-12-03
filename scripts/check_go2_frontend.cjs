@@ -15,17 +15,6 @@ const context = vm.createContext({ window: {} });
 vm.runInContext(read('app/src/utils/stateSnapshot.js'), context);
 vm.runInContext(read('app/src/utils/stateMachine.js'), context);
 const nodeControl = context.window.stateNodeControl;
-const grouped = context.window.stateGraphLinks([
-  {id:'manual',src:'a',dst:'b',transition:{action:'GO'}},
-  {id:'automatic',src:'a',dst:'b',transition:{trigger:'done'}},
-  {id:'reverse',src:'b',dst:'a',transition:{}},
-  {id:'loop',src:'a',dst:'a',transition:{}},
-]);
-assert.equal(grouped.length,1,'A node pair must have one line');
-assert.equal(grouped[0].directions.length,2);
-assert.equal(grouped[0].directions[0].edges.length,2,'Automatic rule was discarded behind a manual rule');
-assert.equal(context.window.stateGraphLinks([{src:'on',dst:'on',hasTeaching:true,transition:{action:'SET_STEADY'}}]).length,1,
-  'A taught parameter change disappeared because its physical state stays the same');
 assert.equal(context.window.stateTransitionLabel({trigger:'action_completed',label:'动作完成并确认姿态'}),'动作执行完毕');
 const sittingNode = {id:'body:sitting',label:'坐下',current:false};
 const sitEdge = {dst:'body:sitting',active:true,reason:'',transition:{action:'Sit',params:{}}};
@@ -90,10 +79,9 @@ assert.equal(merge(rebootedLamp,{ts:9999,ism:'ON'}).ism,'OFF',
 assert.equal(merge({ts:570,ism:'OFF'},{ts:19,ism:'ON',_received_at:1001}).ism,'ON',
   'First live post-reboot state was discarded behind a retained snapshot');
 const files = ['app/src/utils/inputAttributes.js','app/src/components/Icon.jsx','app/src/avatars/registry.js','app/src/avatars/presentation.js','app/src/avatars/Avatar.jsx','app/src/avatars/CompanionAvatar.jsx','app/src/utils/color.js', 'app/src/utils/stateMachine.js', 'app/src/utils/agentMeta.js', 'app/src/utils/stateSnapshot.js',
-  'app/src/hooks/useTraining.js', 'app/src/hooks/useContinuousVelocity.js', 'app/src/components/TrainingPreview.jsx', 'app/src/components/TrainingDrawer.jsx', 'app/src/components/TeachingLibrary.jsx', 'app/src/pages/TransitionInspector.jsx',
+  'app/src/hooks/useTraining.js', 'app/src/hooks/useContinuousVelocity.js', 'app/src/components/TrainingPreview.jsx', 'app/src/components/TrainingDrawer.jsx', 'app/src/components/TeachingLibrary.jsx', 'app/src/components/TrainingRuleCard.jsx',
   'app/src/components/DeviceWidgets.jsx', 'app/src/pages/fsmWidgets.jsx',
-  'app/src/pages/StateVisual.jsx', 'app/src/pages/FsmGraph.jsx',
-  'app/src/pages/HierarchicalFsmBoard.jsx', 'app/src/pages/FsmDevicePage.jsx'];
+  'app/src/pages/FsmDevicePage.jsx'];
 for (const name of files) compile(name);
 for (const name of ['app/src/utils/behaviorDraft.js','app/src/components/BehaviorMaterials.jsx','app/src/components/BehaviorWorkspace.jsx']) compile(name);
 compile('app/src/hooks/useSsmCore.js');
@@ -158,7 +146,7 @@ async function checkCommandResults() {
 async function checkInteractions() {
   const hooks=[],calls=[],requests=[],sources=[],listeners=new Map();let index=0,effects=[];
   const training={catalog:{hash:'current',transitions:[]},records:[],proposals:[],proposal:null,
-    resetVersion:0,activities:{},confirm(){},cancel(){},
+    resetVersion:0,confirm(){},cancel(){},
     async saveDraft(payload){calls.push({kind:'save',payload});return training.records[0] || training.proposals[0]?.after;}};
   const React={Fragment:Symbol('Fragment'),createElement:(type,props,...children)=>({type,props:{...props,children}}),
     useState(initial){const slot=index++;if(!(slot in hooks))hooks[slot]=typeof initial==='function' ? initial() : initial;
@@ -176,7 +164,7 @@ async function checkInteractions() {
     apiClient:{eventsConnected:true,devicesSynced:true,
       addEventListener(name,callback){listeners.set(name,callback);},
       removeEventListener(name,callback){if(listeners.get(name)===callback)listeners.delete(name);},
-      async request(url){requests.push(url);return {records:[],edge_annotations:[]};}},
+      async request(url){requests.push(url);return {records:[]};}},
     commandBus:{describe:result=>result?.error || result?.result || 'unknown',
       async command(unitId,action,params){calls.push({kind:'command',unitId,action,params});return {result:'accepted'};},
       async executeBehavior(unitId,payload){calls.push({kind:'behavior',unitId,payload});return {result:'ok'};}},

@@ -33,7 +33,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   }, []);
   const training = useTraining(unitId, {sessionId,canEdit:actor === 'admin'});
   const [trainingSelection, setTrainingSelection] = useState(null);
-  const [locatedTransition,setLocatedTransition] = useState(null);
   const [workspaceTarget,setWorkspaceTarget] = useState(null);
   const openedTeaching = useRef(null);
   const [currentDraftName,setCurrentDraftName] = useState('新的教导');
@@ -77,7 +76,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     else openWorkspace(navigation);
   };
   useEffect(() => {
-    setTrainingSelection(null); setLocatedTransition(null); setWorkspaceTarget(null);
+    setTrainingSelection(null); setWorkspaceTarget(null);
     setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的教导');
     behaviorDraftRef.current=null;
   }, [training.resetVersion,unitId]);
@@ -86,7 +85,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   }, [training.proposal?.proposal_id]);
   const locateTrainingTransition = location => {
     if (!location?.id || location.unit_id && location.unit_id!==unitId) return;
-    setLocatedTransition({...location,request:Date.now()});
     if (location.proposal_id || location.teaching_id) navigateWorkspace({
       kind:location.proposal_id?'proposal':'record',id:location.proposal_id || location.teaching_id});
   };
@@ -752,10 +750,6 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
   const [mediaView,setMediaView]=React.useState(media[0]?.type || 'video');
   const shownMedia=media.some(widget=>widget.type===mediaView) ? mediaView : media[0]?.type;
   const prefix=`device-media-${unitId.replace(/[^a-zA-Z0-9_-]/g,'-')}`;
-  const nativeVelocity=regions.some(region=>(region.transitions || []).some(transition=>transition.velocity_control));
-  const controls=ordered.filter(widget=>widget.visible!==false && !['video','map','connection'].includes(widget.type)
-    && !(nativeVelocity && widget.type==='joystick')
-    && (!widget.states?.length || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)));
   const renderWidget=(widget,ready=connected)=>window.fsmWidget?.(unitId,
     liveState[widget.state_field || primary?.state_field] || current,[{...widget,
       _disabled:offline || stale || busy || !!(sm?.freshness_field && liveState[sm.freshness_field]===false)}],
@@ -825,33 +819,9 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
         <p className="device-overview__mode-description">{!offline && !stale
           ? selectedMode?.view?.description || '等待设备同步运行模式' : '等待连接与最新设备状态'}</p>
       </>}
-      {controls.length>0 && <div className="device-overview__controls">{controls.map(widget=>{
-        if(widget.type!=='joystick')return <details key={widget._index} className="device-overview__remote device-overview__control">
-          <summary>{widget.label || (['led_color','color_swatches'].includes(widget.type) ? '灯光控制' : '设备控制')}</summary>
-          <div className="device-overview__remote-body">{renderWidget(widget)}</div></details>;
-        const engaged=Object.keys(widget.enabled_when || {}).length>0
-          && Object.entries(widget.enabled_when).every(([key,value])=>Array.isArray(value)
-            ? value.includes(liveState[key]) : liveState[key]===value);
-        const entry=regions.flatMap(region=>(region.transitions || []).map(transition=>({region,transition})))
-          .find(({region,transition})=>transition.action===widget.enter_action
-            && liveState[region.state_field]===transition.src && stateRegionActive(region,regions,liveState));
-        const reason=entry ? stateActionReason(sm,entry.region,entry.transition,liveState,{offline,stale,busy,actor})
-          : '当前状态不可进入遥控';
-        return <details className="device-overview__remote" key={widget._index}>
-          <summary>遥控</summary>
-          <div className="device-overview__remote-body">
-            <button type="button" className={`btn${engaged ? ' btn--danger' : ''}`}
-              disabled={engaged ? offline : !!reason} title={engaged ? '停止移动并退出遥控' : reason}
-              onClick={()=>onTransition(engaged ? {action:widget.exit_action,params:{},label:'停止移动',safety:true}
-                : entry.transition)}>{engaged ? '退出遥控' : '进入遥控'}</button>
-            {renderWidget({...widget,states:[]})}
-            {!engaged && reason && <small>{reason}</small>}
-          </div>
-        </details>;
-      })}</div>}
       {execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
     </section>
-    {ordered.filter(widget=>widget.visible===false && !(nativeVelocity && widget.type==='joystick') && (!widget.states?.length
+    {ordered.filter(widget=>widget.visible===false && (!widget.states?.length
       || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)))
       .map(widget=><React.Fragment key={`background:${widget._index}`}>{renderWidget(widget)}</React.Fragment>)}
   </section>;
@@ -925,11 +895,6 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
       </div>
     </aside>
   </>;
-}
-
-function FsmBoard(props) {
-  return <DeviceStateBoard {...props} offline={!props.connected}
-    onTransition={transition => props.onFire?.(transition.trigger)}/>;
 }
 
 function DeviceManagementPanel({ open, onClose, title, children }) {

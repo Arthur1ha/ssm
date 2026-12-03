@@ -88,9 +88,8 @@ function App({ session, logout, refreshSession }) {
   const training = useTraining('', {sessionId:session.session_id,canEdit:session.actor === 'admin'});
   const chatRows = useMemo(() => trainingTimeline(activityLog, session.actor === 'admin' ? training.proposals : []), [activityLog,training.proposals,session.actor]);
   useEffect(() => { if (session.actor === 'admin') training.loadAll(agents); }, [agents.map(agent => agent.unit_id).join(','), session.session_id]);
-  const [trainingSelection, setTrainingSelection] = useState(null);
   const [trainingLocation, setTrainingLocation] = useState(null);
-  useEffect(() => { setTrainingSelection(null); setTrainingLocation(null); }, [training.resetVersion]);
+  useEffect(() => { setTrainingLocation(null); }, [training.resetVersion]);
   const [, setAgentNamesRevision] = useState(0);
 
   const handleDeviceScan = async value => {
@@ -267,7 +266,6 @@ function App({ session, logout, refreshSession }) {
     setActivityLog(prev => [...prev,
       { type: 'user', text: t, requestId },
     ]);
-    setTrainingSelection(null);
     send(t, {
       onSuperseded: () => supersededRequests.current.add(requestId),
       onMessage: (msg, agent, event) => appendReply({ ...event, text: msg,
@@ -290,7 +288,6 @@ function App({ session, logout, refreshSession }) {
         pendingReplies.current = pending.filter(item => item.trace_id !== traceId);
         pending.filter(item => item.trace_id === traceId).forEach(appendReply);
       },
-      selection: trainingSelection,
       intentHint: options.intentHint,
     });
   };
@@ -394,7 +391,6 @@ function App({ session, logout, refreshSession }) {
               navigate(`#/devices/${encodeURIComponent(event.unit_id || 'go2')}`);
             }}/>}
           >
-          {trainingSelection && <div className="training-selection">修改规则：请直接输入新的要求。<button onClick={() => setTrainingSelection(null)}>取消</button></div>}
         </ChatPanel>
 
         </>}

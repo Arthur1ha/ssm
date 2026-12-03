@@ -95,12 +95,9 @@
       setTimeout(()=>emit({type:'training.updated',unit_id:'go2',teaching_id:record.teaching_id}),0);return clone(record);
     }
     if(path==='/api/training/proposals')return {proposals:[]};
-    if(path.endsWith('/training'))return {unit_id:'go2',catalog:clone(catalog),records:clone(activeRecords()),edge_annotations:[]};
+    if(path.endsWith('/training'))return {unit_id:'go2',catalog:clone(catalog),records:clone(activeRecords())};
     if(path.startsWith('/api/training/') && options.method==='DELETE'){
       const record=records.find(row=>row.teaching_id===path.split('/').pop());if(record){record.desired_status='removed';record.revision++;persist();changed();}return clone(record || {});
-    }
-    if(path.startsWith('/api/training/') && path.endsWith('/enabled')){
-      const record=records.find(row=>row.teaching_id===path.split('/')[3]);record.desired_status=body.enabled?'enabled':'disabled';record.revision++;persist();changed();return clone(record);
     }
     if(path.startsWith('/api/commands/')){
       if(body.action==='run_behavior')return {result:{result:'ok',reply:'手动执行演示：'+actionsFor({definition:body.params.definition}).map(row=>row.label).join(' → ')+'。未执行真机动作。',event_id:'demo_'+(++serial)}};

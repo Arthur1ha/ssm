@@ -89,7 +89,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         if (options.method && options.method !== 'GET') __writes.push({url, method:options.method});
         if (url.endsWith('/training')) {
           const current=Object.values(__fixtures).find(row=>url.includes('/'+row.card.unit_id+'/'));
-          return {records:[],edge_annotations:[],catalog:current?.catalog};
+          return {records:[],catalog:current?.catalog};
         }
         if (url.includes('/training/proposals')) return {proposals:[]};
         if (url === '/api/admin/space') return {name:'测试空间',device_ids:['go2','esp32_desk']};

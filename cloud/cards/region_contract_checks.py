@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 import json
-import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -42,7 +41,6 @@ def test_lamp_card_contains_only_one_static_declaration():
     assert region["state_field"] == "ism"
     assert card["modes"][0]["state_field"] == "autonomy_mode"
     assert not {"online", "state", "training_capabilities", "parent_id"}.intersection(card)
-    assert "params_schema" not in card["widgets"][0]
     region["states"].append("TEST_ONLY")
     assert "TEST_ONLY" not in lamp()["state_machine"]["regions"][0]["states"]
 
@@ -107,7 +105,7 @@ def test_invalid_shared_presentation_metadata_rejects_card(mutation):
 
 def test_widget_binding_uses_declared_region_and_simple_value_conditions():
     card = lamp()
-    widget = {"type": "joystick", "action": "velocity", "state_field": "ism",
+    widget = {"type": "map", "endpoint": "/api/go2/map.png", "state_field": "ism",
               "states": ["ON"], "enabled_when": {"ism": ["ON", "BLINKING"]},
               "available_actions_field": "available_actions", "availability_key": "Move"}
     card["widgets"] = [widget]
@@ -148,69 +146,6 @@ def test_mqtt_projection_preserves_execution_and_observation_evidence(monkeypatc
     card._publish_go2_state()
     published = json.loads(mqtt.publish.call_args.args[1])
     assert all(published[key] == value for key, value in snapshot.items())
-
-
-def test_go2_whiteboard_groups_do_not_invent_pose_states():
-    from cloud.go2.card import _build_go2_card
-    machine = normalize_card(_build_go2_card())['state_machine']
-    regions = {region['id']: region for region in machine['regions']}
-    assert 'unknown' not in regions['body']['states'] and 'unknown' not in regions['body']['views']
-    assert regions['activity']['diagram_group'] == regions['life']['diagram_group'] == '行为'
-    assert regions['body']['diagram_group'] == '姿态与动作'
-    assert regions['body']['node_radius'] < regions['life']['node_radius']
-    assert set(regions['body']['layout']) == set(regions['body']['states'])
-
-
-@pytest.mark.parametrize('diagram', [
-    {'width': 0, 'height': 720, 'sections': []},
-    {'width': 600, 'height': float('nan'), 'sections': []},
-    {'width': 600, 'height': 720, 'sections': [{'label': '行为', 'top': 900}]},
-    {'width': 600, 'height': 670, 'sections': [], 'media_position': 'unsupported'},
-])
-def test_reject_malformed_whiteboard_dimensions(diagram):
-    from cloud.go2.card import _build_go2_card
-    card = _build_go2_card()
-    card['state_machine']['diagram'] = diagram
-    with pytest.raises(ValueError):
-        normalize_card(card)
-
-
-def test_go2_all_actions_fit_and_contextual_joystick_contract():
-    from cloud.go2.card import _build_go2_card
-    card = normalize_card(_build_go2_card())
-    machine = card['state_machine']
-    body = next(region for region in machine['regions'] if region['id'] == 'body')
-    layout = body['layout']
-    assert len({point['y'] for point in layout.values()}) > 2
-    assert layout['standing'] == {'x': .5, 'y': 475 / 670}
-    assert any(point['x'] < .5 for point in layout.values())
-    assert any(point['x'] > .5 for point in layout.values())
-    assert any(point['y'] < layout['standing']['y'] for point in layout.values())
-    assert any(point['y'] > layout['standing']['y'] for point in layout.values())
-    regions = {region['id']: region for region in machine['regions']}
-    rest = regions['activity']['layout']['rest']
-    idle, explore, play = (regions['life']['layout'][key] for key in ('idle', 'explore', 'play'))
-    assert rest['y'] == idle['y'] < explore['y'] == play['y']
-    assert rest['x'] == explore['x'] < idle['x'] == play['x']
-    for point in layout.values():
-        assert 0 <= point['x'] <= 1 and 0 <= point['y'] <= 1
-        radius = body['node_radius'] + 7
-        x, y = point['x']*machine['diagram']['width'], point['y']*machine['diagram']['height']
-        assert radius <= x <= machine['diagram']['width']-radius
-        assert radius <= y <= machine['diagram']['height']-radius
-    joystick = next(widget for widget in card['widgets'] if widget['type'] == 'joystick')
-    assert joystick['node_state'] == 'moving'
-    assert joystick['enter_action'] == 'EnterMoveControl'
-    assert joystick['exit_action'] == 'StopMove'
-
-
-@pytest.mark.parametrize('field,value', [('node_state', 'missing'), ('enter_action', ''), ('exit_action', 'not_declared')])
-def test_reject_invalid_contextual_joystick(field, value):
-    from cloud.go2.card import _build_go2_card
-    card = _build_go2_card()
-    widget = next(item for item in card['widgets'] if item['type'] == 'joystick')
-    widget[field] = value
-    assert all(item['type'] != 'joystick' for item in normalize_card(card)['widgets'])
 
 
 @pytest.mark.parametrize("group_by", ["state", "", 1, None, ["action"]])

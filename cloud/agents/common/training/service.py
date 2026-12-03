@@ -529,8 +529,8 @@ def remove_record(teaching_id: str, expected_revision: int, capability_hash: str
     """Commit an explicit management deletion without a conversation proposal."""
     _session(session, admin=True)
     unit_id = _find_record(teaching_id, session)
-    from cloud.agents.common.training.board import change_group_status
-    grouped = change_group_status(unit_id, teaching_id, expected_revision, 'removed', session, capability_hash)
+    from cloud.agents.common.training.board import remove_group
+    grouped = remove_group(unit_id, teaching_id, expected_revision, session, capability_hash)
     if grouped is not None:
         return grouped
     trusted = {**session, 'training_source': UserText(session['session_id'], '删除自定义事件')}
@@ -540,37 +540,12 @@ def remove_record(teaching_id: str, expected_revision: int, capability_hash: str
     return confirm(preview['proposal_id'], expected_revision, session, capability_hash=capability_hash)
 
 
-def set_enabled(teaching_id: str, enabled: bool, expected_revision: int, session: dict) -> dict:
-    _session(session, admin=True)
-    if type(enabled) is not bool:
-        raise TrainingError('invalid enabled')
-    unit_id = _find_record(teaching_id, session)
-    from cloud.agents.common.training.board import change_group_status
-    grouped = change_group_status(unit_id, teaching_id, expected_revision, 'enabled' if enabled else 'disabled', session)
-    if grouped is not None:
-        return grouped
-    with store.partition_lock(unit_id, space_id=session['space_id'], write=True) as data:
-        current = data['records'][teaching_id]
-        if current['desired_status'] == 'removed':
-            raise TrainingError('teaching_removed', 409)
-        record = deepcopy(current) | {'desired_status': 'enabled' if enabled else 'disabled'}
-        card = _target(unit_id, session['space_id'])
-        if enabled:
-            _check_catalog(record, catalog_for(card))
-            _check_conflicts(record, data)
-        result = _commit(data, record, expected_revision, 'toggle_' + uuid4().hex)
-        cursor = data['cursor']
-    _emit('training.updated', space_id=session['space_id'], unit_id=unit_id,
-          teaching_id=teaching_id, revision=result['revision'], cursor=cursor)
-    return result
-
-
 def snapshot(unit_id: str, viewer: dict) -> dict:
     _session(viewer)
     card = _target(unit_id, viewer['space_id'])
     catalog = catalog_for(card)
     with store.partition_lock(unit_id, space_id=viewer['space_id']) as data:
-        projected, annotations = [], {}
+        projected = []
         for current in data['records'].values():
             record = deepcopy(current)
             loaded = record['loaded_revision'] == record['revision'] and data['loaded_epoch'].get(record['teaching_id']) == _BOOT_ID
@@ -587,12 +562,6 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
                 reasons.extend(_snapshot_execution_reasons(card, record, viewer, catalog))
             record.update(saved=True, load_status='loaded' if loaded else 'awaiting_load',
                           executable=not reasons, execution_reasons=reasons, **_explain(record, catalog))
-            for edge_id in definition_transition_ids(record['definition']):
-                annotations.setdefault(edge_id, []).append({
-                    'teaching_id': record['teaching_id'], 'revision': record['revision'],
-                    'desired_status': record['desired_status'], 'load_status': record['load_status'],
-                    'changeText': record['changeText'], 'scopeText': record['scopeText'],
-                    'execution_reasons': deepcopy(reasons)})
             if viewer['actor'] != 'admin':
                 record.pop('source_text')
                 for old in record['history']:
@@ -610,8 +579,7 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
                               and p.get('source_kind') not in {'parameter_edit', 'visual_save'}
                               and p['proposal_id'] not in data['confirmed_proposals']
                               and p.get('cancelled_at') is None and not p.get('superseded_by')
-                              and p['expires_at'] > _now()],
-                'edge_annotations': [{'transition_id': key, 'teachings': value} for key, value in annotations.items()]}
+                              and p['expires_at'] > _now()]}
 
 
 def acknowledge(unit_id: str, revisions: dict, service_context: ExecutorContext) -> dict:

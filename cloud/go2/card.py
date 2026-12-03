@@ -4,11 +4,10 @@ import json
 import logging
 import time
 from copy import deepcopy
-from math import cos, pi, sin
 from cloud.cards.validation import normalize_card
 
 from cloud.go2.connection import go2
-from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, TRANSIENT_STATES, VELOCITY_LIMITS, fsm_transitions, body_views, velocity_schema
+from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, TRANSIENT_STATES, VELOCITY_LIMITS, fsm_transitions, body_views
 from cloud.go2.state import LIFE_VIEWS, STATE_REASON_LABELS, life_transitions
 
 GO2_CARD_TOPIC = "ssm/agents/go2/card"
@@ -162,10 +161,6 @@ def _go2_state_machine() -> dict:
         "last_execution_field": "last_action",
         "freshness_field": "body_telemetry_fresh",
         "reason_labels": deepcopy(STATE_REASON_LABELS),
-        "diagram": {"width": 600, "height": 670, "media_position": "left", "sections": [
-            {"label": "行为", "top": 28},
-            {"label": "姿态与动作", "top": 295},
-        ]},
     }
     body = {"states": list(BODY_STATES), "transitions": transitions, "views": views}
     body.update(id="body", label="身体", state_field="body_state",
@@ -173,18 +168,7 @@ def _go2_state_machine() -> dict:
                 parent={"region": "activity", "state": "active"}, retain_when_inactive=True,
                 available_actions_field="available_actions", blocked_actions_field="blocked_actions",
                 manual_available_actions_field="available_manual_actions",
-                manual_blocked_actions_field="blocked_manual_actions",
-                diagram_group="姿态与动作", node_radius=34)
-    # Standing is the shared hub. Give each surrounding action its own radial
-    # corridor instead of routing multiple rows through the same grid lanes.
-    body["layout"] = {"standing": {"x": .5, "y": 475 / 670}}
-    ring = ("moving", "sitting", "stretching", "dancing1", "content", "dancing2",
-            "finger_heart", "pouncing", "jumping", "greeting", "lying")
-    for index, value in enumerate(ring):
-        angle = -pi / 2 + index * 2 * pi / len(ring)
-        body["layout"][value] = {"x": (300 + 220 * cos(angle)) / 600,
-                                 "y": (475 + 145 * sin(angle)) / 670}
-
+                manual_blocked_actions_field="blocked_manual_actions")
     state_machine["regions"] = [
         {"id": "connection", "label": "连接", "state_field": "connection_state",
          "states": ["offline", "connecting", "online"], "transitions": [
@@ -205,18 +189,12 @@ def _go2_state_machine() -> dict:
                        ("connecting", "连接中", "正在建立控制连接。"),
                        ("online", "在线", "控制连接可用；姿态另行确认。"))}},
         {"id": "activity", "label": "活动", "state_field": "activity_state",
-         "diagram_group": "行为", "node_radius": 46,
-         "layout": {"rest": {"x": .60, "y": 85 / 670}},
          "available_actions_field": "available_life_actions", "blocked_actions_field": "life_blocked_reasons",
          "parent": {"region": "connection", "state": "online"},
          "states": list(LIFE_VIEWS["activity"]),
          "transitions": life_transitions("activity"),
          "views": deepcopy(LIFE_VIEWS["activity"])},
         {"id": "life", "label": "生活", "state_field": "life_state",
-         "diagram_group": "行为", "node_radius": 46,
-         "layout": {"idle": {"x": .84, "y": 85 / 670},
-                    "play": {"x": .84, "y": 205 / 670},
-                    "explore": {"x": .60, "y": 205 / 670}},
          "available_actions_field": "available_life_actions", "blocked_actions_field": "life_blocked_reasons",
          "parent": {"region": "activity", "state": "active"},
          "states": list(LIFE_VIEWS["life"]),
@@ -303,10 +281,6 @@ def _build_go2_card() -> dict:
             },
             {"type": "video", "states": [], "placement": "media", "order": 10, "endpoint": "/api/go2/video", "requires_connection": True},
             {"type": "map", "states": [], "placement": "media", "order": 15, "endpoint": "/api/go2/map.png", "requires_connection": True},
-            {"type": "joystick", "states": ["standing", "moving"], "placement": "controls", "order": 20, "action": "velocity",
-             "state_field": "body_state", "enabled_when": {"control_mode": "remote"},
-             "node_state": "moving", "enter_action": "EnterMoveControl", "exit_action": "StopMove",
-             "available_actions_field": "available_actions", "blocked_actions_field": "blocked_actions", "availability_key": "Move", "params_schema": velocity_schema()},
         ],
     }
     from cloud.agents.common.training.catalog import declare_transition_ids

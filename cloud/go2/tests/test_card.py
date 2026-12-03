@@ -141,7 +141,6 @@ def test_go2_card_has_state_machine():
     assert control['directions']['forward'] == {'vx': 1, 'vy': 0, 'vyaw': 0, 'max_speed': .5}
     assert control['directions']['turn_left'] == {'vx': 0, 'vy': 0, 'vyaw': 1, 'max_speed': .8}
     assert sm["views"]["standing"]["type"] == "robot_pose"
-    assert set(sm["layout"]) == set(sm["states"])
     assert sm["views"]["greeting"]["pose"] == "greeting"
 
 
@@ -173,7 +172,7 @@ def test_validator_keeps_region_state_machine():
 
 
 def test_go2_card_含_autonomy_modes_与_widgets():
-    """Go2 card 应带 autonomy 模式轴、telemetry 字段与 joystick/video 富控件。"""
+    """Go2 card 保留自主模式、遥测、后台连接及视频和地图控件。"""
     router_mod, _ = _load_card_with_stub()
     card = router_mod._build_go2_card()
     modes = card.get("modes")
@@ -184,10 +183,7 @@ def test_go2_card_含_autonomy_modes_与_widgets():
     assert any(t["key"] == "body_state" for t in card.get("telemetry", []))
     widgets = card.get("widgets", [])
     types = [w["type"] for w in widgets]
-    assert "joystick" in types and "video" in types
-    joystick = next(w for w in widgets if w["type"] == "joystick")
-    assert joystick["states"] == ["standing", "moving"]
-    assert joystick["placement"] == "controls"
+    assert set(types) == {"connection", "video", "map"}
     assert next(w for w in widgets if w["type"] == "video")["placement"] == "media"
     conn = next(w for w in widgets if w["type"] == "connection")
     assert conn["auto_connect"] is True

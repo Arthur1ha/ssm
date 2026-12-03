@@ -60,13 +60,13 @@ def test_invalid_v1_does_not_replace_last_good_card(mutate):
 
 def test_unknown_or_invalid_widget_is_skipped_without_dropping_card(caplog):
     payload = card()
-    payload["widgets"].extend([
+    payload["widgets"] = [
         {"type": "map", "states": []},
         {"type": "video", "states": [], "endpoint": "https://outside.test/video"},
         {"type": "joystick", "states": ["ON"]},
-    ])
+    ]
     parsed = normalize_card(payload)
-    assert [w["type"] for w in parsed["widgets"]] == ["led_color"]
+    assert parsed["widgets"] == []
     assert "Skipping" in caplog.text
 
 
@@ -153,7 +153,7 @@ def test_device_sse_uses_registry_normalized_state(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agent_endpoint_returns_static_card_and_device_endpoint_keeps_runtime(monkeypatch):
+async def test_agent_endpoint_returns_static_card_and_device_list_keeps_runtime(monkeypatch):
     from cloud.api import devices
 
     registry = CardRegistry()
@@ -164,10 +164,10 @@ async def test_agent_endpoint_returns_static_card_and_device_endpoint_keeps_runt
     monkeypatch.setattr(devices, "get_registry", lambda: registry)
     monkeypatch.setattr(devices, "_fixed_cards", registry.get_all_cards)
     raw = await devices.device_agent_card("esp32_desk_led", _session={})
-    snapshot = await devices.get_device("esp32_desk_led", _session={})
+    snapshot = await devices.list_devices(type("Request", (), {"query_params": {}})(), _session={})
     assert json.loads(raw.body) == declaration
-    assert json.loads(snapshot.body)["online"] is True
-    assert json.loads(snapshot.body)["state"]["ism"] == "ON"
+    assert json.loads(snapshot.body)[0]["online"] is True
+    assert json.loads(snapshot.body)[0]["state"]["ism"] == "ON"
 
 
 @pytest.mark.asyncio

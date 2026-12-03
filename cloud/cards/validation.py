@@ -9,7 +9,7 @@ from copy import deepcopy
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
-_WIDGETS = {"led_color", "color_swatches", "connection", "joystick", "video", "map"}
+_WIDGETS = {"connection", "video", "map"}
 _VIEWS = {"light_ring", "robot_pose", "image", "generic"}
 _URL_KEYS = {"endpoint", "command_endpoint", "state_stream", "status_endpoint", "get"}
 
@@ -81,10 +81,6 @@ def _validate_region(sm: dict) -> None:
     _required_string(sm.get("state_field"), "state_machine.state_field")
     if "control_group_by" in sm and sm["control_group_by"] != "action":
         raise ValueError("region.control_group_by must be action")
-    if "diagram_group" in sm:
-        _required_string(sm["diagram_group"], "region.diagram_group")
-    if "node_radius" in sm and (type(sm["node_radius"]) is not int or sm["node_radius"] <= 0):
-        raise ValueError("region.node_radius must be a positive integer")
     states = sm.get("states")
     if not isinstance(states, list) or not states or any(not isinstance(s, str) or not s for s in states) or len(set(states)) != len(states):
         raise ValueError("state_machine.states must contain unique state names")
@@ -150,21 +146,6 @@ def _validate_state_machine(sm: dict) -> None:
     for field in ("connection_field", "execution_field", "last_execution_field", "freshness_field"):
         if field in sm:
             _required_string(sm[field], f"state_machine.{field}")
-    if "diagram" in sm:
-        diagram = sm["diagram"]
-        if not isinstance(diagram, dict) or any(
-                type(diagram.get(key)) not in (int, float) or not math.isfinite(diagram[key]) or diagram[key] <= 0
-                for key in ("width", "height")):
-            raise ValueError("state_machine.diagram requires positive finite dimensions")
-        if not isinstance(diagram.get("sections"), list):
-            raise ValueError("diagram.sections must be an array")
-        if "media_position" in diagram and diagram["media_position"] != "left":
-            raise ValueError("diagram.media_position must be left when present")
-        for section in diagram["sections"]:
-            if (not isinstance(section, dict) or type(section.get("top")) not in (int, float)
-                    or not math.isfinite(section["top"]) or not 0 <= section["top"] <= diagram["height"]):
-                raise ValueError("diagram section must be positioned inside the canvas")
-            _required_string(section.get("label"), "diagram.section.label")
     regions = sm.get("regions")
     if not isinstance(regions, list) or not regions:
         raise ValueError("state_machine.regions must be a nonempty array")
@@ -351,8 +332,7 @@ def normalize_card(payload: dict) -> dict:
                 raise ValueError("widget.states must be an array")
             if widget.get("placement", "controls") not in ("controls", "media"):
                 raise ValueError("widget.placement must be controls or media")
-            for field in ("state_field", "available_actions_field", "blocked_actions_field", "availability_key",
-                          "node_state", "enter_action", "exit_action"):
+            for field in ("state_field", "available_actions_field", "blocked_actions_field", "availability_key"):
                 if field in widget:
                     _required_string(widget[field], f"widget.{field}")
             if "enabled_when" in widget:
@@ -363,8 +343,6 @@ def normalize_card(payload: dict) -> dict:
                             scalar(value) or isinstance(value, list) and value and all(scalar(item) for item in value))
                             for key, value in conditions.items())):
                     raise ValueError("widget.enabled_when must map fields to JSON scalars or scalar arrays")
-            if kind in ("led_color", "color_swatches", "joystick"):
-                _required_string(widget.get("action"), f"widget.{kind}.action")
             if kind == "connection":
                 _same_origin_path(widget.get("status_endpoint"), "widget.connection.status_endpoint")
                 _required_string(widget.get("connect_action"), "widget.connection.connect_action")
@@ -380,13 +358,6 @@ def normalize_card(payload: dict) -> dict:
                     raise ValueError("widget.state_field references an undeclared state region")
             if widget_machine and any(state not in widget_machine["states"] and state not in widget_machine.get("views", {}) for state in widget.get("states", [])):
                 raise ValueError("widget.states references unknown state")
-            if kind == "joystick" and "node_state" in widget:
-                if not widget_machine or widget["node_state"] not in widget_machine["states"]:
-                    raise ValueError("joystick.node_state references unknown state")
-                for key in ("enter_action", "exit_action"):
-                    _required_string(widget.get(key), f"joystick.{key}")
-                    if not any(edge.get("action") == widget[key] for edge in widget_machine["transitions"]):
-                        raise ValueError(f"joystick.{key} references an undeclared action")
         except ValueError as exc:
             logger.warning("Skipping invalid Card widget: %s", exc)
             continue

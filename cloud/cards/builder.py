@@ -80,22 +80,6 @@ _LED_SUGGESTIONS: list[str] = [
 ]
 
 
-_LED_COLOR_SWATCHES: list[dict] = [
-    {"label": "暖白", "r": 255, "g": 226, "b": 190, "brightness": 180},
-    {"label": "自然白", "r": 255, "g": 248, "b": 235, "brightness": 180},
-    {"label": "冷白", "r": 220, "g": 235, "b": 255, "brightness": 180},
-]
-
-_LED_WIDGETS: list[dict] = [{
-    "type": "led_color",
-    "states": ["ON", "BLINKING"],
-    "placement": "controls",
-    "order": 10,
-    "action": "SET_STEADY",
-    "swatches": _LED_COLOR_SWATCHES,
-}]
-
-
 def build_card_from_manifest(manifest: dict) -> AgentCard:
     """Build a current static Card from the edge capability declaration."""
     unit_id = manifest.get("unit_id", "")
@@ -132,7 +116,6 @@ def build_card_from_manifest(manifest: dict) -> AgentCard:
         from cloud.esp32.card import adjust_lighting_skill
         if "SET_STEADY" in actions:
             skills.append(adjust_lighting_skill(unit_id))
-            card["widgets"] = deepcopy(_LED_WIDGETS)
         card["services"] = {"chat_endpoint": f"/api/esp32/{unit_id}/chat"}
         card["observations"] = [
             {"id": "sensor.sound_detected", "name": "检测到声音",

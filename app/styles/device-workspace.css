@@ -32,7 +32,6 @@
   border-top: 1px solid var(--color-border);
 }
 .device-page--behavior .chat-panel__content { padding: 12px 0 8px; }
-.device-page--behavior .training-selection { padding-inline: var(--page-gutter); }
 .device-overview {
   display: flex;
   align-items: stretch;
@@ -158,22 +157,6 @@
   font-size: var(--text-caption);
   line-height: 1.5;
 }
-.device-overview__controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; min-width: 0; }
-.device-overview__remote { min-width: 0; }
-.device-overview__remote > summary {
-  width: fit-content;
-  min-height: 28px;
-  padding: 4px 10px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--color-text-muted);
-  font-size: var(--text-caption);
-  cursor: pointer;
-}
-.device-overview__remote-body { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.device-overview__remote-body > .btn { min-height: 36px; font-size: var(--text-caption); }
-.device-overview__remote-body small { color: var(--color-text-dim); font-size: var(--text-caption); }
-.device-overview__control { max-width: 100%; min-width: 0; }
 .device-overview__execution { color: var(--color-feedback); font-size: var(--text-caption); line-height: 1.5; overflow-wrap: anywhere; }
 .device-overview--without-media { padding-block: 9px; }
 .device-overview--without-media .device-overview__operation { max-width: 100%; }

@@ -74,7 +74,6 @@ def test_current_manifest_card_and_tool_schemas_have_one_source():
     expected = {(src, trigger, dst) for (src, trigger), dst in ism.LED_TABLE.items()}
     expected.update(("BLINKING", "BLINK_DONE", target) for target in ism.BLINK_DONE_TARGETS)
     assert topology == expected
-    assert "params_schema" not in current["widgets"][0]
 
 
 def test_parameter_change_propagates_to_card_model_and_receiver(monkeypatch):

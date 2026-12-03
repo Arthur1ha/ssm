@@ -43,6 +43,7 @@ async def test_visual_save_is_one_authenticated_commit_without_confirmation_or_d
     headers = await login_admin(client)
     assert (await client.post(path, json=payload)).status_code == 403
     assert (await client.post(path, json={**payload, 'actor': 'admin'}, headers=headers)).status_code == 422
+    assert (await client.post(path, json={**payload, 'user_text': '不能伪造用户原话'}, headers=headers)).status_code == 422
     events = []
     monkeypatch.setattr(service, '_emit', lambda event, **_: events.append(event))
     before = list(api_env[1].messages)
@@ -157,31 +158,6 @@ async def test_visual_save_rejects_changed_capabilities_invented_states_and_inco
 
 
 @pytest.mark.asyncio
-async def test_visual_proposal_has_its_own_audit_source_and_original_confirmation(client, app, visual_api):
-    app.include_router(training_router)
-    _, draft = visual_api
-    payload = {'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0, **draft}
-    path = '/api/training/board/proposals'
-    assert (await client.post(path, json=payload)).status_code == 401
-    headers = await login_admin(client)
-    assert (await client.post(path, json=payload)).status_code == 403
-    spoof = {**payload, 'user_text': '不能伪造用户原话'}
-    assert (await client.post(path, json=spoof, headers=headers)).status_code == 422
-    response = await client.post(path, json=payload, headers=headers)
-    assert response.status_code == 201, response.text
-    proposal = response.json()
-    assert proposal['source_kind'] == 'visual_edit' and not proposal['confirmed']
-    assert proposal['source_text'].startswith('通过行为白板编排：')
-    assert not store.list_records('go2', space_id='main')
-    confirm = await client.post('/api/training/proposals/' + proposal['proposal_id'] + '/confirm',
-        json={'expected_revision': 0, 'capability_hash': draft['capability_hash']}, headers=headers)
-    assert confirm.status_code == 200, confirm.text
-    saved = confirm.json()
-    assert saved['revision'] == 1 and saved['loaded_revision'] is None
-    assert saved['definition']['trigger'] == draft['definition']['trigger']
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('edge_layout', [
     {'sourcePort': 'top', 'targetPort': 'right', 'inputSide': 'right', 'outputSide': 'left'},
     {'sourceAnchor': {'x': 0.23, 'y': 0}, 'targetAnchor': {'x': 1, 'y': 0.71},
@@ -196,17 +172,14 @@ async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edi
               'edges': [{'id': 'behavior_main', **edge_layout,
                          'position': {'x': 280, 'y': 90}}]}
     headers = await login_admin(client)
-    proposal = await client.post('/api/training/board/proposals', headers=headers, json={
-        'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0, 'layout': layout, **draft})
-    assert proposal.status_code == 201, proposal.text
-    pending = proposal.json()
-    assert pending['after']['layout']['nodes'] == layout['nodes']
-    assert [{key: value for key, value in edge.items() if value is not None}
-            for edge in pending['after']['layout']['edges']] == layout['edges']
-    saved = await client.post('/api/training/proposals/' + pending['proposal_id'] + '/confirm',
-        headers=headers, json={'expected_revision': 0, 'capability_hash': draft['capability_hash']})
+    saved = await client.post('/api/training/board/save', headers=headers, json={
+        'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0,
+        'save_id': 'layout-round-trip', 'layout': layout, **draft})
     assert saved.status_code == 200, saved.text
     record = saved.json()
+    assert record['layout']['nodes'] == layout['nodes']
+    assert [{key: value for key, value in edge.items() if value is not None}
+            for edge in record['layout']['edges']] == layout['edges']
     assert len(record['definition']['steps']) == 2
     assert record['loaded_revision'] is None
     snapshot = await client.get('/api/devices/go2/training')
@@ -245,8 +218,9 @@ async def test_layout_cannot_declare_states_actions_or_authority(client, app, vi
     app.include_router(training_router)
     _, draft = visual_api
     headers = await login_admin(client)
-    result = await client.post('/api/training/board/proposals', headers=headers, json={
-        **draft, 'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0, 'layout': layout})
+    result = await client.post('/api/training/board/save', headers=headers, json={
+        **draft, 'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0,
+        'save_id': 'invalid-layout', 'layout': layout})
     assert result.status_code == 422, result.text
     assert not store.list_records('go2', space_id='main')
     with store.partition_lock('go2', space_id='main') as partition:
@@ -348,7 +322,8 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
     monkeypatch.setattr(lamp_service, 'get_agent', lambda: agent)
     monkeypatch.setattr(intents, '_configured_card', lambda uid: card if uid == unit_id else None)
     monkeypatch.setattr(service, '_targets', lambda *_args: {unit_id: card})
-    monkeypatch.setattr(graph.cards, 'get_registry', lambda: SimpleNamespace(get_card=lambda _: card))
+    monkeypatch.setattr(graph.cards, 'get_registry', lambda: SimpleNamespace(
+        get_card=lambda _: card, get_all_cards=lambda: {unit_id: card}))
     monkeypatch.setattr(graph, 'decision_messages', lambda run, **_: [HumanMessage(content=run.goal)])
     monkeypatch.setattr(graph, 'get_profile', lambda: {'prompt': '灯', 'name': '灯', 'traits': {}})
     monkeypatch.setattr(graph, 'persona_reply_prompt', lambda *_a, **_k: 'reply')
@@ -387,11 +362,11 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
 @pytest.mark.asyncio
 @pytest.mark.parametrize('defaults', [{'r': 0, 'g': 0, 'b': 0}, {'brightness': 0},
                                      {'r': 120}, {'r': 120, 'g': 30}])
-async def test_visual_lamp_proposal_rejects_dark_or_partial_steady_defaults(client, app, lamp_training, defaults):
+async def test_visual_lamp_save_rejects_dark_or_partial_steady_defaults(client, app, lamp_training, defaults):
     app.include_router(training_router)
     headers = await login_admin(client)
-    response = await client.post('/api/training/board/proposals',
-                                 json=lamp_training.request(defaults), headers=headers)
+    response = await client.post('/api/training/board/save',
+                                 json={**lamp_training.request(defaults), 'save_id': 'invalid-lamp'}, headers=headers)
     assert response.status_code == 422, response.text
     assert store.list_records(lamp_training.card['unit_id'], space_id='main') == []
     assert service.snapshot(lamp_training.card['unit_id'], lamp_training.session)['proposals'] == []

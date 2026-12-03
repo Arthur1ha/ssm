@@ -39,7 +39,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     }
     await page.evaluate(() => {
       window.apiClient = new EventTarget();
-      apiClient.request = async () => ({records:[],proposals:[],edge_annotations:[]});
+      apiClient.request = async () => ({records:[],proposals:[]});
       window.apiErrorText = error => error.message;
       window.sent = [];
       window.finishCommands = new Map();

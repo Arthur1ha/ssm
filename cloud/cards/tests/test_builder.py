@@ -43,8 +43,6 @@ def test_lamp_ui_and_topology_have_one_current_declaration():
     assert machine["regions"][0]["states"] == ["OFF", "ON", "BLINKING"]
     assert card["modes"][0]["set_action"] == "set_mode"
     assert "set" not in card["modes"][0]
-    assert card["widgets"][0]["states"] == ["ON", "BLINKING"]
-    assert "params_schema" not in card["widgets"][0]
 
 
 def test_new_unit_uses_its_declared_capabilities_without_name_guessing():
@@ -74,7 +72,6 @@ def test_manifest_replaces_the_previous_declaration():
     card = registry.get_static_card("esp32_desk_led")
     assert card["name"] == "updated"
     assert [s["id"] for s in card["skills"]] == ["set_light_steady", "adjust_lighting"]
-    assert card["widgets"][0]["action"] == "SET_STEADY"
 
 
 def test_self_described_card_has_no_legacy_fallback():

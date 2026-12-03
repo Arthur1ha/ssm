@@ -76,7 +76,8 @@ def test_action_parameters_update_one_rule_all_alternatives_and_history(editing)
     assert service.list_proposals(editing.session, unit_id=old['unit_id'])['proposals'][-1]['operation'] == 'create'
     snapshot = service.snapshot(old['unit_id'], editing.session)
     assert len(snapshot['records']) == 1 and not snapshot['proposals']
-    assert all(edge['teachings'][0]['revision'] == 2 for edge in snapshot['edge_annotations'])
+    assert snapshot['records'][0]['revision'] == 2
+    assert snapshot['records'][0]['definition'] == saved['definition']
 
 
 def test_generic_event_and_action_parameter_edit_keeps_guards_and_identity(editing):

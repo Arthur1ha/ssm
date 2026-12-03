@@ -53,7 +53,6 @@ class StateRegion(TypedDict):
     transitions: list[FsmTransition]
     control_group_by: NotRequired[Literal["action"]]  # 兼容旧 Card；当前白板统一按起止状态分组
     views: NotRequired[dict[str, StateView]]
-    layout: NotRequired[dict[str, dict[str, float]]]
     parent: NotRequired[dict[str, str]]  # {region, state} activation condition
     retain_when_inactive: NotRequired[bool]  # Show observed body facts in rest.
     available_actions_field: NotRequired[str]  # state 中的动作键列表；缺少时只依拓扑展示
@@ -62,8 +61,6 @@ class StateRegion(TypedDict):
     manual_blocked_actions_field: NotRequired[str]
     prepare_action: NotRequired[dict[str, str]]  # {via, action}: 服务端确认中间姿态后执行目标动作
     until_field: NotRequired[str]  # 可选 Unix 秒截止时间；到期仍等服务端状态同步
-    diagram_group: NotRequired[str]  # 白板中的空间分组，不改变区域的运行语义
-    node_radius: NotRequired[int]  # 白板坐标中的圆形节点半径
 
 
 class StateMachine(TypedDict):
@@ -76,7 +73,6 @@ class StateMachine(TypedDict):
     last_execution_field: NotRequired[str]  # 最近终态结果，值为 {command,label,result,...}
     reason_labels: NotRequired[dict[str, str]]  # 设备声明的不可用原因文案
     freshness_field: NotRequired[str]  # state 中的布尔新鲜度字段；false 时禁止普通动作
-    diagram: NotRequired[dict]  # {width,height,sections:[{label,top}],media_position?:"left"}，仅影响白板布局
 
 
 class SkillInvoke(TypedDict):
@@ -150,26 +146,19 @@ class TelemetryField(TypedDict):
 class Widget(TypedDict):
     """态内富控件声明，type 为 PWA 内置实现的有限集合。"""
 
-    type: Literal["connection", "joystick", "video", "map", "color_swatches", "led_color"]
+    type: Literal["connection", "video", "map"]
     states: list[str]            # 在哪些状态下显示（空=全程）
     state_field: NotRequired[str]  # 默认绑定 state_machine.primary_region
     placement: NotRequired[Literal["media", "controls"]]  # 语义区域，前端按屏幕尺寸排版
     order: NotRequired[int]      # 同一区域内的显示顺序
-    node_state: NotRequired[str]  # 选择该节点时展开控件
-    enter_action: NotRequired[str]  # 启用控件前执行的能力命令
-    exit_action: NotRequired[str]  # 停止并退出控件的能力命令
     endpoint: NotRequired[str]   # 绑定的 transport 端点
     status_endpoint: NotRequired[str]
     auto_connect: NotRequired[bool]
     visible: NotRequired[bool]
     action: NotRequired[str]
-    params_schema: NotRequired[dict]  # 控件参数及范围，由设备动作声明生成
     connect_action: NotRequired[str]
     disconnect_action: NotRequired[str]
     requires_connection: NotRequired[bool]
-    preview_only: NotRequired[bool]
-    channels: NotRequired[list[str]]
-    swatches: NotRequired[list[dict]]
     enabled_when: NotRequired[dict]  # 字段→标量或标量数组，逐项 AND 匹配，无表达式执行
     available_actions_field: NotRequired[str]
     blocked_actions_field: NotRequired[str]

@@ -38,7 +38,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
       await page.addScriptTag({ path: file });
     }
     for (const file of ['utils/inputAttributes.js', 'utils/agentMeta.js', 'utils/qrLibrary.js', 'utils/qrcode.vendor.js',
-      'ApiClient.js', 'hooks/useTraining.js', 'hooks/useContinuousVelocity.js', 'pages/TransitionInspector.jsx', 'components/Icon.jsx', 'components/SessionGate.jsx',
+      'ApiClient.js', 'hooks/useTraining.js', 'hooks/useContinuousVelocity.js', 'components/TrainingRuleCard.jsx', 'components/Icon.jsx', 'components/SessionGate.jsx',
       'components/SpaceMenu.jsx', 'components/TrainingDrawer.jsx', 'components/TeachingLibrary.jsx', 'components/AdminSpaceDrawer.jsx',
       'components/AgentPersonalitySettings.jsx', 'components/OrchestratorSettingsDrawer.jsx', 'components/Go2AssetsDrawer.jsx',
       'components/SpacePeopleDrawer.jsx', 'pages/FsmDevicePage.jsx']) {

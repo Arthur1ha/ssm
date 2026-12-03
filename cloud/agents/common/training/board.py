@@ -101,7 +101,7 @@ def project_group(record, data):
     return {**record, 'board': {'layout': deepcopy(record.get('layout')), 'edges': edges}}
 
 
-def change_group_status(unit_id, teaching_id, expected_revision, status, session, capability_hash=None):
+def remove_group(unit_id, teaching_id, expected_revision, session, capability_hash):
     from uuid import uuid4
     from cloud.agents.common.training import service, store
 
@@ -115,21 +115,10 @@ def change_group_status(unit_id, teaching_id, expected_revision, status, session
         catalog = catalog_for(service._target(unit_id, session['space_id']))
         if capability_hash is not None and capability_hash != catalog['hash']:
             raise service.TrainingError('capability_changed', 409)
-        if status == 'enabled':
-            from cloud.agents.common.training.policy import conflicts
-            keys = {member['teaching_id'] for member in members}
-            candidates = []
-            for member in members:
-                record = data['records'][member['teaching_id']]
-                service._check_catalog(record, catalog)
-                found = conflicts(record['definition'], [item for key, item in data['records'].items() if key not in keys] + candidates)
-                if found:
-                    raise service.TrainingError('training_conflict', 409, details=found)
-                candidates.append({**record, 'desired_status': 'enabled'})
         result = None
         for key in {teaching_id, *(member['teaching_id'] for member in members)}:
             record = data['records'][key]
-            saved = service._commit(data, {**record, 'desired_status': status}, record['revision'], 'group_' + uuid4().hex)
+            saved = service._commit(data, {**record, 'desired_status': 'removed'}, record['revision'], 'group_' + uuid4().hex)
             if key == teaching_id:
                 result = saved
         cursor = data['cursor']

@@ -45,7 +45,6 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
     catalog:instructionPrototype.catalog,
     records:instructionPrototype.records().filter(record=>record.desired_status!=='removed')};
   const [trainingSelection, setTrainingSelection] = useState(null);
-  const [locatedTransition,setLocatedTransition] = useState(null);
   const [workspaceTarget,setWorkspaceTarget] = useState(()=>{
     const records=instructionPrototype.records().filter(record=>record.desired_status!=='removed');
     const record=records.find(record=>record.teaching_id==='welcome_show') || records[0];
@@ -97,7 +96,7 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
     else navigateWorkspace({kind:'record',id:teachingId,reveal:true});
   };
   useEffect(() => {
-    setTrainingSelection(null); setLocatedTransition(null); setWorkspaceTarget(null);
+    setTrainingSelection(null); setWorkspaceTarget(null);
     setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的教导');
     behaviorDraftRef.current=null;
   }, [training.resetVersion,unitId]);
@@ -106,7 +105,6 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
   }, [training.proposal?.proposal_id]);
   const locateTrainingTransition = location => {
     if (!location?.id || location.unit_id && location.unit_id!==unitId) return;
-    setLocatedTransition({...location,request:Date.now()});
     if (location.proposal_id || location.teaching_id) navigateWorkspace({
       kind:location.proposal_id?'proposal':'record',id:location.proposal_id || location.teaching_id});
   };
@@ -857,11 +855,6 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
       </div>
     </aside>
   </>;
-}
-
-function FsmBoard(props) {
-  return <DeviceStateBoard {...props} offline={!props.connected}
-    onTransition={transition => props.onFire?.(transition.trigger)}/>;
 }
 
 function DeviceManagementPanel({ open, onClose, title, children }) {

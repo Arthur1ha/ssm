@@ -297,11 +297,6 @@ class ParameterEdit(StrictModel):
         return self
 
 
-class EnabledRequest(StrictModel):
-    enabled: StrictBool
-    expected_revision: StrictInt = Field(ge=1)
-
-
 class LoadedVersion(StrictModel):
     revision: StrictInt = Field(ge=1)
     capability_hash: CapabilityHash
