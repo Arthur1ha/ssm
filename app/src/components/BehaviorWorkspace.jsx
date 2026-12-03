@@ -1,213 +1,3 @@
-/* The board remembers presentation positions and clear routes independently of
- * physical state. A dragged node only invalidates its own or obstructed paths. */
-function behaviorBoardSegmentBlocked(a,b,boxes) {
-  return boxes.some(box=>a.x===b.x
-    ? a.x>box.x && a.x<box.x+box.width && Math.max(a.y,b.y)>box.y && Math.min(a.y,b.y)<box.y+box.height
-    : a.y>box.y && a.y<box.y+box.height && Math.max(a.x,b.x)>box.x && Math.min(a.x,b.x)<box.x+box.width);
-}
-function behaviorBoardRoute(start,end,boxes,used=[]) {
-  const margin=12,xs=[start.x,end.x],ys=[start.y,end.y];
-  boxes.forEach(box=>{xs.push(box.x-margin,box.x+box.width+margin);ys.push(box.y-margin,box.y+box.height+margin);});
-  used.forEach(([a,b])=>{if(a.x===b.x)xs.push(a.x-margin,a.x+margin);else ys.push(a.y-margin,a.y+margin);});
-  xs.push(Math.min(...xs)-36,Math.max(...xs)+36);ys.push(Math.min(...ys)-36,Math.max(...ys)+36);
-  const sorted=values=>[...new Set(values)].sort((a,b)=>a-b),x=sorted(xs),y=sorted(ys),width=x.length;
-  const inside=point=>boxes.some(box=>point.x>box.x && point.x<box.x+box.width && point.y>box.y && point.y<box.y+box.height);
-  if(inside(start) || inside(end))return [];
-  const id=(ix,iy)=>iy*width+ix,origin=id(x.indexOf(start.x),y.indexOf(start.y)),target=id(x.indexOf(end.x),y.indexOf(end.y));
-  // Most board connections fit a clear three-segment corridor. Checking
-  // these first avoids building a full visibility grid during pointer moves.
-  const corridorCost=path=>{
-    if(path.slice(1).some((b,index)=>behaviorBoardSegmentBlocked(path[index],b,boxes)))return Infinity;
-    let cost=0;
-    for(let index=1;index<path.length;index++){
-      const a=path[index-1],b=path[index];cost+=Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+16;
-      for(const [p,q] of used){
-        if(a.y===b.y && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
-          || a.x===b.x && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))cost+=260;
-        if(a.y===b.y && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
-          || a.x===b.x && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))cost+=140;
-      }
-    }
-    return cost;
-  };
-  const corridors=[...y.map(py=>[start,{x:start.x,y:py},{x:end.x,y:py},end]),
-    ...x.map(px=>[start,{x:px,y:start.y},{x:px,y:end.y},end])];
-  let corridor=null,best=Infinity;
-  for(const candidate of corridors){const path=candidate.filter((p,index,all)=>!index || p.x!==all[index-1].x || p.y!==all[index-1].y);
-    const cost=corridorCost(path);if(cost<best){best=cost;corridor=path;}}
-  if(corridor)return corridor;
-  const points=y.flatMap(py=>x.map(px=>({x:px,y:py}))),valid=points.map(point=>!inside(point));
-  const distances=new Map(),parents=new Map(),heap=[];
-  const push=row=>{heap.push(row);let index=heap.length-1;while(index){const parent=(index-1)>>1;if(heap[parent].score<=row.score)break;heap[index]=heap[parent];index=parent;}heap[index]=row;};
-  const pop=()=>{const top=heap[0],last=heap.pop();if(heap.length){let index=0;while(index*2+1<heap.length){let child=index*2+1;if(child+1<heap.length && heap[child+1].score<heap[child].score)child++;if(heap[child].score>=last.score)break;heap[index]=heap[child];index=child;}heap[index]=last;}return top;};
-  const startKey=origin+':0';distances.set(startKey,0);push({point:origin,axis:0,cost:0,score:0,key:startKey});let found=null;
-  while(heap.length){
-    const current=pop();if(current.cost!==distances.get(current.key))continue;
-    if(current.point===target){found=current.key;break;}
-    const ix=current.point%width,iy=Math.floor(current.point/width),a=points[current.point];
-    for(const [nx,ny,axis] of [[ix-1,iy,1],[ix+1,iy,1],[ix,iy-1,2],[ix,iy+1,2]]){
-      if(nx<0 || nx>=width || ny<0 || ny>=y.length)continue;
-      const next=id(nx,ny),b=points[next];if(!valid[next] || behaviorBoardSegmentBlocked(a,b,boxes))continue;
-      let overlaps=0,crossings=0;
-      for(const [p,q] of used){
-        if(axis===1 && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
-          || axis===2 && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))overlaps++;
-        if(axis===1 && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
-          || axis===2 && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))crossings++;
-      }
-      const cost=current.cost+Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+(current.axis && current.axis!==axis?16:0)+overlaps*260+crossings*140,key=next+':'+axis;
-      if(cost>=(distances.get(key)??Infinity))continue;
-      distances.set(key,cost);parents.set(key,current.key);push({point:next,axis,cost,key,score:cost+Math.abs(b.x-end.x)+Math.abs(b.y-end.y)});
-    }
-  }
-  // Overlapping components may make an endpoint unreachable. Keep the label
-  // visible rather than drawing a fallback line through somebody else's card.
-  if(!found)return [];
-  const result=[];for(let key=found;key;key=parents.get(key))result.push(points[Number(key.split(':')[0])]);result.reverse();
-  return result.filter((point,index)=>!index || index===result.length-1 || (result[index-1].x===point.x)!==(point.x===result[index+1].x));
-}
-function behaviorBoardPath(points) {
-  if(points.length<2)return '';
-  let path=`M ${points[0].x} ${points[0].y}`;
-  for(let index=1;index<points.length-1;index++){
-    const before=points[index-1],at=points[index],after=points[index+1];
-    const left=Math.hypot(at.x-before.x,at.y-before.y),right=Math.hypot(after.x-at.x,after.y-at.y),radius=Math.min(8,left/2,right/2);
-    if(!left || !right)continue;
-    const enter={x:at.x+(before.x-at.x)*radius/left,y:at.y+(before.y-at.y)*radius/left};
-    const leave={x:at.x+(after.x-at.x)*radius/right,y:at.y+(after.y-at.y)*radius/right};
-    path+=` L ${enter.x} ${enter.y} Q ${at.x} ${at.y} ${leave.x} ${leave.y}`;
-  }
-  const end=points[points.length-1];return path+` L ${end.x} ${end.y}`;
-}
-function behaviorBoardEventConnection(item,state,event) {
-  if(!['input','output'].includes(event.role) || !['left','right'].includes(event.side))return null;
-  const input=event.role==='input',opposite=event.side==='left'?'right':'left';
-  return {...item,[input?'source':'target']:state.id,[input?'sourcePort':'targetPort']:state.side,
-    inputSide:input?event.side:opposite,outputSide:input?opposite:event.side};
-}
-function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
-  cache.cards ||= new Map();cache.routes ||= new Map();
-  const ids=new Set(graph.edges.map(item=>item.id));
-  for(const id of cache.cards.keys())if(!ids.has(id))cache.cards.delete(id);
-  const nodeBoxes=graph.nodes.map(node=>({id:node.id,x:node.x-nodeWidth/2-5,y:node.y-nodeHeight/2-5,width:nodeWidth+10,height:nodeHeight+10}));
-  // The first real measurement may replace an estimate. Subsequent parameter
-  // or selection changes resize only that card, retaining all saved positions.
-  for(const item of graph.edges){const saved=cache.cards.get(item.id);if(saved && !saved.measured && sizes[item.id])cache.cards.delete(item.id);}
-  const occupied=[...nodeBoxes],pairs=new Map();
-  for(const item of graph.edges){const saved=cache.cards.get(item.id);if(saved)occupied.push({id:item.id,x:item.position?.x ?? saved.x,y:item.position?.y ?? saved.y,
-    width:sizes[item.id]?.width || saved.width,height:sizes[item.id]?.height || saved.height});}
-  const cards=graph.edges.map(item=>{
-    const sourceNode=graph.nodes.find(node=>node.id===item.source),targetNode=graph.nodes.find(node=>node.id===item.target);
-    const measured=sizes[item.id],saved=cache.cards.get(item.id);
-    const width=measured?.width || (item.observation?150:Math.min(520,195+Math.max(0,(item.definition?.steps?.length || 1)-1)*95)),height=measured?.height || (item.observation?32:42);
-    const pair=[item.source,item.target].sort().join(':'),index=pairs.get(pair)||0;pairs.set(pair,index+1);
-    const loop=sourceNode && targetNode && item.source===item.target;
-    const midX=sourceNode && targetNode ? (sourceNode.x+targetNode.x)/2 : sourceNode?.x || targetNode?.x || 230;
-    const baseline=sourceNode && targetNode ? (sourceNode.y+targetNode.y)/2 : sourceNode?.y || targetNode?.y || 180;
-    let x=item.position?.x ?? saved?.x ?? midX-width/2;
-    let y=item.position?.y ?? saved?.y ?? (loop?baseline-120-height-index*65:baseline+(index%2===0?-75-height:80+Math.floor(index/2)*65));
-    if(!item.position && !saved){
-      const collides=box=>occupied.some(other=>box.x<other.x+other.width+20 && box.x+box.width+20>other.x && box.y<other.y+other.height+20 && box.y+box.height+20>other.y);
-      const desired={x,y};let found=false;
-      for(let ring=0;ring<40 && !found;ring++){
-        for(const dy of ring?[ring*75,-ring*75]:[0]){
-          for(const dx of [0,-100,100,-200,200]){
-            const box={x:desired.x+dx,y:desired.y+dy,width,height};
-            if(!collides(box)){x=box.x;y=box.y;found=true;break;}
-          }if(found)break;
-        }
-      }
-      occupied.push({id:item.id,x,y,width,height});
-    }
-    const facing=(node,point)=>Math.abs(point.x-node.x)/nodeWidth>Math.abs(point.y-node.y)/nodeHeight
-      ? point.x<node.x?'left':'right' : point.y<node.y?'top':'bottom';
-    const left={x,y:y+height/2},right={x:x+width,y:y+height/2};
-    const outputNode=(item.via || []).map(id=>graph.nodes.find(node=>node.id===id)).find(Boolean) || targetNode;
-    const distance=(node,point)=>node?Math.abs(node.x-point.x)+Math.abs(node.y-point.y):0;
-    const forward=distance(sourceNode,left)+distance(outputNode,right),reverse=distance(sourceNode,right)+distance(outputNode,left);
-    const preferred=reverse<forward || reverse===forward && sourceNode && outputNode && sourceNode.x>outputNode.x?'right':'left';
-    const opposite=side=>side==='right'?'left':'right';
-    const inputSide=item.inputSide || (item.outputSide?opposite(item.outputSide):saved?.inputSide) || preferred;
-    const outputSide=item.outputSide || (item.inputSide?opposite(item.inputSide):saved?.outputSide) || opposite(inputSide);
-    const input=inputSide==='right'?right:left,output=outputSide==='left'?left:right;
-    const sourcePort=item.sourcePort || saved?.sourcePort || (sourceNode?facing(sourceNode,input):'bottom');
-    const targetPort=item.targetPort || saved?.targetPort || (targetNode?facing(targetNode,output):'top');
-    const geometry={id:item.id,x,y,width,height,sourceNode,targetNode,index,left,right,input,output,inputSide,outputSide,sourcePort,targetPort,measured:!!measured};
-    if(item.sources && !item.editing)geometry.sourceBranches=item.sources.map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean)
-      .map(node=>({id:item.id+':from:'+node.id,sourceNode:node,sourcePort:node.x>x?'left':'right'}));
-    cache.cards.set(item.id,{x,y,width,height,sourcePort,targetPort,inputSide,outputSide,measured:!!measured});
-    if(item.position && !saved)occupied.push(geometry);
-    return geometry;
-  });
-  const links=(graph.links || []).flatMap(item=>{
-    const sourceNode=graph.nodes.find(node=>node.id===item.source),targetNode=graph.nodes.find(node=>node.id===item.target);
-    if(!sourceNode || !targetNode)return [];
-    const facing=(from,to)=>Math.abs(to.x-from.x)/nodeWidth>Math.abs(to.y-from.y)/nodeHeight
-      ? to.x<from.x?'left':'right' : to.y<from.y?'top':'bottom';
-    return [{id:item.id,sourceNode,targetNode,isLink:true,title:item.observationTransition?.trigger_condition || item.label,
-      x:sourceNode.x,y:sourceNode.y,width:0,height:0,
-      sourcePort:cache.routes.get('slot:'+item.id+':source')?.side || facing(sourceNode,targetNode),
-      targetPort:cache.routes.get('slot:'+item.id+':target')?.side || facing(targetNode,sourceNode)}];
-  });
-  const boxes=[...nodeBoxes,...cards],tasks=[],used=[],routeIds=new Set();
-  const slotGroups=new Map();
-  for(const geometry of [...cards,...cards.flatMap(item=>item.sourceBranches || []),...links]){
-    for(const role of ['source','target']){
-      if(role==='source' && geometry.sourceBranches)continue;
-      const node=geometry[role+'Node'];if(!node)continue;
-      const key=node.id+':'+geometry[role+'Port'];
-      if(!slotGroups.has(key))slotGroups.set(key,[]);slotGroups.get(key).push({geometry,role});
-    }
-  }
-  for(const slots of slotGroups.values())slots.forEach(({geometry,role},index)=>{
-    const side=geometry[role+'Port'],limit=['top','bottom'].includes(side)?nodeWidth/2-13:nodeHeight/2-7;
-    const saved=cache.routes.get('slot:'+geometry.id+':'+role),offset=saved?.side===side?saved.offset:(index-(slots.length-1)/2)*Math.min(16,limit*2/Math.max(1,slots.length-1));
-    geometry[role+'Offset']=offset;cache.routes.set('slot:'+geometry.id+':'+role,{side,offset});routeIds.add('slot:'+geometry.id+':'+role);
-  });
-  const point=(node,side,offset=0)=>({x:node.x+(side==='left'?-nodeWidth/2:side==='right'?nodeWidth/2:offset),y:node.y+(side==='top'?-nodeHeight/2:side==='bottom'?nodeHeight/2:offset)});
-  const stepOut=(p,side)=>({x:p.x+(side==='left'?-20:side==='right'?20:0),y:p.y+(side==='top'?-20:side==='bottom'?20:0)});
-  const add=(geometry,from,fromSide,to,toSide,excluded)=>{
-    const id=geometry.id+':'+geometry.segments.length,key=JSON.stringify([from,fromSide,to,toSide]);
-    const obstacles=boxes.filter(box=>!excluded.includes(box.id));
-    const previous=cache.routes.get(id);
-    const valid=previous?.key===key && previous.points.length>1 && previous.points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(previous.points[index],p,obstacles));
-    const task={id,key,geometry,from,fromSide,to,toSide,obstacles,points:valid?previous.points:null};
-    if(task.points)task.points.slice(1).forEach((p,index)=>used.push([task.points[index],p]));
-    geometry.segments.push(task);tasks.push(task);routeIds.add(id);
-  };
-  for(const geometry of cards){
-    geometry.segments=[];
-    const item=graph.edges.find(row=>row.id===geometry.id),{sourceNode,targetNode,input,output}=geometry;
-    if(geometry.sourceBranches)for(const branch of geometry.sourceBranches)
-      add(geometry,point(branch.sourceNode,branch.sourcePort,branch.sourceOffset),branch.sourcePort,input,geometry.inputSide,[branch.sourceNode.id]);
-    else if(sourceNode)add(geometry,point(sourceNode,geometry.sourcePort,geometry.sourceOffset),geometry.sourcePort,input,geometry.inputSide,[sourceNode.id]);
-    const routeNodes=[...(item.via || []).map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean),...(targetNode?[targetNode]:[])];
-    let previous=output,previousSide=geometry.outputSide,previousNode=null;
-    routeNodes.forEach((node,index)=>{
-      const side=index<routeNodes.length-1?'left':geometry.targetPort;
-      add(geometry,previous,previousSide,point(node,side,index===routeNodes.length-1?geometry.targetOffset:0),side,[node.id,...(previousNode?[previousNode.id]:[])]);
-      previous=point(node,'right');previousSide='right';previousNode=node;
-    });
-  }
-  for(const geometry of links){
-    geometry.segments=[];
-    add(geometry,point(geometry.sourceNode,geometry.sourcePort,geometry.sourceOffset),geometry.sourcePort,
-      point(geometry.targetNode,geometry.targetPort,geometry.targetOffset),geometry.targetPort,[geometry.sourceNode.id,geometry.targetNode.id]);
-  }
-  for(const task of tasks){
-    if(!task.points){
-      const middle=behaviorBoardRoute(stepOut(task.from,task.fromSide),stepOut(task.to,task.toSide),task.obstacles,used);
-      const points=middle.length?[task.from,...middle,task.to].filter((p,index,all)=>!index || p.x!==all[index-1].x || p.y!==all[index-1].y):[];
-      task.points=points.length && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,task.obstacles))?points:[];
-      task.points.slice(1).forEach((p,index)=>used.push([task.points[index],p]));
-      cache.routes.set(task.id,{key:task.key,points:task.points});
-    }
-  }
-  for(const id of cache.routes.keys())if(!routeIds.has(id))cache.routes.delete(id);
-  return [...cards,...links].map(({segments,...geometry})=>({...geometry,blocked:segments.some(task=>!task.points.length),
-    paths:segments.map(task=>behaviorBoardPath(task.points)).filter(Boolean),routePoints:segments.flatMap(task=>task.points)}));
-}
-
 /* Editing a definition patches its own relationship. Its neighbours are the
  * current board context, never additional definitions to submit or execute. */
 function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid}) {
@@ -250,34 +40,20 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
 /* One behavior editor shared by robot and lamp. Only a transition's triangle
  * calls onExecute; all other gestures edit a draft or the camera. */
 function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = [],canEdit = false,busy = false,
-  onPropose,onExecute,onSelection,onDraftChange,workspaceRequest,boardNavigation,onDirtyChange,onControl,velocityControl,controlContext={}}) {
-  const {useState,useEffect,useMemo,useRef,useCallback} = React;
+  onSave,onExecute,onSelection,onDraftChange,workspaceRequest,boardNavigation,onDirtyChange,onControl,velocityControl,controlContext={}}) {
+  const {useState,useEffect,useLayoutEffect,useMemo,useRef,useCallback} = React;
   const B = BehaviorDraft;
-  const NODE_WIDTH=110,NODE_HEIGHT=48;
+  const NODE_WIDTH=120,NODE_HEIGHT=56;
   const capabilities = useMemo(() => B.capabilities(card,catalog), [card,catalog]);
-  const compactBase=next=>{
-    if(next.kind!=='base')return next;
-    const nodes=next.nodes.map(node=>({...node}));
-    if(next.edges.some(item=>item.sources)) {
-      nodes.forEach((node,index)=>{node.x=900;node.y=110+index*200;});
-      return {...next,nodes,edges:next.edges.map(item=>item.sources && !item.editing ? {...item,
-        position:item.position || {x:160,y:(nodes.find(node=>node.id===item.target)?.y || 110)-22},
-        inputSide:item.inputSide || 'left',outputSide:item.outputSide || 'right',targetPort:item.targetPort || 'left'}:item)};
-    }
-    const degree=node=>next.edges.filter(item=>item.source!==item.target && (item.source===node.id || item.target===node.id)).length;
-    const hub=[...nodes].sort((a,b)=>degree(b)-degree(a))[0];
-    if(hub){
-      hub.x=330;hub.y=nodes.length===3?100:180;
-      nodes.filter(node=>node!==hub).forEach((node,index)=>{
-        node.x=index===0?100:index===1?560:330+(index-2)*230;
-        node.y=nodes.length===3?280:index<2?180:370;
-      });
-    }
-    return {...next,nodes};
-  };
-  const [graph,setGraph] = useState(() => compactBase(B.baseGraph(card,catalog)));
+  const [graph,setGraph] = useState(() => B.baseGraph(card,catalog));
   const graphRef = useRef(graph);graphRef.current=graph;
   const [selected,setSelected] = useState(null);
+  const [expandedEdge,setExpandedEdge] = useState(null);
+  const [selectedNode,setSelectedNode] = useState(null);
+  useEffect(()=>{if(selected!==null)setSelectedNode(null);else setExpandedEdge(null);},[selected]);
+  useEffect(()=>{
+    if(selectedNode && !graph.nodes.some(node=>node.id===selectedNode))setSelectedNode(null);
+  },[graph.nodes,selectedNode]);
   const [tab,setTab] = useState('actions');
   const [collapsed,setCollapsed] = useState(false);
   const [shelfValues,setShelfValues] = useState({});
@@ -298,18 +74,54 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const [sizes,setSizes] = useState({});
   const [dragPreview,setDragPreview] = useState(null);
   const undo = useRef([]), nodeDrag = useRef(null), eventDrag = useRef(null), pan = useRef(null), portDrag = useRef(null);
-  const manualView = useRef(false), canvasRef = useRef(null), cardRefs = useRef(new Map());
-  const lastExternal = useRef(''), catalogKey = useRef(''), idCounter = useRef(0), baseCache = useRef(null),ignorePortClick=useRef(false);
+  const ignoreCardClick=useRef(false);
+  const manualView = useRef(false), canvasRef = useRef(null), cardRefs = useRef(new Map()), focusLayerRef=useRef(null), focusContentRef=useRef(null);
+  const [focusSize,setFocusSize]=useState({width:0,height:0});
+  useLayoutEffect(()=>{
+    const element=focusContentRef.current;if(!expandedEdge || !element)return;
+    const measure=()=>setFocusSize(previous=>{
+      const width=element.offsetWidth,height=element.offsetHeight;
+      return previous.width===width && previous.height===height?previous:{width,height};
+    });
+    measure();
+    if(typeof ResizeObserver==='undefined')return;
+    const observer=new ResizeObserver(measure);observer.observe(element);return()=>observer.disconnect();
+  },[expandedEdge,viewport.width,viewport.height]);
+  useEffect(()=>{
+    if(!expandedEdge)return;
+    focusLayerRef.current?.focus({preventScroll:true});
+    const closeOnEscape=event=>{
+      if(event.key!=='Escape')return;
+      if(event.target.closest?.('[data-behavior-color-panel]'))return;
+      event.preventDefault();event.stopPropagation();setExpandedEdge(null);
+      canvasRef.current?.focus({preventScroll:true});
+    };
+    window.addEventListener('keydown',closeOnEscape,true);
+    return()=>window.removeEventListener('keydown',closeOnEscape,true);
+  },[expandedEdge]);
+  const lastExternal = useRef(''), catalogKey = useRef(''), idCounter = useRef(0),ignorePortClick=useRef(false);
   const handledRequest=useRef(null);
   const pendingSaveEdge=useRef(null);
-  const layoutCache=useRef({cards:new Map(),routes:new Map()});
+  const layoutCache=useRef({cards:new Map(),routes:new Map(),suspendRouting:true});
+  const layoutGeneration=useRef(0);
+  const [layoutRequest,setLayoutRequest]=useState(null);
+  const cancelAutoLayout=()=>{
+    layoutGeneration.current++;layoutCache.current.suspendRouting=false;setLayoutRequest(null);
+  };
   const stepMemory=useRef({steps:[],tokens:[],variants:new Map(),counter:0});
-  const callbacks=useRef({onPropose,onExecute,onSelection,onDraftChange});
-  callbacks.current={onPropose,onExecute,onSelection,onDraftChange};
+  const callbacks=useRef({onSave,onExecute,onSelection,onDraftChange});
+  callbacks.current={onSave,onExecute,onSelection,onDraftChange};
   const edge = graph.edges.find(item=>item.id===selected) || null;
   const editingEdge=edge && (graph.kind!=='base' || edge.editing)?edge:null;
+  const teachingEdit=graph.kind!=='base';
+  const saveEdge=teachingEdit?graph.edges.find(item=>item.definition && !item.readOnly):null;
   const tabs = [{id:'states',label:'状态'},{id:'events',label:'事件'},{id:'actions',label:'动作'},{id:'skills',label:'技能'}];
-  const uid = prefix => `${prefix}_${++idCounter.current}`;
+  const uid = prefix => {
+    let id;do{id=`${prefix}_${++idCounter.current}`;}
+    while([...graphRef.current.nodes,...graphRef.current.edges,...graphRef.current.materials].some(item=>item.id===id));
+    return id;
+  };
+  const cancelConnection=()=>{portDrag.current=null;setConnection(null);setDragPreview(null);setNotice('');setError('');};
   const endpointIssues=(item,nodes=graph.nodes)=>{
     if(!item?.source || !item?.target)return ['请连接事件的输入与输出。'];
     const source=B.admissionState(nodes.find(node=>node.id===item.source)),target=B.admissionState(nodes.find(node=>node.id===(item.completionTarget || item.target)));
@@ -327,8 +139,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       return graph.nodes.some(node=>node.loose && !connected.has(node.id))?['还有未连接的状态，请连接到这份教导或删除。']:[];
     }
     const issues=[];
-    if(graph.edges.filter(row=>row.definition).length>1)issues.push('每份教导只能包含一条完整动作链，请在现有转换中接续动作。');
-    const connected=new Set([item?.source,item?.target,...(item?.via || [])]);
+    const connected=new Set(graph.edges.flatMap(row=>[row.source,row.target,row.completionTarget,...(row.via || [])]));
     if(graph.nodes.some(node=>!connected.has(node.id)))issues.push('还有未连接的状态，请连接到这份教导或删除。');
     return issues;
   };
@@ -336,6 +147,18 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const layoutFor = (item=graphRef.current.edges.find(row=>row.definition)) => {
     if(!item?.definition?.steps?.length)return {nodes:[],edges:[]};
     const current=graphRef.current;
+    if(current.kind!=='base' && (current.edges.filter(row=>row.definition && !row.readOnly).length>1 || current.boardIdentity)){
+      return {nodes:current.nodes.map(({id,field,value,x,y})=>({id,field,value,x,y})),
+        edges:current.edges.filter(row=>row.definition && !row.readOnly).map(row=>{
+          const placement=layoutCache.current.cards.get(row.id) || {};
+          const result={id:row.id};
+          for(const key of ['sourcePort','targetPort','sourceAnchor','targetAnchor','inputSide','outputSide','position']){
+            const value=row[key] || (key==='position' && placement.x!=null?{x:placement.x,y:placement.y}:placement[key]);
+            if(value)result[key]=B.copy(value);
+          }
+          return result;
+        })};
+    }
     const projection=B.graphFromRecord(card,catalog,{definition:item.definition,name:item.name,
       display_source:current.nodes.find(node=>node.id===item.source)});
     const oldPath=[item.source,...(item.via || []),item.target].map(id=>current.nodes.find(node=>node.id===id)).filter(Boolean),used=new Set();
@@ -350,14 +173,17 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const inputSide=item.inputSide || placement?.inputSide,outputSide=item.outputSide || placement?.outputSide;
     const position=item.position || (placement?{x:placement.x,y:placement.y}:null);
     return {nodes,edges:[{id:'behavior_main',...(sourcePort?{sourcePort}:{}),
+      ...(item.sourceAnchor?{sourceAnchor:B.copy(item.sourceAnchor)}:{}),
+      ...(item.targetAnchor?{targetAnchor:B.copy(item.targetAnchor)}:{}),
       ...(targetPort?{targetPort}:{}),...(inputSide?{inputSide}:{}),...(outputSide?{outputSide}:{}),
       ...(position?{position:B.copy(position)}:{})}]};
   };
   const payloadFor = item => ({...B.edgePayload(item,catalog),dirty:!!(graphRef.current.kind==='base'?item?.dirty:graphRef.current.dirty || item?.dirty),
     layout:layoutFor(item),complete:!issuesFor(item).length,issues:issuesFor(item)});
-  const selectedPayload = editingEdge ? payloadFor(editingEdge) : null;
+  const saveIssues=teachingEdit?graph.edges.filter(row=>row.definition && !row.readOnly).flatMap(issuesFor):[];
+  const selectedPayload = saveEdge ? {...payloadFor(saveEdge),complete:!saveIssues.length,issues:saveIssues} : null;
   const source = proposal || record;
-  const externalIdentity = source ? `${source.proposal_id || source.teaching_id || source.after?.teaching_id}:${source.revision || source.after?.revision || ''}:${source.confirmed}:${source.cancelled}:${source.superseded}:${source.expired}:${JSON.stringify(source.definition || source.after?.definition)}` : '';
+  const externalIdentity = source ? `${source.proposal_id || source.teaching_id || source.after?.teaching_id}:${source.revision || source.after?.revision || ''}:${source.confirmed}:${source.cancelled}:${source.superseded}:${source.expired}:${JSON.stringify(source.board || source.definition || source.after?.definition)}` : '';
 
   const resetStepMemory=()=>{
     stepMemory.current={steps:[],tokens:[],variants:new Map(),counter:stepMemory.current.counter};
@@ -406,6 +232,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const remember = () => {undo.current=[...undo.current.slice(-39),snapshotGraph()];};
   const changeGraph = updater => {
     if (!canEdit) return;
+    cancelAutoLayout();manualView.current=true;
     remember();
     setGraph(previous => {
       const next=typeof updater==='function' ? updater(B.copy(previous)) : updater;
@@ -414,15 +241,17 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     setError('');setNotice('');
   };
   const loadSource = useCallback((next,{discard=false}={}) => {
-    if(discard)baseCache.current=null;
-    else if(graphRef.current.dirty)baseCache.current=snapshotGraph();
     resetStepMemory();layoutCache.current={cards:new Map(),routes:new Map()};pendingSaveEdge.current=null;
-    const loaded=compactBase(B.graphFromRecord(card,catalog,next));
+    const loaded=B.graphFromRecord(card,catalog,next);
+    if(next)loaded.name=next.name || next.after?.name || '新的教导';
     const main=next ? loaded.edges.find(item=>item.definition):null;
-    setGraph(loaded);setSelected(main?.id || null);
+    const savedLayout=next?.layout || next?.after?.layout;
+    layoutCache.current.suspendRouting=!savedLayout?.nodes?.length;
+    setLayoutRequest(savedLayout?.nodes?.length ? null : {id:++layoutGeneration.current,markDirty:false});
+    setGraph(loaded);setSelected(main?.id || null);setSelectedNode(null);setExpandedEdge(null);
     const first=main?.definition?.steps?.[0]?.transition_ids?.[0];
     callbacks.current.onSelection?.(first?{id:first,transition_id:first,teaching_id:main.teaching_id,proposal_id:main.proposal_id}:null);
-    setIncoming(null);setError(loaded.error || '');setNotice('');setArmed(null);setConnection(null);setMenu(null);
+    setIncoming(null);setError(loaded.error || '');setNotice('');setArmed(null);setConnection(null);setDragPreview(null);portDrag.current=null;setMenu(null);
     undo.current=[];manualView.current=false;setSizes({});
   },[card,catalog]);
   useEffect(() => {
@@ -431,7 +260,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if (initial) {
       const changingDevice=catalogKey.current.split(':')[0] !== (card?.unit_id || '');
       catalogKey.current=key;
-      if (changingDevice) {baseCache.current=null;setShelfValues({});lastExternal.current='';}
+      if (changingDevice) {setShelfValues({});lastExternal.current='';}
       if (changingDevice || !graphRef.current.dirty) loadSource(source);
       else setNotice('设备能力已更新，草案已保留，请检查后再确认。');
     }
@@ -446,7 +275,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         || item.id===pendingSaveEdge.current?.id && (pendingSaveEdge.current.proposal_id===identity.proposal_id
           || JSON.stringify(item.definition)===JSON.stringify(definition))));
       if(matching && definition){
+        if(pendingSaveEdge.current?.saving)return;
+        if(matching.dirty && matching.revision===identity.revision)return;
+        if(source.board){setGraph(B.graphFromRecord(card,catalog,source));return;}
         const next=behaviorBoardUpdateDefinition(current,matching.id,definition,{B,card,catalog,uid});
+        next.name=source.name || source.after?.name || next.name;
         next.edges=next.edges.map(item=>item.id===matching.id?{...item,...identity,definition:B.copy(definition),
           name:source.name || source.after?.name || item.name,dirty:false}:item);
         next.dirty=next.edges.some(item=>item.editing && item.dirty);
@@ -458,13 +291,27 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   },[card?.unit_id,catalog?.hash,externalIdentity,loadSource]);
 
   useEffect(() => {
-    const payload=editingEdge ? {...payloadFor(editingEdge),
-      complete:!issuesFor(editingEdge).length && !graph.materials.length,
-      issues:[...issuesFor(editingEdge),...(graph.materials.length ? ['还有未连接的组件，请先连接或删除。'] : [])]}
-      : graph.materials.length ? {definition:null,name:'新的教导',dirty:true,complete:false,issues:['请选择一条转换，连接事件与动作。']} : null;
+    // Editing a base relationship supplies that relationship, never the other
+    // independent controls on the base board, as the conversational draft.
+    const draftEdge=graph.kind==='base' ? (editingEdge?.dirty ? editingEdge : null) : saveEdge;
+    const payload=draftEdge ? {...payloadFor(draftEdge),workspace_kind:graph.kind,
+      complete:!issuesFor(draftEdge).length && !graph.materials.length,
+      issues:[...issuesFor(draftEdge),...(graph.materials.length ? ['还有未连接的组件，请先连接或删除。'] : [])]}
+      : graph.kind==='base' ? null
+      : {definition:null,name:graph.name || '新的教导',dirty:!!graph.dirty,complete:false,issues:[]};
     callbacks.current.onDraftChange?.(payload);
   },[graph,selected,catalog,sizes]);
-  useEffect(()=>{onDirtyChange?.(!!graph.dirty);},[graph.dirty,onDirtyChange]);
+  useEffect(()=>{
+    // Keep chat scope in step with the board after deselection, deletion,
+    // undo and saved identity changes. Opened records keep their edit scope
+    // even while the user focuses a state or the canvas.
+    const item=edge || saveEdge;
+    const definition=item?.sources?B.baseControlChoice(item,liveState)?.definition:item?.definition;
+    const first=definition?.steps?.[0]?.transition_ids?.[0];
+    callbacks.current.onSelection?.(first?{id:first,transition_id:first,
+      teaching_id:item.teaching_id,proposal_id:item.proposal_id}:null);
+  },[graph,selected,catalog,liveState]);
+  useEffect(()=>{onDirtyChange?.(!!graph.dirty && graph.kind!=='base');},[graph.dirty,graph.kind,onDirtyChange]);
   useEffect(() => {
     const canvas=canvasRef.current;if (!canvas || typeof ResizeObserver==='undefined') return;
     const observer=new ResizeObserver(entries=>{
@@ -487,8 +334,49 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   },[graph.edges,graph.nodes.length]);
 
   const statePortPoint=(node,side)=>({x:node.x+(side==='left'?-NODE_WIDTH/2:side==='right'?NODE_WIDTH/2:0),y:node.y+(side==='top'?-NODE_HEIGHT/2:side==='bottom'?NODE_HEIGHT/2:0)});
+  // Layout is requested by navigation or the arrange button only. Measurements
+  // settle before that one pass; telemetry, selection and editing never request it.
+  useEffect(()=>{
+    if(!layoutRequest)return;
+    let cancelled=false;
+    const timer=setTimeout(async()=>{
+      const current=graphRef.current;
+      try{
+        const result=await behaviorBoardAutoLayout(current,sizes,NODE_WIDTH,NODE_HEIGHT);
+        if(cancelled || layoutGeneration.current!==layoutRequest.id)return;
+        // A drag or edit during an in-flight calculation owns the current graph.
+        if(graphRef.current!==current){setLayoutRequest(null);return;}
+        const next=result.graph;
+        if(layoutRequest.markDirty){
+          next.edges=next.edges.map(item=>({...item,dirty:item.editing?true:item.dirty}));
+          next.dirty=next.kind==='base'?current.dirty || next.edges.some(item=>item.editing):true;
+          if(next.kind!=='base')next.kind='draft';
+        }
+        layoutCache.current=result.cache;
+        graphRef.current=next;manualView.current=false;setGraph(next);setLayoutRequest(null);
+        if(layoutRequest.markDirty)setNotice('白板已整理，行为动作没有执行。');
+      }catch(error){
+        if(!cancelled && layoutGeneration.current===layoutRequest.id){
+          setLayoutRequest(null);setError('白板整理失败，请点击“整理”重试。');
+        }
+      }
+    },80);
+    return()=>{cancelled=true;clearTimeout(timer);};
+  },[layoutRequest,sizes]);
   const geometries=useMemo(()=>behaviorBoardLayout(graph,sizes,layoutCache.current,NODE_WIDTH,NODE_HEIGHT),
     [graph.nodes,graph.edges,graph.links,sizes]);
+  const connectionGeometries=useMemo(()=>[
+    ...geometries.filter(item=>item.id!==selected),...geometries.filter(item=>item.id===selected)
+  ],[geometries,selected]);
+  const focusGeometry=geometries.find(item=>item.id===expandedEdge);
+  const focusPosition=(()=>{
+    if(!focusGeometry)return {};
+    const width=focusSize.width || Math.min(420,viewport.width-24),height=focusSize.height || 100;
+    const x=view.x+focusGeometry.x*view.scale,y=view.y+focusGeometry.y*view.scale;
+    // Expand at the original label, clamping only when the canvas edge needs it.
+    return {left:Math.max(12,Math.min(x,viewport.width-width-12)),
+      top:Math.max(12,Math.min(y,viewport.height-height-12))};
+  })();
   const bounds=useMemo(()=>{
     const boxes=[...graph.nodes.map(node=>({x:node.x-NODE_WIDTH/2-8,y:node.y-NODE_HEIGHT/2-8,width:NODE_WIDTH+16,height:NODE_HEIGHT+16})),...geometries,
       ...geometries.flatMap(item=>item.routePoints.map(point=>({x:point.x,y:point.y,width:0,height:0}))),
@@ -505,16 +393,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   },[bounds,viewport]);
   useEffect(()=>{if(!manualView.current)fit();},[fit]);
   const organize=()=>{
-    remember();layoutCache.current={cards:new Map(),routes:new Map()};
-    setGraph(previous=>{
-      const next=compactBase({...previous,edges:previous.edges.map(item=>{
-        const updated={...item,dirty:item.editing?true:item.dirty};delete updated.position;delete updated.sourcePort;delete updated.targetPort;
-        delete updated.inputSide;delete updated.outputSide;return updated;
-      })});
-      if(next.kind!=='base')next.nodes=next.nodes.map((node,index)=>({...node,x:120+index*280,y:230}));
-      return {...next,dirty:next.kind==='base'?previous.dirty || next.edges.some(item=>item.editing):true,kind:next.kind==='base'?'base':'draft'};
-    });
-    manualView.current=false;setNotice('白板已整理，行为动作没有执行。');
+    remember();setError('');
+    setLayoutRequest({id:++layoutGeneration.current,markDirty:canEdit});
   };
   const zoom = factor => {
     manualView.current=true;setView(previous=>{
@@ -526,13 +406,21 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const rect=canvasRef.current.getBoundingClientRect();
     return {x:(clientX-rect.left-view.x)/view.scale,y:(clientY-rect.top-view.y)/view.scale};
   };
-  const selectEdge = item => {
-    // Selection changes only selection, never the camera or inline block size.
+  const selectEdge = (item,{expand=true}={}) => {
+    // Focus editing keeps the background diagram and its camera unchanged.
     manualView.current=true;
-    setSelected(item.id);setMenu(null);
+    cancelConnection();
+    setSelected(item.id);
+    if(expand)setExpandedEdge(item.id);else if(expandedEdge!==item.id)setExpandedEdge(null);
+    setSelectedNode(null);setMenu(null);setNotice('');
     const definition=item.sources?B.baseControlChoice(item,liveState)?.definition:item.definition;
     const first=definition?.steps?.[0]?.transition_ids?.[0];
     callbacks.current.onSelection?.({id:first,transition_id:first,teaching_id:item.teaching_id,proposal_id:item.proposal_id});
+  };
+  const selectState=node=>{
+    manualView.current=true;
+    setSelected(null);setExpandedEdge(null);setSelectedNode(node.id);setMenu(null);setNotice('');
+    callbacks.current.onSelection?.(null);
   };
   const updateEdge=(id,update)=>changeGraph(previous=>{
     const item=previous.edges.find(row=>row.id===id);if(!item)return previous;
@@ -540,10 +428,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   });
   const updateDefinition=(id,definition,memoryUpdate)=>{
     const current=graphRef.current,original=current.edges.find(row=>row.id===id);if(!original || original.readOnly)return;
+    cancelAutoLayout();
     remember();
     reconcileStepMemory(original.definition,definition,memoryUpdate);
     const next=behaviorBoardUpdateDefinition(current,id,definition,{B,card,catalog,uid});
-    setGraph(next);setSelected(id);setError('');setNotice('');manualView.current=true;
+    setGraph(next);setSelected(id);setExpandedEdge(id);setError('');setNotice('');manualView.current=true;
     const first=definition.steps?.[0]?.transition_ids?.[0];callbacks.current.onSelection?.(first?{id:first,transition_id:first,
       teaching_id:original.teaching_id,proposal_id:original.proposal_id}:null);
   };
@@ -554,7 +443,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const addActionToState=(material,node)=>{
     const current=graphRef.current;
-    const existing=current.kind!=='base' ? current.edges.find(item=>item.definition)
+    const existing=current.kind!=='base' ? current.edges.find(item=>item.id===selected && item.definition)
       : current.edges.find(item=>item.id===selected && item.editing);
     if(existing){updateDefinition(existing.id,B.appendStep(existing.definition,material,material.params,catalog));return;}
     const step=B.compatibleStep(material,B.admissionState(node),material.params);
@@ -580,7 +469,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         const choice=item?.alternatives.find(choice=>material.transitions.some(spec=>spec.id===choice.id));
         if(!choice)throw new Error('请选择这项控制对应的状态或转换。');
         patchBaseControl(item,choice,{...choice.controlParams,...B.copy(material.params || {})});
-        setArmed(null);setConnection(null);setNotice('');return;
+        setArmed(null);cancelConnection();return;
       }
       if(material.kind==='state') {
         changeGraph(previous=>{previous.nodes.push({...B.copy(material),id:uid('state'),x:point.x,y:point.y,loose:true});return previous;});
@@ -608,7 +497,6 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       } else if(target?.node && material.kind!=='event') {
         addActionToState(material,graphRef.current.nodes.find(row=>row.id===target.node));
       } else if(target?.material) {
-        if(graphRef.current.edges.some(row=>row.definition && (graphRef.current.kind!=='base' || row.editing))){throw new Error('请把组件接入现有动作链，或删除未连接组件。');}
         const loose=graphRef.current.materials.find(row=>row.id===target.material);
         if(!loose || (loose.kind==='event')===(material.kind==='event'))throw new Error('请把事件与动作组合，或放到兼容的状态、转换上。');
         const event=loose.kind==='event' ? loose : material,action=loose.kind==='event' ? material : loose;
@@ -624,7 +512,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           setSelected(id);return previous;
         });
       } else if(material.kind==='event') {
-        const existing=graphRef.current.kind!=='base' ? graphRef.current.edges.find(item=>item.definition)
+        const existing=graphRef.current.kind!=='base' ? graphRef.current.edges.find(item=>item.id===selected && item.definition)
           : graphRef.current.edges.find(item=>item.id===selected && item.editing);
         if(existing){updateDefinition(existing.id,B.setTrigger(existing.definition,material,material.params,catalog));setArmed(null);return;}
         changeGraph(previous=>{
@@ -647,7 +535,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const chooseMaterial=material=>{
     if(!canEdit)return;
     if(material.manualOnly){applyMaterial(material);return;}
-    setArmed(material);setConnection(null);setError('');
+    cancelConnection();setArmed(material);
     setNotice(material.kind==='state' ? '点击白板放置状态。' : '点击兼容的转换、状态或白板空白处放置组件。');
   };
   const startMaterialDrag=(event,material)=>{
@@ -659,16 +547,19 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     event.preventDefault();event.stopPropagation();
     let material=armed;try{const data=event.dataTransfer.getData('application/ssm-behavior');if(data)material=JSON.parse(data);}catch{}
     if(!material)return;
-    const edgeTarget=event.target.closest('[data-behavior-edge]'),nodeTarget=event.target.closest('[data-behavior-node]'),looseTarget=event.target.closest('[data-behavior-material]');
-    applyMaterial(material,{edge:edgeTarget?.dataset.behaviorEdge,node:nodeTarget?.dataset.behaviorNode,material:looseTarget?.dataset.behaviorMaterial},worldPoint(event.clientX,event.clientY));
+    const edgeTarget=event.target.closest('[data-behavior-edge],[data-behavior-focus-edge]'),nodeTarget=event.target.closest('[data-behavior-node]'),looseTarget=event.target.closest('[data-behavior-material]');
+    if(expandedEdge && !edgeTarget){setError('请将组件拖入展开的事件卡片。');return;}
+    applyMaterial(material,{edge:edgeTarget?.dataset.behaviorFocusEdge || edgeTarget?.dataset.behaviorEdge,node:nodeTarget?.dataset.behaviorNode,material:looseTarget?.dataset.behaviorMaterial},worldPoint(event.clientX,event.clientY));
   };
   const connectPorts=(from,to)=>{
-    if(!from || !to || from.id===to.id && from.kind===to.kind && from.side===to.side)return;
+    cancelConnection();
+    if(!from || !to)return;
+    if(from.id===to.id && from.kind===to.kind && (from.kind==='state'
+      ? JSON.stringify(from.anchor)===JSON.stringify(to.anchor) : from.role===to.role))return;
     const current=graphRef.current;
+    const endpoints={sourcePort:from.side,targetPort:to.side,sourceAnchor:from.anchor,targetAnchor:to.anchor,manualEndpoints:true};
     const node=id=>current.nodes.find(item=>item.id===id);
     if(from.kind==='state' && to.kind==='state') {
-      const existing=current.kind!=='base' && current.edges.find(item=>item.definition);
-      if(existing){setError('这份教导已有动作链，请在现有转换中接续动作。');return;}
       const source=node(from.id),target=node(to.id),structural=null;
       const options=B.optionsBetween(catalog,source,target,{base:current.kind==='base',states:current.nodes});
       if(!structural && !options.length){setError('这两个状态之间没有可编排的合法转换。');return;}
@@ -676,17 +567,20 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         const spec=options[0];if(spec){
           const existing=current.edges.find(item=>(item.sources || [item.source]).includes(from.id) && item.target===to.id && !item.editing
             && item.alternatives?.some(choice=>choice.controlSpec?.id===spec.id));
-          if(existing)updateDefinition(existing.id,B.definitionFor([B.stepFor(spec)]));
+          if(existing){
+            updateDefinition(existing.id,B.definitionFor([B.stepFor(spec)]));
+            setGraph(previous=>({...previous,edges:previous.edges.map(item=>item.id===existing.id?{...item,...endpoints}:item)}));
+          }
           else{remember();const id=uid('edge');setGraph({...current,dirty:true,edges:[...current.edges,{id,
-            source:from.id,target:to.id,sourcePort:from.side,targetPort:to.side,via:[],editing:true,base:false,dirty:true,
-            definition:B.definitionFor([B.stepFor(spec)]),name:B.capabilityLabel(card,catalog,spec)}]});setSelected(id);manualView.current=true;}
+            source:from.id,target:to.id,...endpoints,via:[],editing:true,base:false,dirty:true,
+            definition:B.definitionFor([B.stepFor(spec)]),name:B.capabilityLabel(card,catalog,spec)}]});setSelected(id);setExpandedEdge(id);manualView.current=true;}
         }setConnection(null);return;
       }
       changeGraph(previous=>{
         const spec=options[0],id=uid('edge');
-        previous.edges.push({id,source:from.id,target:to.id,sourcePort:from.side,targetPort:to.side,via:[],
-          ...(structural || {definition:B.definitionFor([B.stepFor(spec)]),name:B.capabilityLabel(card,catalog,spec)}),dirty:true,base:false});
-        setSelected(id);return previous;
+        previous.edges.push({id,source:from.id,target:to.id,...endpoints,via:[],
+          ...(structural || {definition:B.definitionFor([B.stepFor(spec)]),name:previous.name || '新的教导'}),dirty:true,base:false});
+        setSelected(id);setExpandedEdge(id);return previous;
       });
     } else {
       const state=from.kind==='state'?from:to.kind==='state'?to:null;
@@ -705,32 +599,46 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         }
       }
       updateEdge(item.id,{source:next.source,target:next.target,sourcePort:next.sourcePort,targetPort:next.targetPort,
+        sourceAnchor:next.sourceAnchor,targetAnchor:next.targetAnchor,
         inputSide:next.inputSide,outputSide:next.outputSide,manualEndpoints:true});
       setSelected(item.id);
     }
-    setConnection(null);setDragPreview(null);setNotice('端口已连接，编排内容没有执行。');
+    setConnection(null);setDragPreview(null);setNotice('');setError('');
   };
   const startNodeDrag=(event,node)=>{
     if(!canEdit || event.button!==0 || event.target.closest('button,input,select'))return;
+    if(connection)return;
+    if(layoutCache.current.suspendRouting)return;
     if(armed){applyMaterial(armed,{node:node.id},{x:node.x,y:node.y});return;}
-    remember();manualView.current=true;
-    nodeDrag.current={id:node.id,start:worldPoint(event.clientX,event.clientY),x:node.x,y:node.y};
+    nodeDrag.current={id:node.id,start:worldPoint(event.clientX,event.clientY),clientX:event.clientX,clientY:event.clientY,
+      x:node.x,y:node.y,lastX:node.x,lastY:node.y,moved:false};
     event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();
   };
   const startEventDrag=(event,item)=>{
     if(!canEdit || event.button!==0 || armed || event.target.closest('button,input,select,summary,details,[data-behavior-step]'))return;
+    if(layoutCache.current.suspendRouting)return;
     const geometry=geometries.find(row=>row.id===item.id);if(!geometry)return;
-    remember();manualView.current=true;
-    eventDrag.current={id:item.id,start:worldPoint(event.clientX,event.clientY),x:geometry.x,y:geometry.y};
+    eventDrag.current={id:item.id,start:worldPoint(event.clientX,event.clientY),clientX:event.clientX,clientY:event.clientY,
+      x:geometry.x,y:geometry.y,lastX:geometry.x,lastY:geometry.y,moved:false};
     event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();event.stopPropagation();
   };
-  const portFromElement=element=>element?{kind:element.dataset.portKind || 'state',id:element.dataset.behaviorPort,
-    side:element.dataset.portSide,role:element.dataset.portRole}:null;
+  const stateEndpoint=(node,point)=>({kind:'state',id:node.id,
+    ...behaviorBoardBoundaryAnchor(node,point,NODE_WIDTH,NODE_HEIGHT)});
+  const portFromElement=(element,point)=>{
+    if(!element)return null;
+    const kind=element.dataset.portKind || 'state',id=element.dataset.behaviorPort || element.dataset.behaviorNode;
+    if(kind==='state'){
+      const node=graphRef.current.nodes.find(row=>row.id===id);
+      return node?stateEndpoint(node,point):null;
+    }
+    return {kind,id,side:element.dataset.portSide,role:element.dataset.portRole};
+  };
   const pointAtPort=endpoint=>{
     if(endpoint.kind==='event'){
       const item=geometries.find(row=>row.id===endpoint.id);return item?.[endpoint.role] || {x:0,y:0};
     }
-    const node=graphRef.current.nodes.find(row=>row.id===endpoint.id);return node?statePortPoint(node,endpoint.side):{x:0,y:0};
+    const node=graphRef.current.nodes.find(row=>row.id===endpoint.id);
+    return node?(endpoint.anchor?behaviorBoardAnchorPoint(node,endpoint.anchor,NODE_WIDTH,NODE_HEIGHT):statePortPoint(node,endpoint.side)):{x:0,y:0};
   };
   const startPort=(event,endpoint)=>{
     if(!canEdit)return;event.stopPropagation();event.preventDefault();
@@ -741,21 +649,36 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const pointerMove=event=>{
     if(nodeDrag.current){
       const point=worldPoint(event.clientX,event.clientY),drag=nodeDrag.current;
+      if(!drag.moved && Math.hypot(event.clientX-drag.clientX,event.clientY-drag.clientY)<5)return;
+      const x=Math.round((drag.x+point.x-drag.start.x)/20)*20,y=Math.round((drag.y+point.y-drag.start.y)/20)*20;
+      if(x===drag.lastX && y===drag.lastY)return;
+      if(!drag.moved){
+        cancelAutoLayout();remember();manualView.current=true;drag.moved=true;
+        const node=graphRef.current.nodes.find(node=>node.id===drag.id);if(node)selectState(node);
+      }
+      drag.lastX=x;drag.lastY=y;
       setGraph(previous=>{
         const edges=previous.edges.map(item=>item.editing && [item.source,item.target,item.completionTarget,...(item.via || [])].includes(drag.id)?{...item,dirty:true}:item);
         return {...previous,dirty:previous.kind==='base'?previous.dirty || edges.some(item=>item.editing && item.dirty):true,
           kind:previous.kind==='base'?'base':'draft',edges,nodes:previous.nodes.map(node=>node.id===drag.id
-            ? {...node,x:drag.x+point.x-drag.start.x,y:drag.y+point.y-drag.start.y}:node)};
+            ? {...node,x,y}:node)};
       });
     }else if(eventDrag.current){
       const point=worldPoint(event.clientX,event.clientY),drag=eventDrag.current;
+      if(!drag.moved && Math.hypot(event.clientX-drag.clientX,event.clientY-drag.clientY)<5)return;
+      const x=Math.round((drag.x+point.x-drag.start.x)/20)*20,y=Math.round((drag.y+point.y-drag.start.y)/20)*20;
+      if(x===drag.lastX && y===drag.lastY)return;
+      if(!drag.moved){cancelAutoLayout();remember();manualView.current=true;drag.moved=true;}
+      drag.lastX=x;drag.lastY=y;
       setGraph(previous=>({...previous,dirty:previous.kind==='base'?previous.dirty || !!previous.edges.find(item=>item.id===drag.id)?.editing:true,
         kind:previous.kind==='base'?'base':'draft',edges:previous.edges.map(item=>item.id===drag.id?{...item,
-          dirty:previous.kind!=='base' || item.editing || item.dirty,position:{x:drag.x+point.x-drag.start.x,y:drag.y+point.y-drag.start.y}}:item)}));
+          dirty:previous.kind!=='base' || item.editing || item.dirty,position:{x,y}}:item)}));
     }else if(portDrag.current){
       const point=worldPoint(event.clientX,event.clientY),drag=portDrag.current;
       if(Math.hypot(point.x-drag.start.x,point.y-drag.start.y)>8){drag.moved=true;setConnection(drag);}
       setDragPreview({...point,from:pointAtPort(drag)});
+    }else if(connection){
+      setDragPreview({...worldPoint(event.clientX,event.clientY),from:pointAtPort(connection)});
     }else if(pan.current){
       manualView.current=true;const drag=pan.current;
       setView(previous=>({...previous,x:drag.x+event.clientX-drag.clientX,y:drag.y+event.clientY-drag.clientY}));
@@ -766,12 +689,15 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       const drag=portDrag.current;portDrag.current=null;setDragPreview(null);
       if(drag.moved){
         ignorePortClick.current=true;setTimeout(()=>{ignorePortClick.current=false;},0);
-        const endpoint=portFromElement(document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-behavior-port]'));
-        if(endpoint)connectPorts(drag,endpoint);else {setError('请连接到状态或事件的连接点。');setConnection(null);}
+        const element=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-behavior-port],[data-behavior-node]');
+        const endpoint=portFromElement(element,worldPoint(event.clientX,event.clientY));
+        if(endpoint)connectPorts(drag,endpoint);else {setError('请连接到状态边界或事件端口。');setConnection(null);}
       }
     }
-    if(nodeDrag.current){nodeDrag.current=null;setNotice('布局已修改，行为动作没有执行。');}
-    if(eventDrag.current){eventDrag.current=null;setNotice('事件位置已调整，行为动作没有执行。');}
+    const moved=nodeDrag.current?.moved || eventDrag.current?.moved;
+    if(moved){ignoreCardClick.current=true;setTimeout(()=>{ignoreCardClick.current=false;},0);}
+    if(nodeDrag.current)nodeDrag.current=null;
+    if(eventDrag.current)eventDrag.current=null;
     if(pan.current){
       const moved=Math.hypot(event.clientX-pan.current.clientX,event.clientY-pan.current.clientY)>6;
       pan.current=null;if(!moved && armed)applyMaterial(armed,null,worldPoint(event.clientX,event.clientY));
@@ -781,7 +707,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     event.stopPropagation();if(!canEdit)return;
     if(ignorePortClick.current){ignorePortClick.current=false;return;}
     if(connection)connectPorts(connection,endpoint);
-    else {setConnection(endpoint);setNotice(endpoint.kind==='event'?'选择状态的连接点。':'选择事件的输入或输出端口，或另一个状态的连接点。');}
+    else {setConnection(endpoint);const point=pointAtPort(endpoint);setDragPreview({...point,from:point});setNotice('');setError('');}
   };
   const removeNode=node=>{
     changeGraph(previous=>({...previous,nodes:previous.nodes.filter(row=>row.id!==node.id),
@@ -802,13 +728,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const undoChange=()=>{
     resetStepMemory();
     const previous=undo.current.pop();if(!previous)return;
+    cancelAutoLayout();layoutCache.current={cards:new Map(),routes:new Map()};manualView.current=true;
     setGraph(previous);setError('');setNotice('已撤销上一次修改。');
   };
   const execute=async item=>{
     if(busy || submitting || !callbacks.current.onExecute)return;
     const issues=issuesFor(item);
     if(issues.length){setError(issues.join('；'));return;}
-    setError('');selectEdge(item);setSubmitting(true);
+    setError('');selectEdge(item,{expand:false});setSubmitting(true);
     try{
       const result=await callbacks.current.onExecute(payloadFor(item));
       const runId=result?.run_id || result?.task?.run_id;
@@ -816,39 +743,51 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     }catch(e){setError(e.message || '执行未完成，请查看真实任务结果。');}
     finally{setSubmitting(false);}
   };
-  const propose=async()=>{
-    if(!edge || !canEdit || busy || submitting || !callbacks.current.onPropose)return;
-    const payload=payloadFor(edge);
-    if(graph.kind!=='base' && graph.edges.filter(item=>item.definition && !item.readOnly).length!==1){setError('每份教导需要一条完整动作链，请先整理或删除其他转换。');return;}
+  const save=async()=>{
+    if(!saveEdge || !canEdit || busy || submitting || !callbacks.current.onSave)return;
+    const payload={...payloadFor(saveEdge),...(graph.boardIdentity || {})};
+    const connections=graph.edges.filter(item=>item.definition && !item.readOnly);
+    if(saveIssues.length){setError([...new Set(saveIssues)].join('；'));return;}
+    if(connections.length>1 || graph.boardIdentity)payload.connections=connections.map(item=>({id:item.id,
+      source:item.source,target:item.target,via:item.via || [],completionTarget:item.completionTarget || null,
+      teaching_id:item.expected_revision>0?item.teaching_id || null:null,
+      expected_revision:item.expected_revision || 0,definition:B.copy(item.definition)}));
     if(!payload.complete || graph.materials.length){setError([...payload.issues,...(graph.materials.length?['还有未连接的组件。']:[])].join('；'));return;}
     if(!payload.name.trim()){setError('请填写教导名称。');return;}
     setSubmitting(true);setError('');
     try{
-      pendingSaveEdge.current={id:edge.id,proposal_id:null};
-      const proposed=await callbacks.current.onPropose(payload);
-      if(pendingSaveEdge.current)pendingSaveEdge.current.proposal_id=proposed?.proposal_id;
+      const signature=JSON.stringify({edges:connections.map(item=>[item.id,item.definition,item.name]),layout:payload.layout});
+      pendingSaveEdge.current={id:saveEdge.id,saving:true};
+      const saved=await callbacks.current.onSave(payload);
       setGraph(previous=>{
-        const edges=previous.edges.map(row=>row.id===edge.id?{...row,dirty:false,
-          ...(proposed?B.recordIdentity(proposed):{})}:row);
-        return {...previous,dirty:edges.some(row=>row.editing && row.dirty),edges};
+        const unchanged=JSON.stringify({edges:previous.edges.filter(row=>row.definition && !row.readOnly).map(item=>[item.id,item.definition,item.name]),layout:layoutFor(saveEdge)})===signature;
+        const edges=previous.edges.map(row=>{
+          const member=saved.board?.edges.find(item=>item.id===row.id);
+          const identity=member?{teaching_id:member.teaching_id,revision:member.revision,expected_revision:member.revision}
+            :row.id===saveEdge.id?B.recordIdentity(saved):{};
+          return {...row,...identity,editing:true,dirty:!unchanged,proposal_id:undefined};
+        });
+        return {...previous,kind:'saved',dirty:!unchanged,edges,...(saved.board?{boardIdentity:B.recordIdentity(saved)}:{})};
       });
-      setNotice('教导草案已提交，请确认保存。');
-    }catch(e){pendingSaveEdge.current=null;setError(e.message || '草案未提交，请检查后重试。');}
-    finally{setSubmitting(false);}
+      setNotice('');
+    }catch(e){setError(e.message || '保存失败，请重试。');}
+    finally{pendingSaveEdge.current=null;setSubmitting(false);}
   };
   const newDraft=()=>{
+    cancelConnection();setArmed(null);
+    setLayoutRequest(null);layoutGeneration.current++;
     resetStepMemory();layoutCache.current={cards:new Map(),routes:new Map()};
-    if(graphRef.current.dirty)baseCache.current=snapshotGraph();
     callbacks.current.onSelection?.(null);
-    setGraph({nodes:[],edges:[],materials:[],kind:'draft',dirty:true});setSelected(null);undo.current=[];setNotice('拖入状态、事件或动作，创建一份教导。');setError('');manualView.current=false;
+    setGraph({name:'新的教导',nodes:[],edges:[],materials:[],kind:'draft',dirty:true});setSelected(null);setSelectedNode(null);undo.current=[];setNotice('');setError('');manualView.current=false;
   };
   useEffect(()=>{
     if(!workspaceRequest || handledRequest.current===workspaceRequest.request)return;
     handledRequest.current=workspaceRequest.request;
     if(workspaceRequest.kind==='new')newDraft();
-    else loadSource(workspaceRequest.kind==='base'?null:source,{discard:!!workspaceRequest.discard});
+    else if(workspaceRequest.kind!=='rename')loadSource(workspaceRequest.kind==='base'?null:source,{discard:!!workspaceRequest.discard});
+    if(workspaceRequest.name)setGraph(previous=>({...previous,name:workspaceRequest.name,dirty:true,
+      edges:previous.edges.map(item=>item.definition?{...item,name:workspaceRequest.name,dirty:true}:item)}));
   },[workspaceRequest?.request]);
-  const restoreDraft=()=>{if(baseCache.current){resetStepMemory();layoutCache.current={cards:new Map(),routes:new Map()};setGraph(baseCache.current);setSelected(baseCache.current.edges.find(item=>item.definition)?.id || null);baseCache.current=null;setNotice('已恢复上次未保存的教导草案。');manualView.current=false;}};
   const factFor=item=>{
     const facts=Array.isArray(runFacts)?runFacts:[];
     const matching=facts.filter(fact=>item.runtime_run_id ? fact.run_id===item.runtime_run_id
@@ -863,7 +802,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const editStepParam=(item,index,key,value)=>{
     const definition=B.copy(item.definition),params=definition.steps[index].defaults;
-    if(value===undefined)delete params[key];else params[key]=value;
+    for(const [name,next] of Object.entries(typeof key==='object'?key:{[key]:value})){
+      if(next===undefined)delete params[name];else params[name]=next;
+    }
     if(key==='direction')delete params[String(value).startsWith('turn_')?'distance_m':'angle_deg'];
     const spec=B.stepEdges(definition.steps[index],catalog)[0];
     if(['x','y'].includes(key) && spec?.params_schema?.properties?.localization_session_id?.readOnly
@@ -914,6 +855,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     return !!skill?.tags?.includes('navigation') && (keys.includes('name') || keys.includes('x') && keys.includes('y'));
   };
   const patchBaseControl=(item,choice,params)=>{
+    cancelAutoLayout();
     const next={...B.copy(choice),controlParams:B.copy(params),
       definition:choice.controlSpec?.trainable?B.definitionFor([B.stepFor(choice.controlSpec,params)]):null};
     manualView.current=true;
@@ -939,13 +881,19 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const editBaseControlParam=(item,key,value)=>{
     const selected=B.baseControlChoice(item,liveState);if(!selected)return;
     const params=B.copy(selected.controlParams || {});
-    if(value===undefined)delete params[key];else params[key]=value;
+    for(const [name,next] of Object.entries(typeof key==='object'?key:{[key]:value})){
+      if(next===undefined)delete params[name];else params[name]=next;
+    }
     if(key==='direction')delete params[String(value).startsWith('turn_')?'distance_m':'angle_deg'];
     if(['x','y'].includes(key) && selected.controlSpec?.params_schema?.properties?.localization_session_id?.readOnly
       && catalog?.bindings?.localization_session_id)params.localization_session_id=catalog.bindings.localization_session_id;
     patchBaseControl(item,selected,params);
   };
-  const renderControlTransition=(item,geometry)=>{
+  const renderStateGlyph=node=>{
+    const view=card?.state_machine?.regions?.find(region=>region.state_field===node.field)?.views?.[node.value];
+    return <span className="behavior-state__glyph" aria-hidden="true"><BehaviorStateMark view={view}/></span>;
+  };
+  const renderControlTransition=(item,geometry,{focused=false}={})=>{
     const allChoices=item.alternatives || [];
     const currentChoice=item.sources?B.baseControlChoice(item,liveState):null;
     const choices=item.sources?[currentChoice || allChoices[0]].filter(Boolean):allChoices;
@@ -964,6 +912,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     }
     const sourceNode=graph.nodes.find(node=>node.id===item.source);
     const region=card?.state_machine?.regions?.find(region=>region.state_field===sourceNode?.field);
+    const immediate=selected.controlTransition.safety || stateActionStopsMotion(region,selected.controlTransition);
     const reason=typeof stateActionReason==='function' && region?stateActionReason(card.state_machine,region,selected.controlTransition,liveState || {},
       {offline:!!controlContext.offline,stale:!!controlContext.stale,busy:busy || submitting,actor:controlContext.actor || (canEdit?'admin':'visitor')}):'';
     const parameterIssues=B.parameterIssues(spec?.params_schema || {},params,spec?.selector_params || {});
@@ -978,16 +927,25 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       const group=eventCards.find(row=>row.id===event.target.value);
       try{updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));}catch(error){setError(error.message);}
     };
-    return <div key={item.id} ref={element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
-      data-behavior-edge={item.id} data-direct-control={selected.controlTransition.id}
+    const isSelected=edge?.id===item.id;
+    const expanded=focused && expandedEdge===item.id;
+    return <div key={item.id} ref={focused?undefined:element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
+      data-behavior-edge={focused?undefined:item.id} data-behavior-focus-edge={focused?item.id:undefined} data-direct-control={selected.controlTransition.id}
+      data-transition-selected={isSelected?'true':'false'}
+      data-transition-expanded={expanded?'true':'false'}
       data-control-action={selected.controlTransition.action} data-control-source={selected.controlTransition.src} data-control-target={selected.controlTransition.dst} data-step-count={1}
       data-native-velocity={native?'true':undefined} data-velocity-phase={native?velocityPhase:undefined}
-      className={`behavior-transition behavior-transition--control${selected.id===item.controlTransition?.id && edge?.id===item.id?' is-selected':''}`}
-      style={{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={selected.label}
+      className={`behavior-transition behavior-transition--control${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${isSelected?' is-selected':''}`}
+      style={focused?undefined:{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={selected.label}
       onKeyDown={event=>{if(event.target===event.currentTarget && ['Enter',' '].includes(event.key)){event.preventDefault();selectEdge(item);}}}
-      onPointerDown={event=>startEventDrag(event,item)} onClick={event=>{event.stopPropagation();
+      onPointerDown={event=>{if(!focused)startEventDrag(event,item);}} onClick={event=>{event.stopPropagation();
+        if(ignoreCardClick.current)return;
         if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
       onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
+      {!expanded && <BehaviorTransitionLabel eventLabel="用户指令"
+        actionLabel={native && params.direction?BehaviorMaterials.valueLabel(params.direction,spec?.params_schema?.properties?.direction)
+          :BehaviorMaterials.label({action:selected.controlTransition.action,label:selected.label})}/>}
+      <div className="behavior-transition__fields" hidden={!expanded}>
       <div className="behavior-trigger"><BehaviorKindIcon kind="event"/>
         <select aria-label="触发事件" data-field="event" value="manual" disabled={!canEdit || !definition} onChange={selectTeachingEvent}>
           <option value="manual">用户指令</option>{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
@@ -1006,16 +964,18 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {navigation.map(option=><option key={option.id} value={option.id}>{option.controlSpec.params_schema?.properties?.x?'坐标':'地点'}</option>)}
         </select>}
         <BehaviorParameterFields compact schema={spec?.params_schema} values={params} labels={catalog?.presentation?.parameters?.[spec?.action]}
-          fixed={spec?.fixed_params} disabled={velocityActive} onChange={(key,value)=>editBaseControlParam(item,key,value)}/>
+          fixed={spec?.fixed_params} disabled={velocityActive} onChange={(key,value)=>editBaseControlParam(item,key,value)}
+          onPatch={changes=>editBaseControlParam(item,changes)}/>
       </div>
-        {canEdit && definition && <button type="button" className="behavior-add-step" aria-label="接续动作" title="接续动作，创建教导"
+        {canEdit && definition && <button type="button" className="behavior-add-step" aria-label="接续动作" title="接续动作"
           onClick={()=>{updateDefinition(item.id,B.copy(definition));setTab('actions');setCollapsed(false);setNotice('从能力栏选择动作，再点击这条转换接续。');}}>＋</button>}
+      </div>
       </div>
       <button type="button" className="behavior-execute" data-behavior-play={item.id}
         aria-label={native?velocityActive?'停止移动':'开始持续移动':`执行控制：${selected.label}`}
         title={native && velocityActive?'停止当前移动':controlIssue || (native?'按所选方向和速度持续移动':'执行一次')}
         disabled={native?velocityActive?velocityPhase==='stopping':!!controlIssue || !velocityControl || busy || submitting
-          :!!controlIssue || !onControl || (!selected.controlTransition.safety && (busy || submitting))}
+          :!!controlIssue || !onControl || (!immediate && (busy || submitting))}
         onClick={async event=>{event.stopPropagation();setError('');
           if(native){
             if(velocityActive){await velocityControl.stop('user_stop');return;}
@@ -1024,14 +984,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             if(!['accepted','ok','cancelled'].includes(result?.result))setError(result?.error || '移动未能启动，请查看设备反馈。');
             return;
           }
-          if(controlIssue || !onControl)return;setSubmitting(true);
-          try{await onControl({...B.copy(selected.controlTransition),control_params:B.copy(params)});}catch(error){setError(error.message || '执行未完成，请查看设备反馈。');}finally{setSubmitting(false);}}}>{native && velocityActive?'■':'▶'}</button>
-      {renderEventPorts(item)}
+          if(controlIssue || !onControl)return;if(!immediate)setSubmitting(true);
+          try{await onControl({...B.copy(selected.controlTransition),control_params:B.copy(params)});}catch(error){setError(error.message || '执行未完成，请查看设备反馈。');}finally{if(!immediate)setSubmitting(false);}}}>{native && velocityActive?'■':'▶'}</button>
+      {!focused && renderEventPorts(item)}
     </div>;
   };
-  const renderTransition=item=>{
+  const renderTransition=(item,{focused=false}={})=>{
     const geometry=geometries.find(row=>row.id===item.id);if(!geometry)return null;
-    if(item.controlTransition && !item.editing)return renderControlTransition(item,geometry);
+    if(item.controlTransition && !item.editing)return renderControlTransition(item,geometry,{focused});
     const definition=item.definition || B.definitionFor([]);
     if(item.readOnly || item.observation || item.structural)return null;
     const declaredEvent=capabilities.events.find(row=>row.id===definition.trigger?.event_id);
@@ -1042,14 +1002,21 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const selectedEventGroup=eventCards.find(group=>group.id===event?.id || group.variants?.some(option=>option.id===event?.id));
     const status=factFor(item);
     const selectedEventId=selectedEventGroup?.id || (definition.trigger?'unavailable':'manual');
-    return <div key={item.id} ref={element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
-      data-behavior-edge={item.id} data-behavior-draft={item.editing?'true':undefined}
+    const expanded=focused && expandedEdge===item.id;
+    return <div key={item.id} ref={focused?undefined:element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
+      data-behavior-edge={focused?undefined:item.id} data-behavior-focus-edge={focused?item.id:undefined} data-behavior-draft={item.editing?'true':undefined}
+      data-transition-selected={selected===item.id?'true':'false'}
+      data-transition-expanded={expanded?'true':'false'}
       data-teaching-id={item.teaching_id || undefined} data-proposal-id={item.proposal_id || undefined}
-      data-step-count={definition.steps.length} className={`behavior-transition${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
-      style={{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={item.name}
-      onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter' || event.key===' ')){event.preventDefault();selectEdge(item);}}} onPointerDown={event=>startEventDrag(event,item)}
-      onClick={event=>{event.stopPropagation();if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
+      data-step-count={definition.steps.length} className={`behavior-transition${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
+      style={focused?undefined:{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={item.name}
+      onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter' || event.key===' ')){event.preventDefault();selectEdge(item);}}} onPointerDown={event=>{if(!focused)startEventDrag(event,item);}}
+      onClick={event=>{event.stopPropagation();if(ignoreCardClick.current)return;
+        if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
       onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
+      {!expanded && <BehaviorTransitionLabel eventLabel={behaviorTransitionEventLabel(event,definition,catalog)}
+        actionLabel={behaviorTransitionActionLabel(definition,catalog,card)} remainingCount={Math.max(0,definition.steps.length-1)}/>}
+      <div className="behavior-transition__fields" hidden={!expanded}>
       <div className="behavior-trigger">
         <BehaviorKindIcon kind="event"/>
         <select aria-label="触发事件" data-field="event" value={selectedEventId} disabled={!canEdit}
@@ -1101,7 +1068,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             </select>}
             <BehaviorParameterFields compact schema={spec?.params_schema} values={step.defaults}
               labels={catalog?.presentation?.parameters?.[spec?.action]}
-              fixed={spec?.fixed_params} disabled={!canEdit} onChange={(key,value)=>editStepParam(item,index,key,value)}/>
+              fixed={spec?.fixed_params} disabled={!canEdit} onChange={(key,value)=>editStepParam(item,index,key,value)}
+              onPatch={changes=>editStepParam(item,index,changes)}/>
             {step.conditions?.length>0 && <details className="behavior-conditions"><summary>条件 {step.conditions.length}</summary>
               {step.conditions.map((condition,conditionIndex)=><div key={conditionIndex}>
                 <span>{catalog?.state_fields?.[condition.field]?.label || condition.field}：{Array.isArray(condition.value)?condition.value.join(' / '):String(condition.value)}</span>
@@ -1121,13 +1089,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         {canEdit && <button type="button" className="behavior-add-step" aria-label="接续动作" title="从能力栏选择动作后，点击此转换添加"
           onClick={()=>{selectEdge(item);setTab('actions');setCollapsed(false);setNotice('从能力栏选择动作，再点击这条转换接续。');}}>＋</button>}
       </div>
+      </div>
       <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`执行转换：${item.name}`} title={issuesFor(item)[0] || "手动执行这条转换的全部动作"}
         disabled={busy || submitting || !onExecute || issuesFor(item).length>0}
         onClick={event=>{event.stopPropagation();execute(item);}}>▶</button>
-      {renderEventPorts(item)}
-      {selected===item.id && canEdit && (item.editing || graph.kind!=='base') && <button type="button" className="behavior-remove-event"
+      {expanded && selected===item.id && canEdit && (item.editing || graph.kind!=='base') && <button type="button" className="behavior-remove-event"
         aria-label={item.controlOriginal?'撤销事件编辑':'删除事件'} onClick={event=>{event.stopPropagation();removeEvent(item);}}>×</button>}
-      {status?.text && <span className="behavior-transition__result" role="status">{status.text}</span>}
+      {expanded && status?.text && <span className="behavior-transition__result" role="status">{status.text}</span>}
+      {!focused && renderEventPorts(item)}
     </div>;
   };
   const renderShelfCard=(item,type)=>{
@@ -1160,30 +1129,28 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     </section>
     <div className="behavior-board-region">
     {boardNavigation}
-    <section className="behavior-board" aria-label="状态机编排白板">
-      <header className="behavior-board__heading"><span>{graph.kind==='base'?'基础状态机':(graph.edges.find(item=>item.definition)?.name || '新的教导')}</span><span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>
-        <div className="behavior-board__tools">
-          {canEdit && <button type="button" onClick={organize} aria-label="自动整理白板">整理</button>}
-          <button type="button" onClick={()=>zoom(1/1.2)} aria-label="缩小白板">−</button>
-          <button type="button" onClick={()=>{manualView.current=false;fit();}} aria-label="适应完整状态机">适应</button>
-          <button type="button" onClick={()=>zoom(1.2)} aria-label="放大白板">＋</button>
-        </div>
+    <section className="behavior-board" aria-label="状态机编排白板" aria-busy={!!layoutRequest}>
+      <header className="behavior-board__heading"><span>{graph.kind==='base'?'基础状态机':(saveEdge?.name || graph.name || '新的教导')}</span><span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>
+        {canEdit && teachingEdit && (graph.dirty || saveEdge?.dirty) && <button type="button" className="btn behavior-save" aria-label="保存状态机"
+          disabled={busy || submitting || !selectedPayload?.complete || !!graph.materials.length || !onSave}
+          title={selectedPayload?.issues?.[0] || ''} onClick={save}>{submitting?'保存中…':'保存'}</button>}
       </header>
       {incoming && <div className="behavior-incoming" role="status">新的教导草案已生成，当前修改仍保留。
         <button type="button" onClick={()=>loadSource(incoming)}>查看新草案</button><button type="button" onClick={()=>setIncoming(null)}>继续编辑</button>
       </div>}
       <div ref={canvasRef} className="behavior-board__canvas" tabIndex={0} aria-label="可平移和缩放的行为画布"
-        onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={()=>{nodeDrag.current=null;eventDrag.current=null;portDrag.current=null;pan.current=null;setDragPreview(null);}}
+        onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={()=>{nodeDrag.current=null;eventDrag.current=null;pan.current=null;cancelConnection();}}
         onPointerDown={event=>{
           if(event.button!==0 || event.target.closest('button,input,select,summary,[data-behavior-node],[data-behavior-edge],[data-behavior-material]'))return;
-          setMenu(null);pan.current={x:view.x,y:view.y,clientX:event.clientX,clientY:event.clientY};
+          cancelConnection();
+          setMenu(null);setExpandedEdge(null);setSelectedNode(null);pan.current={x:view.x,y:view.y,clientX:event.clientX,clientY:event.clientY};
           event.currentTarget.setPointerCapture(event.pointerId);
         }} onWheel={event=>{if(event.ctrlKey || event.metaKey){event.preventDefault();zoom(event.deltaY<0?1.1:1/1.1);}}}
         onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}
         onKeyDown={event=>{
+          if(event.key==='Escape'){event.preventDefault();cancelConnection();setArmed(null);setMenu(null);setExpandedEdge(null);setSelectedNode(null);return;}
           if(event.target!==event.currentTarget)return;
           if(canEdit && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='z'){event.preventDefault();undoChange();return;}
-          if(event.key==='Escape'){setArmed(null);setConnection(null);setMenu(null);setNotice('');}
           if(event.key==='+' || event.key==='='){event.preventDefault();zoom(1.2);}
           if(event.key==='-'){event.preventDefault();zoom(1/1.2);}
           if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
@@ -1191,30 +1158,77 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               y:previous.y+(event.key==='ArrowUp'?40:event.key==='ArrowDown'?-40:0)}));
           }
         }}>
-        <div className="behavior-board__world" style={{transform:`translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
+        <div className="behavior-board__world" inert={expandedEdge?'':undefined} aria-hidden={expandedEdge?true:undefined}
+          style={{transform:`translate(${view.x}px, ${view.y}px) scale(${view.scale})`}}>
           <svg className="behavior-board__connections" aria-hidden="true" style={{overflow:'visible'}}>
-            <defs><marker id={`behavior-arrow-${card?.unit_id}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker></defs>
-            {geometries.map(item=><g key={item.id} data-behavior-connection={item.id} data-behavior-link={item.isLink?'true':undefined}
+            <defs>
+              <marker id={`behavior-arrow-${card?.unit_id}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
+              <marker id={`behavior-arrow-selected-${card?.unit_id}`} className="behavior-arrow--selected" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
+            </defs>
+            {connectionGeometries.map(item=><g key={item.id} data-behavior-connection={item.id} data-behavior-link={item.isLink?'true':undefined}
+              data-transition-selected={selected===item.id?'true':'false'}
               className={`${selected===item.id?'is-selected':''}`}>{item.title && <title>{item.title}</title>}
-              {item.paths.map((path,index)=><path key={index} d={path} markerEnd={`url(#behavior-arrow-${card?.unit_id})`}/>)}</g>)}
+              {item.paths.map((path,index)=><g key={index}>
+                {!item.isLink && <path d={path} className="behavior-connection-hit" fill="none"
+                  style={{stroke:'transparent',strokeWidth:12,pointerEvents:'stroke',cursor:'pointer'}}
+                  onPointerDown={event=>event.stopPropagation()} onClick={event=>{
+                    event.stopPropagation();const transition=graphRef.current.edges.find(edge=>edge.id===item.id);
+                    if(transition)selectEdge(transition);
+                  }}/>}
+                <path d={path} className="behavior-connection-line" vectorEffect="non-scaling-stroke"
+                  markerEnd={`url(#behavior-arrow-${selected===item.id?'selected-':''}${card?.unit_id})`}/>
+              </g>)}</g>)}
             {dragPreview && <path className="behavior-port-preview" d={`M ${dragPreview.from.x} ${dragPreview.from.y} L ${dragPreview.x} ${dragPreview.y}`}/>}
           </svg>
-          {graph.nodes.map(node=><div key={node.id} data-behavior-node={node.id} className={`behavior-state${B.isPhaseNode(node)?' is-phase':''}${!B.isPhaseNode(node) && liveState?.[node.field]===node.value?' is-live':''}`}
-            style={{left:node.x-NODE_WIDTH/2,top:node.y-NODE_HEIGHT/2}} role="group" aria-label={`${node.label}状态`}
+          {graph.nodes.map(node=><div key={node.id} data-behavior-node={node.id}
+            data-node-selected={selectedNode===node.id?'true':'false'}
+            data-node-running={!B.isPhaseNode(node) && liveState?.[node.field]===node.value?'true':'false'}
+            className={`behavior-state${B.isPhaseNode(node)?' is-phase':''}${!B.isPhaseNode(node) && liveState?.[node.field]===node.value?' is-live':''}${selectedNode===node.id?' is-selected':''}`}
+            style={{left:node.x-NODE_WIDTH/2,top:node.y-NODE_HEIGHT/2}} role="group"
+            aria-label={`${node.label}状态${liveState?.[node.field]===node.value?'，当前运行':''}${selectedNode===node.id?'，已选中':''}`}
+            tabIndex={0}
+            onKeyDown={event=>{
+              if(event.target!==event.currentTarget || !['Enter',' '].includes(event.key))return;
+              event.preventDefault();
+              if(event.shiftKey || connection)selectPort(event,stateEndpoint(node,connection?pointAtPort(connection):{x:node.x+NODE_WIDTH/2,y:node.y}));
+              else selectState(node);
+            }}
             onPointerDown={event=>startNodeDrag(event,node)} onClick={event=>{
-              event.stopPropagation();if(armed)applyMaterial(armed,{node:node.id},{x:node.x,y:node.y});
+              event.stopPropagation();
+              if(ignoreCardClick.current)return;
+              if(connection)selectPort(event,stateEndpoint(node,worldPoint(event.clientX,event.clientY)));
+              else if(armed)applyMaterial(armed,{node:node.id},{x:node.x,y:node.y});
+              else selectState(node);
             }} onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
             {node.sourceAlternatives?.length>1 && <span className="behavior-state__group">起始姿态</span>}
+            <span className="behavior-state__content">
+            {renderStateGlyph(node)}
             <span className={`behavior-state__label${node.sourceAlternatives?.length>1?' behavior-state__label--sources':''}`}
               title={node.sourceAlternatives?.length>1?node.sourceAlternatives.map(item=>item.label).join(' / '):node.label}>{node.sourceAlternatives?.length>1?node.sourceAlternatives.map(item=>item.label).join(' / '):node.label}</span>
-            {!B.isPhaseNode(node) && liveState?.[node.field]===node.value && <span className="behavior-state__live" title="设备当前观测状态">当前</span>}
+            </span>
             {canEdit && (graph.kind!=='base' || node.loose || node.editorOwner) && <button type="button" className="behavior-state__menu" aria-label={`${node.label}状态菜单`} onClick={event=>{event.stopPropagation();setMenu(menu===node.id?null:node.id);}}>…</button>}
             {menu===node.id && <div className="behavior-state__popover"><button type="button" onClick={()=>removeNode(node)}>删除</button></div>}
-            {['top','right','bottom','left'].map(side=><button key={side} type="button" className={`behavior-port behavior-port--${side}${connection?.kind==='state' && connection?.id===node.id?' is-connecting':''}`}
-              data-behavior-port={node.id} data-port-kind="state" data-port-side={side} disabled={!canEdit} aria-label={`${node.label}${({top:'上',right:'右',bottom:'下',left:'左'})[side]}连接点`}
-              onPointerDown={event=>startPort(event,{kind:'state',id:node.id,side})} onClick={event=>selectPort(event,{kind:'state',id:node.id,side})}/>) }
+            {canEdit && selectedNode===node.id && <button type="button" className="behavior-state__connect"
+              aria-label={connection?'取消连线':`从${node.label}连线`} title={connection?'取消连线':'点击后选择目标状态'}
+              onPointerDown={event=>event.stopPropagation()} onClick={event=>{
+                event.stopPropagation();
+                if(connection)cancelConnection();
+                else selectPort(event,stateEndpoint(node,{x:node.x+NODE_WIDTH/2,y:node.y}));
+              }}>{connection?'×':'连线'}</button>}
+            {canEdit && <svg className={`behavior-state__boundary${connection?.kind==='state' && connection.id===node.id?' is-connecting':''}`}
+              width={NODE_WIDTH} height={NODE_HEIGHT} aria-hidden="true">
+              <rect x="0" y="0" width={NODE_WIDTH} height={NODE_HEIGHT} rx="12"
+                data-behavior-port={node.id} data-port-kind="state"
+                onPointerDown={event=>{
+                  if(armed){event.stopPropagation();return;}
+                  startPort(event,stateEndpoint(node,worldPoint(event.clientX,event.clientY)));
+                }}
+                onClick={event=>{if(!armed)selectPort(event,stateEndpoint(node,worldPoint(event.clientX,event.clientY)));}}>
+                <title>拖动边缘连线，拖动内部移动状态</title>
+              </rect>
+            </svg>}
           </div>)}
-          {graph.edges.map(renderTransition)}
+          {graph.edges.map(item=>renderTransition(item))}
           {graph.materials.map(material=><div key={material.id} data-behavior-material={material.id} className="behavior-loose" style={{left:material.x,top:material.y}}
             onDragOver={event=>event.preventDefault()} onDrop={dropMaterial} onClick={event=>{event.stopPropagation();if(armed)applyMaterial(armed,{material:material.id},{x:material.x,y:material.y});}}>
             <BehaviorCapabilityCard item={material} value={{params:material.params}} loose disabled={!canEdit}
@@ -1224,19 +1238,27 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               onRemove={()=>changeGraph(previous=>({...previous,materials:previous.materials.filter(row=>row.id!==material.id)}))}/>
           </div>)}
         </div>
+        {expandedEdge && graph.edges.some(item=>item.id===expandedEdge) && <div ref={focusLayerRef}
+          className="behavior-board__focus-layer" role="dialog" aria-label="编辑转换" tabIndex={-1}
+          onPointerDown={event=>event.stopPropagation()} onWheel={event=>event.stopPropagation()}
+          onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setExpandedEdge(null);canvasRef.current?.focus({preventScroll:true});}}}>
+          <div className="behavior-board__focus-backdrop" aria-hidden="true" onClick={()=>setExpandedEdge(null)}/>
+          <div ref={focusContentRef} className={`behavior-board__focus-content${armed && armed.kind!=='state'?' is-drop-ready':''}`} style={focusPosition}
+            onClick={event=>{if(event.target===event.currentTarget)setExpandedEdge(null);}}>
+            {renderTransition(graph.edges.find(item=>item.id===expandedEdge),{focused:true})}
+          </div>
+        </div>}
         {!graph.nodes.length && !graph.materials.length && <p className="behavior-board__empty">从能力栏拖入组件，或在对话中描述要教给设备的行为。</p>}
+        <div className="behavior-board__tools" role="group" aria-label="画布工具" onPointerDown={event=>event.stopPropagation()}>
+          <button type="button" onClick={organize} disabled={!!layoutRequest} aria-label="自动整理白板">整理</button>
+          <button type="button" onClick={()=>zoom(1/1.2)} aria-label="缩小白板">−</button>
+          <button type="button" onClick={()=>{manualView.current=false;fit();}} aria-label="适应完整状态机" title="适应画布">适应画布</button>
+          <button type="button" onClick={()=>zoom(1.2)} aria-label="放大白板">＋</button>
+        </div>
+        {(error || armed) && <div className={`behavior-notice${error?' behavior-notice--error':''}`} role={error?'alert':'status'}>
+          <span>{error || notice || '选择放置位置'}</span>{armed && <button type="button" onClick={()=>{setArmed(null);setNotice('');}}>取消</button>}
+        </div>}
       </div>
-      {(error || notice || connection || armed) && <div className={`behavior-notice${error?' behavior-notice--error':''}`} role={error?'alert':'status'}>
-        <span>{error || notice || '选择放置位置'}</span>{(connection || armed) && <button type="button" onClick={()=>{setConnection(null);setArmed(null);setNotice('');}}>取消</button>}
-      </div>}
-      {(edge && (edge.editing || graph.kind!=='base') || baseCache.current) && <footer className="behavior-board__footer">
-        {edge && (edge.editing || graph.kind!=='base') && <input className="behavior-name" aria-label="教导名称" maxLength={120} value={edge.name}
-          disabled={!canEdit} onChange={event=>updateEdge(edge.id,{name:event.target.value})}/>}
-        {baseCache.current && <button type="button" className="behavior-text-button" onClick={restoreDraft}>恢复草案</button>}
-        {canEdit && edge && (edge.dirty || graph.kind==='draft') && <button type="button" className="btn behavior-propose" disabled={busy || submitting || !selectedPayload?.complete || !!graph.materials.length || !onPropose} onClick={propose}>
-          {submitting?'处理中…':'保存教导'}
-        </button>}
-      </footer>}
     </section>
     </div>
   </section>;

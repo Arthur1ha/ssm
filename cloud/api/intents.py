@@ -879,6 +879,11 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         scope = _velocity_goal_scopes.get(key)
         if scope is None:
             if not any(params.get(axis, 0) for axis in ("vx", "vy", "vyaw")):
+                if len(_velocity_goal_scopes) >= 4096:
+                    raise HTTPException(status_code=429, detail="too many controllers")
+                # A stop may overtake its first movement request. Retire the
+                # identity without admitting a goal so that late frame is inert.
+                _velocity_goal_scopes[key] = (0, float(session["expires_at"]))
                 return {"result": "accepted", "ignored": True, "reason": "unknown_controller_stop"}
             if sequence > 1:
                 raise HTTPException(status_code=409, detail="controller_not_current")
@@ -888,6 +893,8 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
             scope = (session["goal_revision"], float(session["expires_at"]))
             _velocity_goal_scopes[key] = scope
         revision = scope[0]
+        if revision == 0:
+            return {"result": "accepted", "ignored": True, "reason": "velocity_controller_closed"}
         if not get_goal_registry().is_current(revision):
             raise HTTPException(status_code=409, detail="user_goal_superseded")
         _velocity_goal_scopes[key] = (revision, float(session["expires_at"]))

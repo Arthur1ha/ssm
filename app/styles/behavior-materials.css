@@ -10,6 +10,21 @@
   --behavior-action-line: #80639b;
   --behavior-action-surface: #2b2037;
 }
+/* Native popup menus need their own opaque colors; a transparent select only
+ * styles the closed control and otherwise leaves light OS menus underneath. */
+.behavior-workspace select {
+  --behavior-select-surface: var(--behavior-action-surface);
+  --behavior-select-text: var(--behavior-action);
+  color-scheme: dark;
+}
+.behavior-workspace :is(.behavior-trigger,.behavior-capability--event) select {
+  --behavior-select-surface: var(--behavior-event-surface);
+  --behavior-select-text: var(--behavior-event);
+}
+.behavior-workspace select :is(option,optgroup) {
+  background: var(--behavior-select-surface);
+  color: var(--behavior-select-text);
+}
 .behavior-workspace .functional-icon {
   display: block; width: 14px; height: 14px; flex: 0 0 14px;
   overflow: visible; vertical-align: middle;
@@ -36,7 +51,7 @@
 .behavior-workspace .behavior-trigger > select {
   flex: 0 0 auto; width: auto; max-width: none; min-height: 25px; padding: 1px 4px;
   border: 1px solid var(--behavior-event-line); border-radius: 4px;
-  color: inherit; background: var(--behavior-event-surface); font: 13px var(--font-sans);
+  color: var(--behavior-select-text); background: var(--behavior-select-surface); font: 13px var(--font-sans);
 }
 .behavior-workspace .behavior-capability--skill > .behavior-material__variant {
   border-color: var(--behavior-action-line); background: var(--behavior-action-surface);
@@ -53,7 +68,8 @@
 .behavior-workspace .behavior-param input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 .behavior-workspace .behavior-param input[type="number"]::-webkit-inner-spin-button,
 .behavior-workspace .behavior-param input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.behavior-workspace .behavior-capability--event .behavior-param :is(input,select) {
+.behavior-workspace .behavior-capability--event .behavior-param :is(input,select),
+.behavior-workspace .behavior-trigger .behavior-param :is(input,select) {
   border-color: var(--behavior-event-line); color: var(--behavior-event); background: var(--behavior-event-surface);
 }
 .behavior-workspace .behavior-step {
@@ -63,13 +79,44 @@
 .behavior-workspace .behavior-step--skill { border-style: solid; }
 .behavior-workspace .behavior-step > select {
   min-height: 25px; width: auto; min-width: 54px; max-width: 150px;
-  padding: 1px 4px; border: 0; background: transparent; color: inherit; font-size: 13px;
+  padding: 1px 4px; border: 0; background: var(--behavior-select-surface); color: var(--behavior-select-text); font-size: 13px;
 }
 .behavior-workspace .behavior-trigger > select,
 .behavior-workspace .behavior-material__variant { field-sizing: content; }
-.behavior-workspace .behavior-trigger > select[data-field="event"] { border-color: transparent; background: transparent; }
+.behavior-workspace .behavior-trigger > select[data-field="event"] { border-color: transparent; }
 .behavior-workspace .behavior-capability--loose { max-width: none; }
 .behavior-workspace .behavior-material__availability { flex: 0 0 auto; max-width: none; white-space: nowrap; }
+.behavior-color-field { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.behavior-color-field__label { color: var(--color-text-muted); font-size: 11px; }
+.behavior-workspace button.behavior-color-swatch {
+  flex: 0 0 22px; width: 22px; height: 22px; min-width: 22px; min-height: 22px;
+  padding: 0; border: 1px solid var(--color-border-strong); border-radius: 2px; cursor: pointer;
+}
+.behavior-workspace button.behavior-color-swatch.is-inherited {
+  background: repeating-linear-gradient(135deg,var(--color-surface-1) 0 4px,var(--color-surface-2) 4px 8px);
+}
+.behavior-color-swatch:focus-visible, .behavior-color-panel :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.behavior-color-panel {
+  position: fixed; z-index: 1000; width: min(232px,calc(100vw - 16px)); padding: 12px;
+  border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-surface-2);
+  box-shadow: 0 8px 24px #0005; color: var(--color-text); font: 12px/1.5 var(--font-sans);
+  touch-action: auto; user-select: none; outline: none;
+}
+.behavior-color-panel__heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.behavior-color-panel button { font: inherit; color: var(--color-text-muted); cursor: pointer; }
+.behavior-color-panel__heading button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 3px; background: transparent; font-size: 18px; }
+.behavior-color-panel__spectrum {
+  position: relative; height: 132px; border: 1px solid var(--color-border-strong); border-radius: 2px;
+  background: linear-gradient(to bottom,#fff,transparent),linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);
+  touch-action: none; cursor: crosshair;
+}
+.behavior-color-panel__marker { position: absolute; width: 9px; height: 9px; border: 2px solid #fff; border-radius: 1px; transform: translate(-50%,-50%); box-shadow: 0 0 0 1px #0008; pointer-events: none; }
+.behavior-color-panel button.behavior-color-panel__inherit { display: block; margin-top: 8px; padding: 0; border: 0; background: transparent; font-size: 11px; }
+.behavior-color-panel button:disabled { opacity: .45; cursor: default; }
+.behavior-color-panel__brightness { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--color-border); }
+.behavior-color-panel__brightness label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+.behavior-color-panel__brightness output { color: var(--color-text-muted); font-size: 11px; }
+.behavior-color-panel__brightness input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--color-accent); cursor: pointer; touch-action: auto; }
 @media (max-width: 640px) {
   .behavior-workspace .behavior-capability { flex-wrap: nowrap; max-width: none; }
   .behavior-workspace .behavior-param :is(input,select) { font-size: 16px; }

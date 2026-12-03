@@ -32,6 +32,8 @@ flowchart LR
 
 需要 Python ≥3.13、uv、Mosquitto 和 `envsubst`；公网部署另行配置同源代理、HTTPS 与网络访问策略。PWA 使用 React 全局脚本，无构建步骤。
 
+灯与机器狗共用基础状态机白板：按确切起止状态组织转换，从静态拓扑选择中心并安排周边节点，复杂布局使用本地 ELK Layered。首次打开未保存布局的白板及点击“整理”时，统一预留状态节点、转换标签和正交走线空间。节点以状态名称为主，真实运行态着色，选中态单独描边，不显示“当前”角标；状态名称沿用 Card 声明且只读。转换默认显示弱边框轻量标签，内容为“事件 · 首个动作”，多步骤追加剩余数量，右侧始终保留执行三角。点击标签在其旁边展开现有完整卡片，显示事件、动作及全部参数，白板背景仅作极轻的暗化和虚化，保持内容清晰可辨；点击背景空白、按 Esc 或“收起”关闭编辑，保留选中、参数及原有视野，不重新排列。展开与选中独立，执行三角只请求执行，不自动展开卡片。节点按 20px 网格对齐，整圈边界均可连接，手动选择的连接位置随教导保存；拖动仅更新相关或受阻连线，遥测、选择及参数编辑保留布局。“适应画布”调整视野；保存过的教导优先恢复其位置。
+
 页面按浏览器可用宽度适配：首页与设备页共用居中主体，随窗口展开至最大 1600px，对话与输入栏使用完整主体宽度，页头与输入栏对齐；电脑端（≥1024px）内边距为 24px。设备页沿用 `app/training-prototype.html` 的上下布局，白板在上、对话在下，短屏会压缩实况区并调整白板和对话的高度比例。窗口缩放保留当前对话和输入草稿，手机输入栏跟随可视窗口高度，短屏白板与长弹窗可内部滚动。
 
 在项目根目录执行：
@@ -65,9 +67,9 @@ make orchestrator
 make pwa
 ```
 
-需要后台运行时使用相应 `-bg` 目标，例如 `make api-bg`；重复执行会重启对应服务。`make api` 监视 `cloud/` Python 和 `cloud/.env`，`make api-bg` 无热重载；编排器配置修改后须单独重启。`make stop` 强制停止 Makefile 管理的进程，不能作为备份前正常停服的替代。
+服务统一在 tmux 窗口前台运行，退出客户端后仍继续运行；在对应窗口按 Ctrl+C 正常停止。`make api` 监视 `cloud/` Python 和 `cloud/.env`；编排器配置修改后须单独重启。
 
-API/PWA 仅监听 `127.0.0.1:8082/8081`。同源代理应将 `/api` 转发到 API、其余路径转发到 PWA；仓库不负责安装或生成 nginx 配置。现有 Cloudflare 部署使用 `cloudflared tunnel run ssm`，对应 `make tunnel-bg`；`make tunnel-url` 只打印配置地址，不创建或验证隧道。
+API/PWA 仅监听 `127.0.0.1:8082/8081`。同源代理应将 `/api` 转发到 API、其余路径转发到 PWA；仓库不负责安装或生成 nginx 配置。现有 Cloudflare 部署使用 `cloudflared tunnel run ssm`，在独立 tmux 窗口运行 `make tunnel`。
 
 Go2 人脸身份依赖腾讯云 IAI 3.0：填写示例配置中的腾讯云凭据、region 与已有人员组 ID。管理员经 `/api/people` 登记照片，本地只存人员元数据。写入由 `SPACE_FACE_ENROLLMENT_ENABLED` 控制，兼容旧 `GO2_FACE_ENROLLMENT_ENABLED`，缺省开启；无有效服务凭据时不可写。
 
@@ -130,5 +132,7 @@ git diff --check
 ```
 
 `make trace` 实时查看 `ssm/#` MQTT 消息，断线自动重连；通过 python-dotenv 加载 `cloud/.env` 的 Broker 地址、端口和 API 账号，账号未配置时兼容回退到 `MQTT_USER/PASSWORD`。
+
+`make trace-task` 默认查看最新用户会话，`FOLLOW=1` 持续跟随，`ID=<session_id>` 固定某个会话。`AGENT_ID=esp32_desk_led` 或 `AGENT_ID=go2` 按执行者筛选所有会话，可配合 `FOLLOW=1` 使用；设备回执还需核对 `target_unit_id`，例如 API 接收的手动控灯回执显示为 `api device.result`。tmux 的 `session_trace` 使用最新会话视图，`esp32-log` / `go2-log` 是跨会话的设备视图，不是另外两份日志。`make tmux-windows` 在当前会话补齐统一会话、错误和 MQTT 诊断窗口；`make rotate-logs` 轮转服务文本日志，保留 Broker 持久化库。
 
 测试必须使用临时目录与模拟设备，不覆盖本机运行资产。前端回归见 `scripts/check_*.cjs` 的依赖说明；模拟通过不代表真机或真实模型已验收。修改约束见 [AGENTS.md](AGENTS.md)，协议见 [topics.md](protocol/topics.md)、[agent-card.md](protocol/agent-card.md)，追踪说明见 [OBSERVABILITY.md](OBSERVABILITY.md)。

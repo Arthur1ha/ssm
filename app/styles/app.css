@@ -80,7 +80,7 @@
   --space-lg:  16px;
   --space-xl:  20px;
 
-  /* Home and device workspaces share the same centered content frame. */
+  /* Home and device workspaces share the same content frame. */
   --page-content-width: 1600px;
   --page-gutter: 16px;
   --page-content-padding: var(--page-gutter);
@@ -259,7 +259,7 @@ input::placeholder, textarea::placeholder { color: var(--color-text-dim); opacit
   overflow: hidden;
 }
 /* Device pages share a spatial whiteboard and the existing system palette. */
-.device-page { overflow: hidden; overscroll-behavior: contain; }
+.device-page { display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain; }
 .device-page__header {
   position: relative; z-index: 5; min-height: 56px;
   padding: 12px var(--page-content-padding);
@@ -1216,9 +1216,22 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 }
 @media (min-width: 1024px) {
   :root {
+    --page-content-width: 100%;
     --page-gutter: 24px;
-    --page-content-padding: max(var(--page-gutter), calc((100% - var(--page-content-width)) / 2 + var(--page-gutter)));
+    --page-content-padding: var(--page-gutter);
   }
+  /* Use the available desktop width for the header, overview and workspace. */
+  .space-header, .device-page__header, .device-overview {
+    width: 100%; max-width: var(--page-content-width); margin-inline: auto;
+    flex-shrink: 0;
+  }
+  .home-space { margin-inline: var(--page-gutter); }
+  .chat-input {
+    --chat-field-padding: 4px 4px 4px 12px;
+    --chat-field-radius: 10px;
+    --chat-send-size: 28px;
+  }
+  .chat-input__avatar { flex-basis: 32px; width: 32px; height: 32px; }
   .space-page > .chat-panel .chat-panel__content { padding-top: 12px; }
   .device-page__body {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 40%);

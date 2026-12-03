@@ -1,0 +1,126 @@
+/* Desktop settings use the same forms and actions as the mobile sheets. */
+.desktop-settings-nav { display: none; }
+
+@media (min-width: 1024px) {
+  .management-dialog:not(.device-label-dialog) {
+    top: calc(var(--app-viewport-top, 0px) + var(--app-viewport-height, 100dvh) / 2);
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    width: min(560px, calc(100vw - 64px));
+    max-height: calc(var(--app-viewport-height, 100dvh) - 64px);
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-dialog);
+  }
+
+  .management-dialog:not([aria-hidden="true"]) { animation: none; }
+
+  .management-dialog.space-drawer,
+  .management-dialog.training-drawer {
+    width: min(960px, calc(100vw - 64px));
+    height: min(760px, calc(var(--app-viewport-height, 100dvh) - 64px));
+  }
+
+  .space-drawer__header,
+  .training-drawer header {
+    padding: 16px 24px;
+    min-height: 72px;
+  }
+
+  .space-drawer__body,
+  .training-drawer__body { padding: 24px 32px; }
+
+  .management-dialog.device-settings-panel {
+    top: calc(var(--app-viewport-top, 0px) + 24px);
+    right: 24px;
+    bottom: calc(var(--app-viewport-bottom, 0px) + 24px);
+    left: auto;
+    width: 440px;
+    height: auto;
+    max-height: calc(var(--app-viewport-height, 100dvh) - 48px);
+    transform: none;
+  }
+
+  .device-settings-body { padding: 8px 24px 24px; }
+
+  .desktop-settings-nav {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 24px 16px;
+    border-right: 1px solid var(--color-border);
+    background: var(--color-surface-0);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .desktop-settings-nav button {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 10px 14px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-btn);
+    color: var(--color-text-muted);
+    background: transparent;
+    font: var(--text-body)/var(--leading-body) var(--font-sans);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .desktop-settings-nav button:hover { background: var(--color-surface-2); }
+  .desktop-settings-nav button[aria-pressed="true"] {
+    color: var(--color-accent);
+    background: var(--color-accent-dim);
+    border-color: var(--color-accent-border);
+  }
+
+  .management-dialog.space-drawer[data-settings-workspace] {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  [data-settings-workspace] > .space-drawer__header { grid-column: 1 / -1; }
+  [data-settings-workspace] > .space-drawer__body {
+    display: block;
+  }
+
+  [data-settings-workspace] [data-settings-section][data-settings-active="false"] { display: none; }
+  [data-settings-workspace] .space-drawer__body > .asset-section {
+    padding: 0;
+    border: 0;
+  }
+
+  .space-drawer .agent-management-profile,
+  .space-drawer .asset-section--memory { max-width: 680px; }
+
+  .orchestrator-settings-drawer .space-drawer__body > .asset-section {
+    width: 100%;
+    margin-inline: auto;
+  }
+
+  .space-drawer .agent-personality__actions {
+    position: sticky;
+    bottom: -24px;
+    z-index: 1;
+    padding: 16px 0 24px;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-surface-1);
+  }
+
+  .space-people-drawer .space-drawer__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+    align-items: start;
+    gap: 32px;
+  }
+
+  .space-people-drawer .space-drawer__body > .asset-section + .asset-section {
+    padding-top: 0;
+    padding-left: 24px;
+    border-top: 0;
+    border-left: 1px solid var(--color-border);
+  }
+}

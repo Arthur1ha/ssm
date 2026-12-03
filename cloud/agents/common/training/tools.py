@@ -56,7 +56,10 @@ class ProposeTraining(BaseModel):
     面向用户统一说“看到人/主人/陌生人/物品”，不区分“看到”和“识别到”；不把人脸检测作为新的独立事件建议。
     看到人用 vision.person_presence，看到主人用 vision.owner_recognized；后端按已启用身份事件的需求进一步做人脸比对。
     主人和陌生人身份不使用通用目标观察替代；没有相应观察或动作能力时说明缺项，不静默缩减用户目标。
-    同一要求更新原教导；补充草案用 supersedes_proposal_id，保留原 operation。
+    同一要求更新原教导；补充草案显式用 supersedes_proposal_id，保留原 operation。
+    training_selection 是界面当前查看的对象，不代表用户要求修改它；
+    独立的新约定用 create，不引用旧 teaching_id 或 supersedes_proposal_id。
+    不得为绕过校验把新建改成覆盖旧教导。
     create/update 给出完整 name 和 effect_text，文字完整对应条件、顺序及参数。
     失败重试必须保留触发器、身份限制和动作顺序，修正参数或如实说明能力缺项。
     制定规则无需当前已经满足条件；不得编造请求者身份或额外插入未授权动作。
@@ -154,7 +157,7 @@ def _check_requested_cooldown(definition, previous, source_text):
 
 
 def _preserve_event_request(arguments, attempts, catalog):
-    """Keep the latest utterance's already-established behavior on tool retries."""
+    """Keep one original behavior baseline; rejected repairs cannot redefine it."""
     definition = arguments.get('definition') or {}
     edges = {edge['id']: edge for edge in catalog.get('transitions', [])}
     def actions(step):
@@ -200,6 +203,10 @@ def _preserve_event_request(arguments, attempts, catalog):
                     raise ValueError('training_guard_removed_on_retry: preserve identity and transition conditions')
             if previous.get('goal_state') != current.get('goal_state'):
                 raise ValueError('training_goal_changed_on_retry')
+        # Later attempts may themselves have been rejected for changing this
+        # baseline. Treating every attempted repair as another constraint can
+        # make returning to the original request impossible (A -> B -> A).
+        return
 
 
 def _selection(context, unit_id):
@@ -277,9 +284,11 @@ async def propose_training(arguments, context, api_call):
     snapshot = await list_training({'unit_id': args['unit_id']}, context, api_call)
     _preserve_event_request(args, context.get('proposal_attempts', []), snapshot['catalog'])
     selected_proposal = (selection or {}).get('proposal_id')
-    supersedes = args.get('supersedes_proposal_id') or selected_proposal
+    # Viewing a draft is context, not a request to replace it. Only an
+    # explicit proposal reference can supersede its saved definition.
+    supersedes = args.get('supersedes_proposal_id')
     previous_definition = (context.get('behavior_draft') or {}).get('definition')
-    if selected_proposal and supersedes != selected_proposal:
+    if selected_proposal and supersedes and supersedes != selected_proposal:
         raise ValueError('selection_proposal_mismatch')
     if supersedes:
         previous = next((p for p in snapshot.get('proposals', []) if p['proposal_id'] == supersedes), None)
@@ -297,7 +306,15 @@ async def propose_training(arguments, context, api_call):
     definition = args.get('definition')
     bare_transition = selection and not selection.get('teaching_id') and not selection.get('proposal_id')
     if bare_transition and definition and selection['transition_id'] not in definition_transition_ids(definition):
-        raise ValueError('selection_transition_mismatch')
+        selected = next((edge for edge in snapshot['catalog']['transitions']
+                         if edge['id'] == selection['transition_id']), {})
+        raise TrainingAPIError('selection_transition_mismatch', status_code=422, details={
+            'selected_transition': selection['transition_id'],
+            'selected_action': selected.get('action'),
+            'proposed_transitions': definition_transition_ids(definition),
+            'hint': 'The proposal does not match the selected editing target. Preserve the '
+                    'requested trigger and actions; do not change them to bypass this mismatch.',
+        })
     operation = args['operation']
     if operation in ('create', 'update'):
         if not args.get('name') or not args['name'].strip():
@@ -306,7 +323,8 @@ async def propose_training(arguments, context, api_call):
         # are generated in this role Graph turn; an omitted detail uses its new
         # concise rule sentence rather than an unrelated historical description.
         args.setdefault('effect_text', args['name'])
-    if selection and selection.get('teaching_id') and args.get('teaching_id') != selection['teaching_id']:
+    if (operation != 'create' and selection and selection.get('teaching_id')
+            and args.get('teaching_id') != selection['teaching_id']):
         raise ValueError('selection_teaching_mismatch')
     payload = {k: v for k, v in args.items() if k != 'base_revision'}
     # Geometry comes from the authenticated visual draft, never model arguments.

@@ -199,6 +199,9 @@ def validate_shared_trigger(trigger, catalog):
                for key in expected):
             raise ValueError('invalid_source_parameter_value')
     elif event_id in {'device.action_started', 'device.action_completed'}:
+        if not isinstance(where.get('action'), str):
+            raise ValueError('source_action_must_be_single_string: use one exact action from '
+                             'event_sources; action arrays and OR are not supported by one trigger')
         action = next((item for item in source['actions'] if item['action'] == where.get('action')), None)
         if action is None or event_id not in action['events']:
             raise ValueError('unknown_source_action')

@@ -32,6 +32,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     await page.goto('http://ssm.test/');
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     await page.addStyleTag({ path: 'app/styles/app.css' });
+    await page.addStyleTag({ path: 'app/styles/desktop-settings.css' });
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) {
       assert(file, 'Set SSM_CHECK_REACT and SSM_CHECK_REACT_DOM to local React scripts');
       await page.addScriptTag({ path: file });
@@ -158,9 +159,15 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
       assert(layout.left >= -1 && layout.right <= layout.width + 1, `${selector} leaves viewport: ${JSON.stringify(layout)}`);
       assert(layout.documentWidth <= layout.width + 1, 'Document has horizontal overflow');
       assert(layout.scrollWidth <= layout.clientWidth + 1, `${selector} has horizontal overflow`);
-      if (!widths.has(layout.width)) widths.set(layout.width, Math.round(layout.panelWidth));
-      assert.equal(Math.round(layout.panelWidth), widths.get(layout.width), `${selector} differs from the management drawer width`);
-      assert.equal(Math.round(layout.bottom), layout.viewportHeight, `${selector} is not anchored to the bottom`);
+      if (layout.width < 1024) {
+        if (!widths.has(layout.width)) widths.set(layout.width, Math.round(layout.panelWidth));
+        assert.equal(Math.round(layout.panelWidth), widths.get(layout.width), `${selector} differs from the mobile management drawer width`);
+        assert.equal(Math.round(layout.bottom), layout.viewportHeight, `${selector} is not anchored to the bottom on mobile`);
+      } else {
+        assert(layout.bottom < layout.viewportHeight, `${selector} should leave room below the desktop dialog`);
+        assert(Math.abs(layout.top - (layout.viewportHeight - layout.bottom)) <= 1,
+          `${selector} should be centered vertically on desktop`);
+      }
       assert(layout.top > 0 && layout.height > 0, `${selector} should fit within the viewport`);
       assert.equal(layout.shadow, 'none', `${selector} has a decorative shadow`);
     };
@@ -172,7 +179,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     };
     const drawers = [
       ['分享空间', '.invite-drawer', '分享空间'],
-      ['设备规则', '.training-drawer', '设备规则'],
+      ['设备规则', '.training-drawer', '教导管理'],
       ['空间管理', '[aria-labelledby="space-drawer-title"]', '空间管理'],
       ['空间管家', '.orchestrator-settings-drawer', '空间管家管理'],
       ['人员库', '[aria-labelledby="space-people-title"]', '空间人员库'],

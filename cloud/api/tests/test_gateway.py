@@ -102,6 +102,35 @@ async def test_go2_command_uses_trusted_internal_headers(client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_velocity_stop_before_opening_cannot_admit_a_late_goal(client, monkeypatch):
+    csrf = await login_admin(client)
+    from cloud.space.user_goals import get_goal_registry
+    before = get_goal_registry().current()
+    calls = []
+    monkeypatch.setattr(intents, '_velocity_goal_scopes', {})
+
+    async def fake_request(path, method, session, body=None):
+        calls.append(body)
+        return {'result': 'accepted'}
+
+    monkeypatch.setattr(intents, '_internal_request', fake_request)
+    stop = await client.post('/api/commands/go2', headers=csrf,
+        json={'action': 'velocity', 'params': {'controller_id': 'overtaken', 'sequence': 2}})
+    assert stop.status_code == 200
+    for sequence in (1, 3):
+        late = await client.post('/api/commands/go2', headers=csrf, json={
+            'action': 'velocity', 'params': {'controller_id': 'overtaken', 'sequence': sequence, 'vx': -.3}})
+        assert late.status_code == 200
+        assert late.json()['result']['reason'] == 'velocity_controller_closed'
+    assert calls == []
+    assert get_goal_registry().current() == before
+    fresh = await client.post('/api/commands/go2', headers=csrf, json={
+        'action': 'velocity', 'params': {'controller_id': 'fresh', 'sequence': 1, 'vx': -.3}})
+    assert fresh.status_code == 200 and len(calls) == 1
+    assert get_goal_registry().current()['revision'] > before['revision']
+
+
+@pytest.mark.asyncio
 async def test_go2_chat_task_id_is_forwarded_and_query_uses_session(client, monkeypatch):
     csrf = await login_admin(client)
     calls = []

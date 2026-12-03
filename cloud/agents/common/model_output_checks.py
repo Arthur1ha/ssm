@@ -6,12 +6,15 @@ import time
 import httpx
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_openai.chat_models.base import _convert_dict_to_message
 
 from cloud.agents.common import models
 from cloud.agents.common.check_fixtures import JsonReplyModel
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.runner import GraphRun, run_role_graph
+from cloud.agents.common.replies import finalize_reply
+from cloud.agents.common.training.tools import SCHEMAS as TRAINING_SCHEMAS
 from cloud.agents.steward.tools import STEWARD_TOOL_SCHEMAS
 
 
@@ -140,3 +143,58 @@ async def test_empty_retry_keeps_finish_reason_and_usage_without_private_reasoni
                                    "total_tokens": 30, "reasoning_tokens": 8}
     assert responses[-1]["retry"] is True
     assert "private reasoning" not in repr(events) and "private value" not in repr(events)
+
+
+async def test_invalid_native_training_call_is_diagnosed_without_dispatch_or_private_payload(
+        tmp_path, monkeypatch):
+    """Replay the query -> invalid native call -> fallback path through LangChain."""
+    events, requests, executed = [], [], []
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event",
+                        lambda event, **fields: events.append((event, fields)))
+    class Model:
+        def bind_tools(self, *_a, **_k):
+            return self
+
+        def bind(self, **_kwargs):
+            return self
+
+        async def ainvoke(self, messages):
+            requests.append(messages)
+            name = "list_training" if len(requests) == 1 else "propose_training"
+            arguments = ('{"unit_id":"esp32_desk_led","final":false}' if len(requests) == 1
+                         else '{"name":"private argument payload", "definition": invalid}')
+            # The real compatible-provider adapter delegates native argument
+            # parsing here. A malformed response belongs to invalid_tool_calls.
+            response = _convert_dict_to_message({"role": "assistant", "content": "",
+                "reasoning_content": "private provider reasoning", "tool_calls": [{
+                    "id": "training-" + str(len(requests)), "type": "function",
+                    "function": {"name": name, "arguments": arguments}}]})
+            response.response_metadata = {"finish_reason": "tool_calls"}
+            return response
+    current = GraphRun("invalid-training", "session", "以后狗打招呼就闪烁", time.time() + 30,
+                       agent_id="esp32_desk_led")
+
+    def execute(name, args, step):
+        executed.append((name, args, step))
+        assert name == "list_training"
+        return {"result": "ok", "result_kind": "query", "records": [], "proposals": []}
+
+    model = Model()
+    await run_role_graph(current, model=model, tool_schemas=TRAINING_SCHEMAS,
+        build_messages=lambda run: [HumanMessage(content=run.goal)], execute=execute,
+        finalize=lambda run: finalize_reply(run, model=model, instructions="依据真实回执回复"),
+        checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
+        effect_ledger=FileEffectLedger(tmp_path / "effects"))
+
+    assert len(requests) == 2 and len(executed) == 1
+    assert current.status == "error" and current.reply_source == "runtime"
+    assert "工具调用格式无效" in current.response and "没有新增或修改" in current.response
+    failure, = [fields for event, fields in events
+                if event == "model.error" and fields.get("error") == "ModelInvalidToolCalls"]
+    diagnostic, = failure["invalid_tool_calls"]
+    assert diagnostic["tool"] == "propose_training"
+    assert diagnostic["parser_error"] == "Expecting value"
+    assert diagnostic["line"] == 1 and diagnostic["column"] > 1
+    assert diagnostic["arguments_chars"] > diagnostic["position"]
+    assert "private argument payload" not in repr(events)
+    assert "private provider reasoning" not in repr(events)

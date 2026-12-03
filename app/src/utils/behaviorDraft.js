@@ -293,12 +293,12 @@
         if(field.readOnly && catalog?.bindings?.[key]!=null)params[key]=catalog.bindings[key];
       const choice={id:raw.id,label:capabilityLabel(card,catalog,spec),controlTransition:copy(raw),controlSpec:copy(spec),controlParams:params,
         definition:spec.trainable?definitionFor([stepFor(spec,params)]):null,via:[]};
-      const shared=region.control_group_by==='action';
-      const key=shared?JSON.stringify([raw.action,target.id,spec.params_schema,spec.selector_params]):`${source.id}:${target.id}`;
+      // Every device uses the same directed state-pair projection. Alternate
+      // actions share a label only when both real endpoints are identical.
+      const key=`${source.id}:${target.id}`;
       if(!groups.has(key))groups.set(key,{...copy(choice),id:`base_edge_${groups.size}`,source:source.id,target:target.id,
         name:choice.label,alternatives:[],base:true,dirty:false});
       const group=groups.get(key);group.alternatives.push(choice);
-      if(shared)group.sources=unique([...(group.sources || []),source.id]);
     }
     for(const edge of groups.values()){
       const native=edge.alternatives.find(choice=>choice.controlTransition.velocity_control);
@@ -325,6 +325,9 @@
     if (!layout || !Array.isArray(layout.nodes)) return graph;
     const finite=value=>typeof value==='number' && Number.isFinite(value) && Math.abs(value)<=100000;
     const sides=new Set(['top','right','bottom','left']);
+    const anchor=value=>value && Object.keys(value).length===2
+      && finite(value.x) && finite(value.y) && value.x>=0 && value.x<=1 && value.y>=0 && value.y<=1
+      && (value.x===0 || value.x===1 || value.y===0 || value.y===1);
     for (const node of graph.nodes) {
       const saved=layout.nodes.find(item=>item.id===node.id && item.field===node.field && item.value===node.value);
       if (saved && finite(saved.x) && finite(saved.y)) {node.x=saved.x;node.y=saved.y;}
@@ -334,13 +337,25 @@
       if (!saved) continue;
       if (sides.has(saved.sourcePort)) edge.sourcePort=saved.sourcePort;
       if (sides.has(saved.targetPort)) edge.targetPort=saved.targetPort;
-      if (['left','right'].includes(saved.inputSide)) edge.inputSide=saved.inputSide;
-      if (['left','right'].includes(saved.outputSide) && saved.outputSide!==edge.inputSide) edge.outputSide=saved.outputSide;
+      if (anchor(saved.sourceAnchor)) edge.sourceAnchor=copy(saved.sourceAnchor);
+      if (anchor(saved.targetAnchor)) edge.targetAnchor=copy(saved.targetAnchor);
+      if (sides.has(saved.inputSide)) edge.inputSide=saved.inputSide;
+      if (sides.has(saved.outputSide) && saved.outputSide!==edge.inputSide) edge.outputSide=saved.outputSide;
       if (saved.position && finite(saved.position.x) && finite(saved.position.y)) edge.position=copy(saved.position);
     }
     return graph;
   }
   function graphFromRecord(card, catalog, record) {
+    const board=record?.board || record?.after?.board;
+    if(board?.edges?.length){
+      const layout=board.layout || record.layout || record.after?.layout;
+      const nodes=(layout?.nodes || []).map(node=>nodeFor(card,catalog,node.field,node.value,node.id,node.x,node.y));
+      const name=record.name || record.after?.name || '新的教导';
+      const edges=board.edges.map(item=>({...copy(item),name,expected_revision:item.revision,
+        definition:copy(item.definition),base:false,editing:true,dirty:false}));
+      return restoreLayout({nodes,edges,materials:[],kind:'saved',name,dirty:false,
+        boardIdentity:recordIdentity(record)},layout);
+    }
     const definition = copy(record?.definition || record?.after?.definition);
     if (!definition?.steps?.length) return baseGraph(card, catalog);
     const nodes = [], via = [];

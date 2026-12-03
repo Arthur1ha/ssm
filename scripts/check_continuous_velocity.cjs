@@ -55,8 +55,9 @@ const zero=write=>write.action==='velocity'&&!active(write);
   assert.equal(early.results.filter(item=>item.kind==='start').length,0);
 
   const delayed=deferred();let sent=0;
-  const replaced=harness(write=>active(write)?++sent===1?delayed.promise:{result:'error',error:'user_goal_superseded'}:accepted);
-  await replaced.control.start(transition,{direction:'forward',speed:.3});await replaced.tick();await flush();
+  const replaced=harness(write=>active(write)?++sent===1?accepted:sent===2?delayed.promise:
+    {result:'error',error:'user_goal_superseded'}:accepted);
+  await replaced.control.start(transition,{direction:'forward',speed:.3});await replaced.tick();await replaced.tick();await flush();
   const stoppedCount=replaced.writes.length;
   delayed.resolve(accepted);await flush();await replaced.tick();
   assert.equal(replaced.writes.length,stoppedCount,'A late old receipt cannot restart a revoked stream.');
@@ -76,32 +77,88 @@ const zero=write=>write.action==='velocity'&&!active(write);
   const receipt=await unknown.control.stop('user_stop');
   assert.equal(receipt.result,'timeout');await unknown.tick();assert.equal(unknown.timers.size,0);
   assert.equal(unknown.writes.filter(active).length,1,'An unknown stop never automatically restarts or changes controller.');
+
+  const opening=deferred();let openingCount=0;
+  const ordered=harness(write=>active(write)&&++openingCount===1?opening.promise:accepted);
+  await ordered.control.start(transition,{direction:'backward',speed:.3});
+  for(let index=0;index<4;index++)await ordered.tick();
+  assert.equal(ordered.writes.filter(active).length,1,
+    'The opening frame must establish its server controller before refreshes can overtake it.');
+  opening.resolve(accepted);await flush();await ordered.tick();
+  assert(ordered.writes.filter(active).length>1);
+  await ordered.control.stop('user_stop');
+
+  const late=deferred();let refreshes=0;
+  const reordered=harness(write=>active(write)&&++refreshes===2?late.promise:accepted);
+  await reordered.control.start(transition,{direction:'backward',speed:.3});await flush();
+  await reordered.tick();await reordered.tick();
+  late.resolve({result:'accepted',ignored:true,reason:'superseded_velocity'});await flush();
+  assert.equal(reordered.control.getState().phase,'running',
+    'An older refresh discarded by sequence ordering must not stop newer accepted movement.');
+  await reordered.tick();assert(!reordered.writes.some(zero));
+  await reordered.control.stop('user_stop');
+
+  const firstPending=deferred();
+  const cancelOpening=harness(write=>active(write)?firstPending.promise:accepted);
+  await cancelOpening.control.start(transition,{direction:'forward',speed:.3});await cancelOpening.tick();
+  await cancelOpening.control.stop('user_stop');
+  assert(zero(cancelOpening.writes.at(-1)),'Stop bypasses an unacknowledged opening frame.');
+  firstPending.resolve(accepted);await flush();await cancelOpening.tick();
+  assert.equal(cancelOpening.writes.filter(active).length,1,'A late opening receipt never flushes queued refreshes after stop.');
+
+  const closed=harness(write=>active(write)?{result:'accepted',ignored:true,reason:'velocity_controller_closed'}:accepted);
+  await closed.control.start(transition,{direction:'backward',speed:.3});await flush();
+  assert.equal(closed.control.getState().phase,'idle','A retired controller still terminates local renewal.');
+
+  const repeat=harness();
+  await repeat.control.start(transition,{direction:'forward',speed:.3});await flush();
+  const forwardId=repeat.writes.find(active).params.controller_id;
+  await repeat.control.stop('user_stop');
+  await repeat.control.start(transition,{direction:'backward',speed:.3});await flush();await repeat.tick();
+  assert.equal(repeat.control.getState().phase,'running');
+  assert(repeat.writes.filter(active).some(write=>write.params.vx<0 && write.params.controller_id!==forwardId));
+  await repeat.control.stop('user_stop');
   for(const params of [{direction:'forward',speed:.6},{direction:'turn_left',speed:.9},
     {direction:'forward',speed:0},{direction:'diagonal',speed:.3},{direction:'forward',speed:.3,distance_m:1}]){
     const invalid=harness();assert.equal((await invalid.control.start(transition,params)).result,'error');
     assert.equal(invalid.writes.length,0,'Invalid native parameters never prepare or dispatch movement.');
   }
-  // Execute the page's actual safety dispatch, with an unresolved zero-speed
-  // receipt. Native movement stop must never queue behind it.
+  // Execute the page's real StopMove dispatch, with an unresolved zero-speed
+  // receipt, another pending request and a reconnecting state stream.
   const pageSource=fs.readFileSync('app/src/pages/FsmDevicePage.jsx','utf8');
   const dispatchSource=pageSource.slice(pageSource.indexOf('  const dispatchTransition = async t => {'),
     pageSource.indexOf('  /* A triangle submits'));
   const order=[],never=deferred(),scope={current:'test'};
   const pageContext=vm.createContext({window:{},continuousVelocity:{stop(){order.push('zero');return never.promise;}},
-    offline:false,stateHealth:'live',controlPending:{current:true},controlScope:scope,nextRequestId:{current:0},unitId:'go2',sm:{},
+    offline:false,stateHealth:'reconnecting',controlPending:{current:true},controlScope:scope,nextRequestId:{current:0},unitId:'go2',sm:{},
+    regions:[{transitions:[transition]}],
     setExecution(){},setMessages(){},setControlBusy(){},reportExecution(){},stateCommandFeedback(){return '';},
     commandBus:{async command(unit,action){order.push(action);return accepted;}},apiErrorText:()=>''});
+  vm.runInContext(fs.readFileSync('app/src/utils/stateMachine.js','utf8'),pageContext);
   vm.runInContext(dispatchSource+'\nwindow.dispatch=dispatchTransition;',pageContext);
-  let finished=false;pageContext.window.dispatch({action:'StopMove',safety:true}).then(()=>{finished=true;});await flush();
+  const stopTransition={action:'StopMove',trigger:'StopMove',src:'moving',dst:'standing'};
+  let finished=false;pageContext.window.dispatch(stopTransition).then(()=>{finished=true;});await flush();
   assert.deepEqual(order,['zero','StopMove'],'Native stop dispatch follows zero transmission without awaiting its receipt.');
   assert(finished,'A hanging velocity receipt cannot hold up native movement stop.');
+  assert.equal(pageContext.controlPending.current,true,'Stopping cannot clear another pending command.');
+  const region={id:'body',state_field:'body_state',transitions:[transition,stopTransition],
+    available_actions_field:'available_actions',blocked_actions_field:'blocked_actions'};
+  const machine={primary_region:'body',freshness_field:'body_telemetry_fresh'};
+  for(const body of ['moving',null,'standing']){
+    const state={body_state:body,body_telemetry_fresh:false,available_actions:['StopMove']};
+    assert.equal(pageContext.stateActionReason(machine,region,stopTransition,state,
+      {busy:true,stale:true,offline:false,actor:'admin'}),'',
+      'Stopping stays enabled through missing body feedback, stale state and a pending command.');
+    assert(pageContext.stateActionReason(machine,region,stopTransition,state,{offline:true}));
+    assert(pageContext.stateActionReason(machine,region,{...stopTransition,required_actor:'admin'},state,{actor:'visitor'}));
+  }
   // Editing a native control must not leave a non-trainable transition ID in
   // the next chat's teaching selection; retain normal trainable selections.
   const workspaceSource=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8');
   const patchSource=workspaceSource.slice(workspaceSource.indexOf('  const patchBaseControl=(item,choice,params)=>{'),
     workspaceSource.indexOf('  const chooseBaseControl='));
   const selections=[],selectionContext=vm.createContext({window:{},B:{copy:value=>JSON.parse(JSON.stringify(value)),
-    definitionFor:steps=>({steps}),stepFor:spec=>({transition_ids:[spec.id]})},manualView:{current:false},setGraph(){},
+    definitionFor:steps=>({steps}),stepFor:spec=>({transition_ids:[spec.id]})},manualView:{current:false},cancelAutoLayout(){},setGraph(){},
     setSelected(){},setError(){},callbacks:{current:{onSelection:value=>selections.push(value)}}});
   vm.runInContext(patchSource+'\nwindow.patch=patchBaseControl;',selectionContext);
   selectionContext.window.patch({id:'relationship'}, {controlSpec:{id:'native',trainable:false},controlTransition:{id:'native'}},{});

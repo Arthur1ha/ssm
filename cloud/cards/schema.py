@@ -51,7 +51,7 @@ class StateRegion(TypedDict):
     state_field: str
     states: list[str]
     transitions: list[FsmTransition]
-    control_group_by: NotRequired[Literal["action"]]  # 相同动作的来源合并显示，执行仍选精确转换
+    control_group_by: NotRequired[Literal["action"]]  # 兼容旧 Card；当前白板统一按起止状态分组
     views: NotRequired[dict[str, StateView]]
     layout: NotRequired[dict[str, dict[str, float]]]
     parent: NotRequired[dict[str, str]]  # {region, state} activation condition

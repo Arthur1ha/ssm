@@ -32,6 +32,131 @@ def visual_api(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_visual_save_is_one_authenticated_commit_without_confirmation_or_dispatch(
+        client, app, visual_api, api_env, monkeypatch):
+    app.include_router(training_router)
+    _, draft = visual_api
+    payload = {'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0,
+               'save_id': 'save_once', **draft}
+    path = '/api/training/board/save'
+    assert (await client.post(path, json=payload)).status_code == 401
+    headers = await login_admin(client)
+    assert (await client.post(path, json=payload)).status_code == 403
+    assert (await client.post(path, json={**payload, 'actor': 'admin'}, headers=headers)).status_code == 422
+    events = []
+    monkeypatch.setattr(service, '_emit', lambda event, **_: events.append(event))
+    before = list(api_env[1].messages)
+    response = await client.post(path, json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['revision'] == 1 and saved['loaded_revision'] is None
+    assert len(store.list_records('go2', space_id='main')) == 1
+    assert events == ['training.updated']
+    assert api_env[1].messages == before
+    assert (await client.get('/api/training/proposals?unit_id=go2')).json()['proposals'] == []
+    snapshot = (await client.get('/api/devices/go2/training')).json()
+    assert snapshot['proposals'] == [] and snapshot['records'][0]['teaching_id'] == saved['teaching_id']
+    retry = await client.post(path, json=payload, headers=headers)
+    assert retry.status_code == 200 and retry.json() == saved
+    assert events == ['training.updated'] and len(store.list_records('go2', space_id='main')) == 1
+    changed = await client.post(path, json={**payload, 'name': '不能复用同一次保存'}, headers=headers)
+    assert changed.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_visual_save_renames_same_teaching_preserves_layout_and_rejects_stale_version(client, app, visual_api):
+    app.include_router(training_router)
+    _, draft = visual_api
+    headers = await login_admin(client)
+    payload = {'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0, 'save_id': 'first', **draft,
+               'layout': {'nodes': [{'id': 'start', 'field': 'body_state', 'value': 'standing', 'x': 100, 'y': 150}], 'edges': []}}
+    first = (await client.post('/api/training/board/save', json=payload, headers=headers)).json()
+    update = {**payload, 'operation': 'update', 'teaching_id': first['teaching_id'],
+              'expected_revision': 1, 'save_id': 'rename', 'name': '改后的教导名称'}
+    result = await client.post('/api/training/board/save', json=update, headers=headers)
+    assert result.status_code == 200, result.text
+    saved = result.json()
+    assert saved['teaching_id'] == first['teaching_id'] and saved['revision'] == 2
+    assert saved['definition'] == first['definition'] and saved['layout'] == first['layout']
+    assert saved['history'][0]['name'] == draft['name'] and saved['name'] == update['name']
+    retry = await client.post('/api/training/board/save', json=update, headers=headers)
+    assert retry.status_code == 200 and retry.json() == saved
+    stale = await client.post('/api/training/board/save', json={**update, 'save_id': 'stale'}, headers=headers)
+    assert stale.status_code == 409
+    assert store.list_records('go2', space_id='main')[0]['revision'] == 2
+
+
+@pytest.mark.asyncio
+async def test_visual_save_multiple_independent_directions_round_trip_retry_and_delete(client, app, visual_api, api_env):
+    from copy import deepcopy
+    app.include_router(training_router)
+    card, draft = visual_api
+    catalog = catalog_for(card)
+    headers = await login_admin(client)
+    def definition(action):
+        return {'origins': ['user_delegated'], 'steps': [{'transition_ids': [next(edge['id'] for edge in catalog['transitions'] if edge['action'] == action)], 'defaults': {}}]}
+    layout = {'nodes': [{'id': 'a', 'field': 'body_state', 'value': 'standing', 'x': 120, 'y': 180},
+                        {'id': 'b', 'field': 'body_state', 'value': 'sitting', 'x': 400, 'y': 180}],
+              'edges': [{'id': 'forward', 'position': {'x': 200, 'y': 100}}, {'id': 'back', 'position': {'x': 200, 'y': 260}}]}
+    payload = {'unit_id': 'go2', 'operation': 'create', 'name': '往返动作', 'expected_revision': 0,
+        'save_id': 'two_edges', 'capability_hash': draft['capability_hash'], 'definition': definition('Sit'), 'layout': layout,
+        'connections': [{'id': 'forward', 'source': 'a', 'target': 'b', 'definition': definition('Sit')},
+                        {'id': 'back', 'source': 'b', 'target': 'a', 'definition': definition('RiseSit')}]}
+    before = list(api_env[1].messages)
+    response = await client.post('/api/training/board/save', json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert len(saved['board']['edges']) == 2 and len(store.list_records('go2', space_id='main')) == 2
+    assert saved['loaded_revision'] is None and api_env[1].messages == before
+    retry = await client.post('/api/training/board/save', json=payload, headers=headers)
+    assert retry.status_code == 200 and retry.json() == saved
+    snapshot = (await client.get('/api/devices/go2/training')).json()
+    roots = [row for row in snapshot['records'] if not row.get('board_parent_id')]
+    assert len(roots) == 1 and len(roots[0]['board']['edges']) == 2
+    changed = deepcopy(payload)
+    changed.update(operation='update', teaching_id=saved['teaching_id'], expected_revision=1, save_id='update_two')
+    changed['connections'] = [{**row, 'expected_revision': row['revision']} for row in saved['board']['edges']]
+    for row in changed['connections']:
+        row.pop('revision')
+    changed['name'] = '改名后的往返动作'
+    update = await client.post('/api/training/board/save', json=changed, headers=headers)
+    assert update.status_code == 200, update.text
+    assert update.json()['revision'] == 2 and all(row['revision'] == 2 for row in update.json()['board']['edges'])
+    stale = await client.post('/api/training/board/save', json={**changed, 'save_id': 'stale_two'}, headers=headers)
+    assert stale.status_code == 409
+    reduced = deepcopy(changed)
+    reduced.update(expected_revision=2, save_id='remove_first')
+    back = update.json()['board']['edges'][1]
+    reduced['connections'] = [{key: value for key, value in back.items() if key != 'revision'} | {'expected_revision': back['revision']}]
+    reduced['definition'] = back['definition']
+    result = await client.post('/api/training/board/save', json=reduced, headers=headers)
+    assert result.status_code == 200, result.text
+    assert len(result.json()['board']['edges']) == 1 and result.json()['revision'] == 3
+    assert result.json()['teaching_id'] == saved['teaching_id']
+    assert len([row for row in store.list_records('go2', space_id='main') if row['desired_status'] == 'enabled']) == 1
+    removed = await client.request('DELETE', '/api/training/' + saved['teaching_id'], headers=headers,
+        json={'expected_revision': 3, 'capability_hash': draft['capability_hash']})
+    assert removed.status_code == 200, removed.text
+    assert all(row['desired_status'] == 'removed' for row in store.list_records('go2', space_id='main'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', [
+    {'capability_hash': '0' * 64},
+    {'layout': {'nodes': [{'id': 'fake', 'field': 'body_state', 'value': 'invented', 'x': 0, 'y': 0}]}},
+    {'definition': {'steps': [], 'origins': ['user_delegated']}},
+])
+async def test_visual_save_rejects_changed_capabilities_invented_states_and_incomplete_edits(client, app, visual_api, change):
+    app.include_router(training_router)
+    _, draft = visual_api
+    headers = await login_admin(client)
+    result = await client.post('/api/training/board/save', headers=headers, json={
+        'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0, 'save_id': 'invalid', **draft, **change})
+    assert result.status_code in (409, 422), result.text
+    assert not store.list_records('go2', space_id='main')
+
+
+@pytest.mark.asyncio
 async def test_visual_proposal_has_its_own_audit_source_and_original_confirmation(client, app, visual_api):
     app.include_router(training_router)
     _, draft = visual_api
@@ -57,13 +182,18 @@ async def test_visual_proposal_has_its_own_audit_source_and_original_confirmatio
 
 
 @pytest.mark.asyncio
-async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edits(client, app, visual_api):
+@pytest.mark.parametrize('edge_layout', [
+    {'sourcePort': 'top', 'targetPort': 'right', 'inputSide': 'right', 'outputSide': 'left'},
+    {'sourceAnchor': {'x': 0.23, 'y': 0}, 'targetAnchor': {'x': 1, 'y': 0.71},
+     'inputSide': 'top', 'outputSide': 'bottom'},
+])
+async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edits(
+        client, app, visual_api, edge_layout):
     app.include_router(training_router)
     _, draft = visual_api
     layout = {'nodes': [{'id': 'behavior_start', 'field': 'body_state', 'value': 'standing',
                          'x': 125, 'y': 180}],
-              'edges': [{'id': 'behavior_main', 'sourcePort': 'top', 'targetPort': 'right',
-                         'inputSide': 'right', 'outputSide': 'left',
+              'edges': [{'id': 'behavior_main', **edge_layout,
                          'position': {'x': 280, 'y': 90}}]}
     headers = await login_admin(client)
     proposal = await client.post('/api/training/board/proposals', headers=headers, json={
@@ -71,7 +201,8 @@ async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edi
     assert proposal.status_code == 201, proposal.text
     pending = proposal.json()
     assert pending['after']['layout']['nodes'] == layout['nodes']
-    assert pending['after']['layout']['edges'] == layout['edges']
+    assert [{key: value for key, value in edge.items() if value is not None}
+            for edge in pending['after']['layout']['edges']] == layout['edges']
     saved = await client.post('/api/training/proposals/' + pending['proposal_id'] + '/confirm',
         headers=headers, json={'expected_revision': 0, 'capability_hash': draft['capability_hash']})
     assert saved.status_code == 200, saved.text
@@ -99,8 +230,15 @@ async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edi
     {'nodes': [{'id': 'node', 'field': 'body_state', 'value': 'standing', 'x': 0, 'y': 0,
                 'actor': 'admin'}]},
     {'nodes': [], 'edges': [{'id': 'edge', 'action': 'Move'}]},
-    {'nodes': [], 'edges': [{'id': 'edge', 'inputSide': 'top'}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'inputSide': 'invented'}]},
     {'nodes': [], 'edges': [{'id': 'edge', 'inputSide': 'right', 'outputSide': 'right'}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'inputSide': 'top', 'outputSide': 'top'}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'sourceAnchor': {'x': 0.4, 'y': 0.6}}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'targetAnchor': {'x': 0, 'y': 1.01}}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'sourceAnchor': {'x': -0.01, 'y': 0}}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'targetAnchor': {'x': 0, 'y': 0.7, 'actor': 'admin'}}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'sourceAnchor': {'x': '0', 'y': 0.7}}]},
+    {'nodes': [], 'edges': [{'id': 'edge', 'targetAnchor': {'x': False, 'y': 0.7}}]},
     {'nodes': [{'id': 'node', 'field': 'body_state', 'value': 'standing', 'x': 100001, 'y': 0}]},
 ])
 async def test_layout_cannot_declare_states_actions_or_authority(client, app, visual_api, layout):
@@ -113,6 +251,16 @@ async def test_layout_cannot_declare_states_actions_or_authority(client, app, vi
     assert not store.list_records('go2', space_id='main')
     with store.partition_lock('go2', space_id='main') as partition:
         assert not partition['proposals']
+
+
+@pytest.mark.parametrize('coordinate', [float('nan'), float('inf'), -float('inf')])
+@pytest.mark.parametrize('role', ['sourceAnchor', 'targetAnchor'])
+def test_layout_rejects_nonfinite_anchor_coordinates(coordinate, role):
+    from pydantic import ValidationError
+    from cloud.agents.common.training.models import BoardLayout
+
+    with pytest.raises(ValidationError):
+        BoardLayout.model_validate({'edges': [{'id': 'edge', role: {'x': 0, 'y': coordinate}}]})
 
 
 @pytest.mark.asyncio

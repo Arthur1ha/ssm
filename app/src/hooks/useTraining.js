@@ -418,7 +418,7 @@ function trainingTimeline(rows, proposals) {
   // Only the current authenticated proposal history owns rule cards. Clearing
   // training must not leave a stale, actionable card inside a cached transcript.
   const result = rows.filter(row => row.type !== 'rule');
-  for (const proposal of proposals.filter(item => item.source_kind !== 'parameter_edit').sort((a,b) => a.created_at - b.created_at)) {
+  for (const proposal of proposals.filter(item => !['parameter_edit','visual_save'].includes(item.source_kind)).sort((a,b) => a.created_at - b.created_at)) {
     const sourceText = proposal.source_kind === 'visual_edit' ? null : proposal.source_text || proposal.after?.source_text;
     const id = `rule:${proposal.proposal_id}`;
     let anchor = proposal.source_run_id ? result.findIndex(row => row.type === 'user' && row.runId === proposal.source_run_id) : -1;
@@ -463,6 +463,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
   const snapshotRequest = useRef(0);
   const allRequest = useRef(0);
   const proposalRequests = useRef(new Map());
+  const visualSave = useRef(null);
   const scope = `${sessionId || ''}:${unitId || ''}`;
   const activeScope = useRef(scope);
   if (activeScope.current !== scope) { activeScope.current = scope; generation.current++; }
@@ -517,7 +518,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     try {
       const data = await apiClient.request(`/api/training/proposals/${encodeURIComponent(id)}`);
       if (!current(token) || sequence !== proposalRequests.current.get(id) || unitId && data.unit_id !== unitId) return;
-      if (data.source_kind === 'parameter_edit') return;
+      if (['parameter_edit','visual_save'].includes(data.source_kind)) return;
       setProposals(previous => [...previous.filter(p => p.proposal_id !== id),data]);
       setProposalErrors(previous => ({...previous,[id]:''}));
       return data;
@@ -675,14 +676,13 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     setError('');void load();if(allUnits.current.length)void loadAll();
     return saved;
   };
-  const proposeDraft = async draft => {
+  const saveDraft = async draft => {
     if (!canEdit) throw new Error('需要管理员操作');
     const catalog = snapshotValue.current?.catalog;
     if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');
     if (!draft?.definition?.steps?.length) throw new Error('请先连接事件与动作');
     const token = generation.current;
-    // A visual edit proposes a full definition; it never uses the parameter
-    // shortcut, confirms a proposal, or starts a physical action.
+    // Save is the user's confirmation of this exact complete visual definition.
     const pending = proposals.find(item => item.proposal_id === draft.proposal_id && trainingProposalOpen(item));
     const updating = pending ? pending.operation === 'update' : !!draft.teaching_id && draft.expected_revision > 0;
     const body = {unit_id:unitId, operation:updating ? 'update' : 'create',
@@ -690,12 +690,15 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       expected_revision:updating ? draft.expected_revision : 0,
       capability_hash:catalog.hash,
       ...(draft.layout ? {layout:draft.layout} : {}),
+      ...(draft.connections ? {connections:draft.connections} : {}),
       ...(updating ? {teaching_id:draft.teaching_id} : {}),
       ...(pending ? {supersedes_proposal_id:pending.proposal_id} : {})};
+    const signature=JSON.stringify([scope,body]);
+    if(visualSave.current?.signature!==signature)visualSave.current={signature,id:'save_'+crypto.randomUUID().replaceAll('-','')};
     invalidateReads();
-    let proposed;
+    let saved;
     try {
-      proposed = await apiClient.request('/api/training/board/proposals', {method:'POST', body});
+      saved = await apiClient.request('/api/training/board/save', {method:'POST', body:{...body,save_id:visualSave.current.id}});
     } catch (error) {
       const code = error.data?.detail?.code;
       if (error.status === 409) {
@@ -704,18 +707,22 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
           : '行为已有新版本，草案已保留，请重新载入后修改');
       }
       if (error.status === 422) throw new Error('编排尚不符合设备能力，请检查事件、动作顺序与参数');
-      throw new Error(apiErrorText(error, '编排提案未提交，请稍后重试'));
+      throw new Error(apiErrorText(error, '保存失败，请重试'));
     }
-    if (!current(token)) return proposed;
-    if (!proposed?.proposal_id || proposed.unit_id !== unitId) throw new Error('尚未取得编排提案，请重新读取后确认');
-    setProposals(previous => [...previous.map(item => item.proposal_id === draft.proposal_id
-      ? {...item,superseded:true,superseded_by:proposed.proposal_id} : item)
-      .filter(item => item.proposal_id !== proposed.proposal_id), proposed]);
+    if (!current(token)) return saved;
+    if (!saved?.teaching_id || saved.unit_id!==unitId || !Number.isInteger(saved.revision)
+        || saved.revision!==body.expected_revision+1)throw new Error('尚未取得保存回执，请重试');
+    invalidateReads();
+    const apply=previous=>previous ? {...previous,records:[...(previous.records || []).filter(item=>item.teaching_id!==saved.teaching_id),saved]}:previous;
+    snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
+    setAllRecords(previous=>[...previous.filter(item=>item.teaching_id!==saved.teaching_id),saved]);
+    setProposals(previous=>previous.map(item=>item.proposal_id===draft.proposal_id?{...item,superseded:true}:item));
     setError('');
-    return proposed;
+    void load();void loadHistory();
+    return saved;
   };
   return {catalog:snapshot?.catalog, records:snapshot?.records || [], allRecords,
-    catalogs,saveParameters,proposeDraft,setEnabled,
+    catalogs,saveParameters,saveDraft,setEnabled,
     activities,recentChange,
     edges:snapshot?.edge_annotations || [], proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};

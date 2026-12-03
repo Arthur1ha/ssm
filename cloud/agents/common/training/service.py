@@ -212,7 +212,7 @@ def _preview(proposal, data, catalog):
             **_explain(record, catalog)}
 
 
-def propose(request: dict, session: dict, *, source_kind='conversation') -> dict:
+def propose(request: dict, session: dict, *, source_kind='conversation', proposal_id=None) -> dict:
     _session(session, admin=True)
     parsed = ProposalRequest.model_validate(request)
     req = parsed.model_dump()
@@ -234,6 +234,11 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
         req['layout'] = validate_layout(req['layout'], card)
     now = _now()
     with store.partition_lock(req['unit_id'], space_id=session['space_id'], write=True) as data:
+        if proposal_id in data['proposals']:
+            existing = _proposal(data, proposal_id, session, active=False)
+            if existing['request'] != req:
+                raise TrainingError('save_request_changed', 409)
+            return _preview(existing, data, catalog)
         previous = None
         if req['supersedes_proposal_id']:
             previous = _proposal(data, req['supersedes_proposal_id'], session)
@@ -274,7 +279,7 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
         if req['operation'] != 'remove':
             _check_catalog(record, catalog)
         _check_conflicts(record, data)
-        proposal = Proposal.model_validate({'proposal_id': 'prp_' + uuid4().hex,
+        proposal = Proposal.model_validate({'proposal_id': proposal_id or 'prp_' + uuid4().hex,
             'source_kind': source_kind,
             'session_id': session['session_id'], 'source_run_id': source.run_id, 'request': req, 'record': record,
             'created_at': now, 'expires_at': now + 1800}).model_dump()
@@ -293,8 +298,9 @@ def propose(request: dict, session: dict, *, source_kind='conversation') -> dict
         if previous:
             previous['superseded_by'] = proposal['proposal_id']
         preview = _preview(proposal, data, catalog)
-    _emit('training.proposed', space_id=session['space_id'], unit_id=req['unit_id'],
-          proposal_id=proposal['proposal_id'], session_id=session['session_id'])
+    if source_kind != 'visual_save':
+        _emit('training.proposed', space_id=session['space_id'], unit_id=req['unit_id'],
+              proposal_id=proposal['proposal_id'], session_id=session['session_id'])
     return preview
 
 
@@ -338,7 +344,7 @@ def list_proposals(session: dict, *, unit_id: str | None = None) -> dict:
         catalog = catalog_for(card)
         with store.partition_lock(uid, space_id=session['space_id']) as data:
             previews.extend(_preview(p, data, catalog) for p in data['proposals'].values()
-                            if p['session_id'] == session['session_id'] and p.get('source_kind') != 'parameter_edit')
+                            if p['session_id'] == session['session_id'] and p.get('source_kind') not in {'parameter_edit', 'visual_save'})
     return {'proposals': sorted(previews, key=lambda p: (p['created_at'], p['proposal_id']))}
 
 
@@ -523,6 +529,10 @@ def remove_record(teaching_id: str, expected_revision: int, capability_hash: str
     """Commit an explicit management deletion without a conversation proposal."""
     _session(session, admin=True)
     unit_id = _find_record(teaching_id, session)
+    from cloud.agents.common.training.board import change_group_status
+    grouped = change_group_status(unit_id, teaching_id, expected_revision, 'removed', session, capability_hash)
+    if grouped is not None:
+        return grouped
     trusted = {**session, 'training_source': UserText(session['session_id'], '删除自定义事件')}
     preview = propose({'unit_id': unit_id, 'operation': 'remove', 'teaching_id': teaching_id,
         'expected_revision': expected_revision, 'capability_hash': capability_hash}, trusted,
@@ -535,6 +545,10 @@ def set_enabled(teaching_id: str, enabled: bool, expected_revision: int, session
     if type(enabled) is not bool:
         raise TrainingError('invalid enabled')
     unit_id = _find_record(teaching_id, session)
+    from cloud.agents.common.training.board import change_group_status
+    grouped = change_group_status(unit_id, teaching_id, expected_revision, 'enabled' if enabled else 'disabled', session)
+    if grouped is not None:
+        return grouped
     with store.partition_lock(unit_id, space_id=session['space_id'], write=True) as data:
         current = data['records'][teaching_id]
         if current['desired_status'] == 'removed':
@@ -584,11 +598,16 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
                 for old in record['history']:
                     old.pop('source_text')
             projected.append(record)
+        from cloud.agents.common.training.board import project_group
+        parents = {member['teaching_id']: key for key, members in data['board_groups'].items()
+                   for member in members if member['teaching_id'] != key}
+        projected = [{**row, 'board_parent_id': parents[row['teaching_id']]}
+                     if row['teaching_id'] in parents else project_group(row, data) for row in projected]
         return {'unit_id': unit_id, 'space_id': viewer['space_id'], 'catalog': catalog,
                 'cursor': data['cursor'], 'records': projected,
                 'proposals': [_preview(p, data, catalog) for p in data['proposals'].values()
                               if viewer['actor'] == 'admin' and p['session_id'] == viewer['session_id']
-                              and p.get('source_kind') != 'parameter_edit'
+                              and p.get('source_kind') not in {'parameter_edit', 'visual_save'}
                               and p['proposal_id'] not in data['confirmed_proposals']
                               and p.get('cancelled_at') is None and not p.get('superseded_by')
                               and p['expires_at'] > _now()],

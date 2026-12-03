@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from cloud.agents.common.training import service, store
 from cloud.agents.common.training.models import (
-    BrowserProposal, ConfirmRequest, EnabledRequest, LoadedRequest, ParameterEdit, ProposalRequest, TrustedSource,
+    BrowserProposal, ConfirmRequest, EnabledRequest, LoadedRequest, ParameterEdit, ProposalRequest, TrustedSource, VisualSaveRequest,
 )
 from cloud.api.auth import require_admin, require_admin_csrf, require_session
 from cloud.space.execution import ExecutionContext, require_service_context, require_authenticated_read
@@ -100,6 +100,12 @@ def propose_visual_training(request: ProposalRequest, session: dict = Depends(re
     context = {**session, 'training_source': service.UserText(
         session_id=session['session_id'], text='通过行为白板编排：' + (request.name or '行为编排'))}
     return _call(service.propose, request.model_dump(exclude_unset=True), context, source_kind='visual_edit')
+
+
+@router.post('/api/training/board/save')
+def save_visual_training(request: VisualSaveRequest, session: dict = Depends(require_admin_csrf)):
+    from cloud.agents.common.training.board import save_visual
+    return _call(save_visual, request.model_dump(exclude_unset=True), session)
 
 
 @router.patch('/api/training/{teaching_id}/parameters')

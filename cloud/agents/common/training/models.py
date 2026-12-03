@@ -17,7 +17,7 @@ class Condition(StrictModel):
 
 class Trigger(StrictModel):
     event_id: StrictStr
-    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params，消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
+    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params。action 必须是 event_sources 声明的单个精确字符串，例如 Hello；不支持动作数组或 OR，不得把多动作要求静默缩减为其中一个。消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
 
 
 class Step(StrictModel):
@@ -55,6 +55,7 @@ Identifier = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r'
 CapabilityHash = Annotated[StrictStr, Field(pattern=r'^[a-f0-9]{64}$')]
 Timestamp = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
 BoardCoordinate = Annotated[StrictInt | StrictFloat, Field(ge=-100000, le=100000, allow_inf_nan=False)]
+BoardAnchorCoordinate = Annotated[StrictInt | StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
 class BoardPosition(StrictModel):
@@ -68,12 +69,26 @@ class BoardNode(BoardPosition):
     value: Annotated[StrictStr, Field(min_length=1, max_length=128)]
 
 
+class BoardAnchor(StrictModel):
+    """Normalized point on a state rectangle's perimeter, independent of size."""
+    x: BoardAnchorCoordinate
+    y: BoardAnchorCoordinate
+
+    @model_validator(mode='after')
+    def on_perimeter(self):
+        if self.x not in (0, 1) and self.y not in (0, 1):
+            raise ValueError('state anchor must lie on its perimeter')
+        return self
+
+
 class BoardEdge(StrictModel):
     id: Identifier
     sourcePort: Literal['top', 'right', 'bottom', 'left'] | None = None
     targetPort: Literal['top', 'right', 'bottom', 'left'] | None = None
-    inputSide: Literal['left', 'right'] | None = None
-    outputSide: Literal['left', 'right'] | None = None
+    sourceAnchor: BoardAnchor | None = None
+    targetAnchor: BoardAnchor | None = None
+    inputSide: Literal['top', 'right', 'bottom', 'left'] | None = None
+    outputSide: Literal['top', 'right', 'bottom', 'left'] | None = None
     position: BoardPosition | None = None
 
     @model_validator(mode='after')
@@ -187,11 +202,53 @@ class BehaviorDraft(StrictModel):
     layout: BoardLayout | None = None
 
 
+class BoardConnection(StrictModel):
+    id: Identifier
+    source: Identifier
+    target: Identifier
+    via: list[Identifier] = Field(default_factory=list, max_length=64)
+    completionTarget: Identifier | None = None
+    teaching_id: Identifier | None = None
+    expected_revision: StrictInt = Field(default=0, ge=0)
+    definition: Definition
+
+
+class VisualSaveRequest(ProposalRequest):
+    save_id: Identifier
+    connections: list[BoardConnection] | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode='after')
+    def saves_definition(self):
+        if self.operation == 'remove' or self.definition is None:
+            raise ValueError('visual save requires a definition')
+        return self
+
+
+class BoardMember(StrictModel):
+    id: Identifier
+    source: Identifier
+    target: Identifier
+    via: list[Identifier] = Field(default_factory=list, max_length=64)
+    completionTarget: Identifier | None = None
+    teaching_id: Identifier
+
+
+class BoardSavedMember(BoardMember):
+    revision: StrictInt = Field(ge=1)
+    definition: Definition
+
+
+class BoardSaveReceipt(StrictModel):
+    fingerprint: StrictStr
+    record: Record
+    members: list[BoardSavedMember] = Field(min_length=1, max_length=64)
+
+
 class Proposal(StrictModel):
     proposal_id: Identifier
     session_id: Identifier
     source_run_id: Identifier | None = None
-    source_kind: Literal['conversation', 'parameter_edit', 'visual_edit'] = 'conversation'
+    source_kind: Literal['conversation', 'parameter_edit', 'visual_edit', 'visual_save'] = 'conversation'
     request: ProposalRequest
     record: Record
     created_at: Timestamp
@@ -270,6 +327,8 @@ class Partition(StrictModel):
     proposals: dict[Identifier, Proposal] = Field(default_factory=dict)
     confirmed_proposals: dict[Identifier, Record] = Field(default_factory=dict)
     loaded_epoch: dict[Identifier, Identifier] = Field(default_factory=dict)
+    board_groups: dict[Identifier, list[BoardMember]] = Field(default_factory=dict, max_length=500)
+    board_saves: dict[Identifier, BoardSaveReceipt] = Field(default_factory=dict, max_length=51000)
     cursor: StrictInt = Field(default=0, ge=0)
 
     @model_validator(mode='after')
@@ -286,4 +345,13 @@ class Partition(StrictModel):
             raise ValueError('partition identity mismatch')
         if set(self.loaded_epoch) - set(self.records):
             raise ValueError('unknown loaded teaching')
+        assigned = set()
+        for parent, members in self.board_groups.items():
+            keys = [member.teaching_id for member in members]
+            if (parent not in self.records or parent not in keys or not 1 <= len(members) <= 64
+                    or len({member.id for member in members}) != len(members)
+                    or len(set(keys)) != len(keys) or set(keys) - set(self.records)
+                    or assigned.intersection(keys)):
+                raise ValueError('invalid board group')
+            assigned.update(keys)
         return self

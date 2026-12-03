@@ -43,7 +43,6 @@ def _current_led_transitions():
 
 LED_REGION: StateRegion = {
     "state_field": "ism",
-    "control_group_by": "action",
     "states": list(LED_STATES),
     "transitions": _current_led_transitions(),
     "views": {

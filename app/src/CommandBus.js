@@ -190,7 +190,7 @@ const commandBus = {
   velocity(unitId, action, params, report) {
     let entry = this._velocities.get(unitId);
     if (!entry) {
-      entry = { next: null, opening: null, atRest: true, running: 0, stopping: 0, sequence: 0,
+      entry = { next: null, opening: null, pendingOpenings: new Set(), atRest: true, running: 0, stopping: 0, sequence: 0,
         controllerId: crypto.randomUUID().replaceAll('-', '') };
       this._velocities.set(unitId, entry);
     }
@@ -214,19 +214,33 @@ const commandBus = {
     const send = async item => {
       entry.running++;
       if (item.stop) entry.stopping++;
+      const opening=!item.stop && item.params.sequence===1;
+      if(opening)entry.pendingOpenings.add(item.params.controller_id);
       try {
         const result = await this.command(unitId, item.action, item.params,
-          { timeoutMs: 1500, keepalive: item.stop });
+          // The first frame may wait for old cleanup and fresh stop samples.
+          // Later refreshes only renew an already admitted controller.
+          { timeoutMs: opening ? 10000 : 1500, keepalive: item.stop });
+        // Sequence rejection of an older refresh is transport bookkeeping,
+        // not the current gesture's outcome. Both joystick and board controls
+        // must keep the newer accepted stream running.
+        if(result?.result==='accepted' && result.ignored && result.reason==='superseded_velocity')return;
         item.report(result);
+      } catch(error) {
+        item.report({result:error.name==='AbortError'?'timeout':'error',error:error.message});
       } finally {
         entry.running--;
         if (item.stop) entry.stopping--;
+        if(opening)entry.pendingOpenings.delete(item.params.controller_id);
         drain();
       }
     };
     const drain = () => {
       const item=entry.opening || entry.next;
       if (!item) return;
+      // A second HTTP request can arrive before the opening frame, even when
+      // it was sent later. Stops retain their immediate extra slot.
+      if(!item.stop && entry.pendingOpenings.has(item.params.controller_id))return;
       if (entry.running >= 2 && !(item.stop && !entry.stopping)) return;
       if (entry.opening) entry.opening=null;
       else entry.next=null;

@@ -173,6 +173,36 @@ async def test_late_or_duplicate_movement_cannot_override_release(velocity_endpo
 
 
 @pytest.mark.asyncio
+async def test_out_of_order_refresh_is_distinct_from_a_retired_controller(velocity_endpoint):
+    router, robot, packets, context, _, _ = velocity_endpoint
+    req = router.VelocityRequest
+    await router.go2_velocity(req(vx=-.3, controller_id='backward', sequence=1), context)
+    await router.go2_velocity(req(vx=-.3, controller_id='backward', sequence=3), context)
+    count = packets.call_count
+    stale = await router.go2_velocity(req(vx=-.3, controller_id='backward', sequence=2), context)
+    assert stale == {'result': 'accepted', 'ignored': True, 'reason': 'superseded_velocity'}
+    assert robot._velocity_command_active and packets.call_count == count
+    await router.go2_velocity(req(controller_id='backward', sequence=4), context)
+    closed = await router.go2_velocity(req(vx=-.3, controller_id='backward', sequence=5), context)
+    assert closed['reason'] == 'velocity_controller_closed'
+    assert not robot._velocity_command_active
+
+
+@pytest.mark.asyncio
+async def test_stop_overtaking_opening_frame_retires_that_identity(velocity_endpoint):
+    router, robot, packets, context, _, check = velocity_endpoint
+    req = router.VelocityRequest
+    result = await router.go2_velocity(req(controller_id='cancelled', sequence=2), context)
+    assert result['reason'] == 'unknown_controller_stop'
+    for sequence in (1, 3):
+        late = await router.go2_velocity(req(vx=-.3, controller_id='cancelled', sequence=sequence), context)
+        assert late['reason'] == 'velocity_controller_closed'
+    packets.assert_not_called()
+    check.assert_not_called()
+    assert not robot._velocity_command_active
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('loss', ['lease', 'session'])
 async def test_http_stream_rechecks_lease_and_session_expiry(velocity_endpoint, loss):
     router, robot, packets, context, lease, _ = velocity_endpoint

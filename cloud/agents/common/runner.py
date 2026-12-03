@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import json
 import threading
 import time
 import uuid
@@ -111,6 +112,31 @@ def _model_response_details(response) -> dict:
     if type(reasoning) is int:
         counts["reasoning_tokens"] = reasoning
     return {"finish_reason": metadata.get("finish_reason"), "usage": counts or None}
+
+
+def _invalid_tool_details(response, tool_names) -> list[dict]:
+    """Diagnose LangChain's rejected calls without logging their raw payloads.
+
+    Parser errors can quote the complete arguments, and provider metadata can
+    include private reasoning. Keep only declared names and JSON error offsets;
+    LangChain remains the only parser whose output may reach execution.
+    """
+    diagnostics = []
+    for call in (getattr(response, "invalid_tool_calls", None) or [])[:16]:
+        item = {"tool": call.get("name") if call.get("name") in tool_names else "undeclared"}
+        arguments = call.get("args")
+        item["arguments_type"] = type(arguments).__name__
+        if isinstance(arguments, str):
+            item["arguments_chars"] = len(arguments)
+            try:
+                json.loads(arguments)
+            except json.JSONDecodeError as exc:
+                item.update(parser_error=exc.msg, line=exc.lineno,
+                            column=exc.colno, position=exc.pos)
+            except (ValueError, RecursionError) as exc:
+                item["parser_error"] = type(exc).__name__
+        diagnostics.append(item)
+    return diagnostics
 
 
 async def invoke_blocking(callback, *args, **kwargs):
@@ -324,6 +350,9 @@ async def run_role_graph(
             current.status, current.response = "error", "模型回复未完整生成，未执行新动作。"
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
         if getattr(response, "invalid_tool_calls", None):
+            emit("model.error", turn=turns, error="ModelInvalidToolCalls", **details,
+                 invalid_tool_calls=_invalid_tool_details(response, tool_schemas),
+                 message="模型返回的工具调用参数无法解析，未执行本轮工具调用。")
             current.status, current.response = "error", "工具调用格式无效，未执行新动作。"
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
         if not calls:

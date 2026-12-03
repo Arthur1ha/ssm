@@ -45,9 +45,9 @@ if [[ "$view_id" != latest && ! "$view_id" =~ ^[A-Za-z0-9_-]+$ ]]; then
     exit 2
 fi
 if [[ "$view_id" == latest ]]; then
-    trace_command="make -C '$ssm_dir' task-trace"
+    trace_command="make -C '$ssm_dir' trace-task FOLLOW=1"
 else
-    trace_command="make -C '$ssm_dir' task-trace ID='$view_id'"
+    trace_command="make -C '$ssm_dir' trace-task FOLLOW=1 ID='$view_id'"
 fi
 
 if has_window session_trace; then

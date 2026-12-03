@@ -1,7 +1,10 @@
 /* Presentation-only regression: no API, model, runtime data or device calls. */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const code=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8').split('/* One behavior editor')[0];
+const code=fs.readFileSync('app/src/utils/behaviorLayout.js','utf8')+'\n'+fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8').split('/* One behavior editor')[0];
 const context=vm.createContext({});vm.runInContext(code,context);
+// ELK uses realm-local Array checks; instantiate its graph adapter in Node's
+// realm rather than passing graph objects across a VM boundary.
+const autoEngine=new Function('ELK',code+';return {auto:behaviorBoardAutoLayout,layout:behaviorBoardLayout};')(require('../app/vendor/elk.bundled.js'));
 const layout=(graph,sizes,cache)=>context.behaviorBoardLayout(graph,sizes,cache);
 const clone=value=>JSON.parse(JSON.stringify(value));
 const graph={nodes:[{id:'a',x:200,y:200},{id:'b',x:650,y:200},{id:'c',x:650,y:550},{id:'d',x:1050,y:550}],
@@ -146,3 +149,96 @@ const sharedEdit=context.behaviorBoardUpdateDefinition({...shared,kind:'base',ma
 assert.equal(sharedEdit.edges[0].source,'on','Teaching edits choose their exact declared source.');
 assert.equal(sharedEdit.edges[0].sources,undefined);
 assert.deepEqual(clone(sharedEdit.edges[0].controlOriginal.sources),['off','on','blink']);
+
+
+(async()=>{
+  const plain=context.behaviorBoardRoute({x:0,y:0},{x:100,y:0},[]);
+  assert(plain.every(point=>point.y===0),'An unobstructed ordinary transition takes the direct line');
+  const input={kind:'base',dirty:false,materials:[],nodes:[
+    {id:'start',x:0,y:0},{id:'end',x:0,y:0},{id:'branch',x:0,y:0}],edges:[
+    {id:'forward',source:'start',target:'end'},
+    {id:'reverse',source:'end',target:'start'},
+    {id:'parallel',source:'start',target:'end'},
+    {id:'branching',source:'start',target:'branch'},
+    {id:'loop',source:'start',target:'start'}],links:[]};
+  const measured=Object.fromEntries(input.edges.map(edge=>[edge.id,{width:180,height:42}]));
+  const original=clone(input),arranged=await autoEngine.auto(input,measured);
+  assert.deepEqual(input,original,'ELK arrangement does not mutate the editable graph');
+  assert.deepEqual(clone(arranged.graph.nodes.map(node=>node.id)),input.nodes.map(node=>node.id));
+  assert.deepEqual(clone(arranged.graph.edges.map(edge=>[edge.id,edge.source,edge.target])),
+    input.edges.map(edge=>[edge.id,edge.source,edge.target]),'Arrangement preserves logical transitions');
+  assert(arranged.graph.nodes.every(node=>node.x%20===0 && node.y%20===0),'ELK state centers align to the 20px grid');
+  const routes=autoEngine.layout(arranged.graph,measured,arranged.cache);
+  assert(routes.every(edge=>!edge.blocked && edge.paths.length===2),'Every arranged transition has complete input/output routes');
+  const boxes=[...arranged.graph.nodes.map(node=>({id:node.id,x:node.x-55,y:node.y-24,width:110,height:48})),...routes];
+  const intersects=(a,b)=>a.x<b.x+b.width && a.x+a.width>b.x && a.y<b.y+b.height && a.y+a.height>b.y;
+  for(let index=0;index<boxes.length;index++)for(const other of boxes.slice(index+1))
+    assert(!intersects(boxes[index],other),`Arrangement reserves node and label space: ${boxes[index].id}/${other.id}`);
+  const byId=Object.fromEntries(routes.map(edge=>[edge.id,edge]));
+  assert.notEqual(byId.forward.sourcePort,byId.reverse.targetPort,'Reciprocal transitions use different sides at their shared endpoint');
+  const siblings=routes.filter(edge=>['forward','parallel','branching'].includes(edge.id));
+  assert.equal(new Set(siblings.map(edge=>edge.sourcePort+':'+edge.sourceOffset)).size,siblings.length,
+    'Multiple outgoing transitions receive distinct connection slots');
+  assert.equal(new Set(siblings.map(edge=>edge.x+':'+edge.y)).size,siblings.length,'Outgoing labels occupy distinct layers');
+  const loop=byId.loop,node=arranged.graph.nodes.find(node=>node.id==='start');
+  assert.notEqual(loop.sourcePort+':'+loop.sourceOffset,loop.targetPort+':'+loop.targetOffset,'A self loop has separate entry and exit slots');
+  for(const key of ['loop:0','loop:1']){const points=arranged.cache.routes.get(key).points;
+    assert(points.slice(1).every((point,index)=>!context.behaviorBoardSegmentBlocked(points[index],point,[{x:node.x-55,y:node.y-24,width:110,height:48}])),
+      'Self-loop paths stay outside the state interior');}
+  assert(loop.routePoints.some(point=>point.x<node.x-55 || point.x>node.x+55 || point.y<node.y-24 || point.y>node.y+24),
+    'The self loop returns around the outside of its state');
+  for(const [id,row] of arranged.cache.routes)if(!id.startsWith('slot:') && row.points)
+    assert(row.points.slice(1).every((point,index)=>point.x===row.points[index].x || point.y===row.points[index].y),
+      `All route segments are orthogonal: ${id}`);
+  const hub={kind:'base',dirty:false,materials:[],nodes:['standing','lying','sitting','moving'].map((value,index)=>({id:value,field:'body_state',value,x:index*100,y:0})),
+    edges:[{id:'lie',source:'standing',target:'lying'},{id:'rise',source:'lying',target:'standing'},
+      {id:'sit',source:'standing',target:'sitting'},{id:'stand',source:'sitting',target:'standing'},
+      {id:'move',source:'standing',target:'moving'},{id:'gesture',source:'standing',target:'standing'}],
+    links:[{id:'stopped',source:'moving',target:'standing'}]};
+  const hubSizes=Object.fromEntries(hub.edges.map(edge=>[edge.id,{width:200,height:42}]));
+  const hubLayout=await autoEngine.auto(hub,hubSizes,150,80),states=Object.fromEntries(hubLayout.graph.nodes.map(node=>[node.value,node]));
+  assert(states.lying.x<states.standing.x && states.sitting.x>states.standing.x,'Go2 centers standing between lying and sitting');
+  assert.equal(states.lying.y,states.standing.y);assert.equal(states.sitting.y,states.standing.y);
+  assert.equal(states.moving.x,states.standing.x);assert(states.moving.y>states.standing.y,'Moving stays below the standing hub');
+  const hubRoutes=autoEngine.layout(hubLayout.graph,hubSizes,hubLayout.cache,150,80);
+  assert(hubRoutes.every(edge=>!edge.blocked),'The centered arrangement retains every command and feedback route');
+  assert(hubRoutes.find(edge=>edge.id==='gesture').y+42<states.standing.y-40,'The self-loop label occupies space above standing');
+  const renamedHub={...hub,nodes:hub.nodes.map((node,index)=>({...node,field:'declared_phase',value:'phase_'+index}))};
+  const renamedLayout=await autoEngine.auto(renamedHub,hubSizes,150,80);
+  assert.deepEqual(clone(renamedLayout.graph.nodes.map(({id,x,y})=>({id,x,y}))),clone(hubLayout.graph.nodes.map(({id,x,y})=>({id,x,y}))),
+    'Hub placement follows graph topology and remains unchanged when device-specific state values are renamed');
+  const lampStates=['off','on','blinking'];
+  const ordered={kind:'base',dirty:false,materials:[],nodes:lampStates.map(id=>({id,field:'ism',value:id.toUpperCase(),x:0,y:0})),
+    edges:lampStates.flatMap(source=>lampStates.map(target=>({id:source+'_'+target,source,target}))),links:[]};
+  const orderedSizes=Object.fromEntries(ordered.edges.map(edge=>[edge.id,{width:140,height:30}]));
+  const orderedLayout=await autoEngine.auto(ordered,orderedSizes,150,80);
+  const orderedRoutes=autoEngine.layout(orderedLayout.graph,orderedSizes,orderedLayout.cache,150,80);
+  assert.equal(orderedLayout.graph.edges.length,9,'Every ordered lamp state pair remains a separate transition');
+  assert(orderedRoutes.every(edge=>!edge.blocked && edge.paths.length===2),'The same layout engine gives all nine lamp pairs complete routes');
+  const grouped=await autoEngine.auto(shared,{steady:{width:550,height:42}});
+  const groupedPaths=autoEngine.layout(grouped.graph,{steady:{width:550,height:42}},grouped.cache);
+  assert.equal(groupedPaths[0].sourceBranches.length,3,'ELK retains every legacy grouped input');
+  assert.equal(groupedPaths[0].paths.length,4,'ELK renders each grouped input and the real output');
+  assert(!groupedPaths[0].blocked,'Legacy grouped routing remains complete after arrangement');
+  console.log('PASS: ELK grid alignment, reserved label/node space, reciprocal sides, outgoing slots, perimeter loops and orthogonal paths.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// Perimeter attachments are normalized points, independent of automatic slots.
+const anchoredNode={id:'anchor',x:300,y:200};
+const firstBoundary=context.behaviorBoardBoundaryAnchor(anchoredNode,{x:278,y:176});
+const secondBoundary=context.behaviorBoardBoundaryAnchor(anchoredNode,{x:324,y:176});
+assert.equal(firstBoundary.side,'top');assert.equal(secondBoundary.side,'top');
+assert.notDeepEqual(clone(firstBoundary.anchor),clone(secondBoundary.anchor),'Two positions along the same edge remain distinct attachment locations');
+assert.deepEqual(clone(context.behaviorBoardAnchorPoint(anchoredNode,firstBoundary.anchor)),{x:278,y:176});
+const anchoredGraph={nodes:[anchoredNode,{id:'far',x:900,y:360}],edges:[
+  {id:'anchored',source:'anchor',target:'far',sourcePort:'top',sourceAnchor:firstBoundary.anchor,targetPort:'left',targetAnchor:{x:0,y:.7},position:{x:500,y:100}},
+  {id:'anchored2',source:'anchor',target:'far',sourcePort:'top',sourceAnchor:secondBoundary.anchor,targetPort:'left',targetAnchor:{x:0,y:.3},position:{x:500,y:230}}]};
+const anchoredSizes={anchored:{width:180,height:42},anchored2:{width:180,height:42}},anchoredCache={},anchored=layout(anchoredGraph,anchoredSizes,anchoredCache);
+assert(anchored.every(edge=>!edge.blocked),'Arbitrary non-midpoint attachments have complete routes');
+assert.deepEqual(clone(anchoredCache.routes.get('anchored:0').points[0]),{x:278,y:176},'The route begins at the exact chosen boundary point');
+const movedAnchor={...anchoredGraph,nodes:anchoredGraph.nodes.map(node=>node.id==='anchor'?{...node,x:340,y:220}:node)};
+assert.deepEqual(clone(anchoredCache.routes.get('anchored2:0').points[0]),{x:324,y:176},'A sibling route keeps its own non-midpoint attachment');
+layout(movedAnchor,anchoredSizes,anchoredCache);
+assert.deepEqual(clone(anchoredCache.routes.get('anchored:0').points[0]),{x:318,y:196},'Dragging preserves the normalized perimeter attachment');
+console.log('PASS: arbitrary perimeter points stay distinct, route exactly and follow their dragged state.');

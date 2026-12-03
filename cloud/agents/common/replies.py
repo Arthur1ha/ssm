@@ -171,9 +171,16 @@ def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
         prefix = "部分操作已有成功回执，其余未完成。" if completed else "本次请求未完成。"
         return prefix + (f"执行反馈：{public_reply_text(reason[:160], diagnostic=True)}" if isinstance(reason, str) and reason else "")
     if status == "error" and results and all(step_kind(step) == "query" for step, _ in results):
+        # These are fixed runtime diagnoses, never provider prose or model
+        # claims. Keep the actual failure when summarizing a successful query.
+        diagnosis = run.response if run.response in {
+            "工具调用格式无效，未执行新动作。", "模型返回空内容，未执行新动作。",
+            "模型回复格式无效，未执行新动作。", "模型回复未完整生成，未执行新动作。",
+            "暂时无法可靠理解下一步；已执行的动作不会重发。",
+        } else "后续处理未完成。"
         if any(step.get("tool") == "list_training" for step, _ in results):
-            return "已查询当前事件，但后续处理未完成；本次没有新增或修改事件。"
-        return "查询已返回，但后续处理未完成；本次未执行新的操作。"
+            return "已查询当前事件，但" + diagnosis + "本次没有新增或修改事件。"
+        return "查询已返回，但" + diagnosis + "本次未执行新的操作。"
     kinds = {step_kind(step) for step, result in results if result.get("result") in SUCCESS}
     if "training_proposal" in kinds:
         return "教导草案已生成，请核对后确认；尚未执行物理动作。"

@@ -24,10 +24,14 @@ function stateMachineSummary(machine, state = {}) {
     .map(region => stateRegionLabel(region, state)).filter(label => label !== '未启用').join(' · ')
     || '状态待同步';
 }
+function stateActionStopsMotion(region, transition) {
+  return !!transition?.action && (region?.transitions || [])
+    .some(edge => edge.velocity_control?.stop_action === transition.action);
+}
 function stateActionReason(machine, region, transition, state, { offline, busy, actor, stale } = {}) {
   if (offline) return '请先连接设备';
   if (transition.required_actor && transition.required_actor !== actor) return '需要管理员操作';
-  if (transition.safety) return '';
+  if (transition.safety || stateActionStopsMotion(region, transition)) return '';
   if (stale) return '状态连接正在恢复，等待最新状态';
   if (busy) return '正在等待本次执行结果';
   // The preparation pose has different entry commands for different source
@@ -187,5 +191,5 @@ function stateBoardTopology(machine, state = {}, visibleTransitionIds = new Set(
   return {nodes,edges};
 }
 Object.assign(window, { stateMachineRegions, primaryStateRegion, stateRegionActive, stateRegionLabel,
-  stateMachineSummary, stateActionReason, stateActionVisible, stateWidgetEnabled, stateNodeControl, stateBoardTopology,
+  stateMachineSummary, stateActionStopsMotion, stateActionReason, stateActionVisible, stateWidgetEnabled, stateNodeControl, stateBoardTopology,
   stateGraphLinks, stateLinkDirection, stateTransitionLabel, stateCommandFeedback, stateGraphDimensions });

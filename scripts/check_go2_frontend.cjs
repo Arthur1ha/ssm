@@ -159,7 +159,7 @@ async function checkInteractions() {
   const hooks=[],calls=[],requests=[],sources=[],listeners=new Map();let index=0,effects=[];
   const training={catalog:{hash:'current',transitions:[]},records:[],proposals:[],proposal:null,
     resetVersion:0,activities:{},confirm(){},cancel(){},
-    async proposeDraft(payload){calls.push({kind:'proposal',payload});return training.proposals[0] || {proposal_id:'board-proposal'};}};
+    async saveDraft(payload){calls.push({kind:'save',payload});return training.records[0] || training.proposals[0]?.after;}};
   const React={Fragment:Symbol('Fragment'),createElement:(type,props,...children)=>({type,props:{...props,children}}),
     useState(initial){const slot=index++;if(!(slot in hooks))hooks[slot]=typeof initial==='function' ? initial() : initial;
       return [hooks[slot],next=>{hooks[slot]=typeof next==='function' ? next(hooks[slot]) : next;}];},
@@ -246,7 +246,8 @@ async function checkInteractions() {
   const record={unit_id:'go2',teaching_id:'saved-rule',revision:2,desired_status:'enabled',name:'已保存行为',definition};
   training.proposals=[{unit_id:'go2',proposal_id:'confirmed-board',teaching_id:record.teaching_id,
     confirmed:true,after:record,expected_revision:1}];
-  await board(render()).props.onPropose({definition,name:'新草案'});tree=render();
+  training.records=[record];
+  await board(render()).props.onSave({definition,name:'新草案'});tree=render();
   assert.equal(board(tree).props.proposal,null,'A confirmed proposal remained editable as a new proposal');
   assert.equal(board(tree).props.record.revision,2,'The saved server revision was lost after confirmation');
   training.records=[record];render();

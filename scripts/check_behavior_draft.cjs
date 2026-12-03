@@ -103,8 +103,8 @@ assert(observations.every(link=>link.readOnly && !link.definition && !link.contr
   'Passive links cannot acquire executable definitions or action choices.');
 assert(!observations.some(edge=>edge.observationTransition.trigger==='motion_observed'),
   'The existing movement command already explains standing to moving; no duplicate feedback component is needed.');
-assert(observations.some(edge=>edge.observationTransition.trigger==='motion_stationary'
-  && nodeValue(edge.source)==='moving' && nodeValue(edge.target)==='standing'));
+assert(!observations.some(edge=>edge.observationTransition.trigger==='motion_stationary'),
+  'The explicit StopMove command represents the return without a duplicate passive line.');
 assert(observations.every(link=>B.edgePayload(link,catalog).readOnly && !B.edgePayload(link,catalog).definition),
   'Passive feedback cannot be dispatched or saved as teaching actions.');
 const finiteCommands=controls.filter(choice=>choice.controlTransition.completion_state==='standing'
@@ -127,8 +127,15 @@ assert.deepEqual(nativeMotion.controlParams,{direction:'forward',speed:.3});
 assert.deepEqual(nativeMotion.controlSpec.params_schema,nativeMotion.controlTransition.velocity_control.params_schema);
 assert(nativeMotion.alternatives.some(choice=>choice.controlTransition.action==='MOVE' && choice.definition));
 assert(nativeMotion.alternatives.some(choice=>choice.controlTransition.action==='NAVIGATE' && choice.definition));
-assert(initial.links.some(link=>nodeValue(link.source)==='moving' && nodeValue(link.target)==='standing'),
-  'Only real stop feedback projects movement back to standing.');
+const nativeStop=initial.edges.find(edge=>nodeValue(edge.source)==='moving' && nodeValue(edge.target)==='standing');
+assert.equal(nativeStop.controlTransition.action,'StopMove','Movement has a clickable native stop on the return to standing.');
+assert.equal(nativeStop.controlTransition.trigger,'StopMove');
+assert.equal(nativeStop.label,'停止移动');
+assert.equal(nativeStop.definition,null,'Native stopping never enters a teaching Graph.');
+assert.deepEqual(nativeStop.controlParams,{});
+assert(noCatalog.edges.some(edge=>edge.controlTransition.action==='StopMove'
+  && edge.controlTransition.src==='moving' && edge.controlTransition.dst==='standing'),
+  'Stopping remains available while the teaching catalog loads.');
 assert(!initial.edges.some(edge=>edge.source===moving.id && edge.target===moving.id));
 assert(region.transitions.some(raw=>raw.action==='EnterMoveControl') && region.transitions.some(raw=>raw.action==='StopMove'),
   'Board filtering cannot remove original preparation or stopping declarations.');
@@ -194,6 +201,19 @@ assert.equal(positioned.nodes[0].x,motionGraph.nodes[0].x+15);
 assert.deepEqual(positioned.edges[0].position,{x:75,y:125});
 assert.equal(positioned.edges[0].sourcePort,'bottom');
 assert.deepEqual(positioned.edges[0].definition,moveDefinition,'Presentation coordinates cannot change executable steps.');
+const freeAnchors={sourceAnchor:{x:0.23,y:0},targetAnchor:{x:1,y:0.71},inputSide:'top',outputSide:'bottom'};
+const anchored=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:{...layout,
+  edges:[{...layout.edges[0],...freeAnchors}]}});
+for(const [key,value] of Object.entries(freeAnchors))assert.deepEqual(anchored.edges[0][key],value,
+  'Saved perimeter connection positions and vertical card sides restore exactly');
+assert.deepEqual(anchored.edges[0].definition,moveDefinition,'Free connection positions remain presentation metadata.');
+for(const invalid of [{x:0.4,y:0.6},{x:0,y:1.01},{x:-0.01,y:0},{x:NaN,y:0},{x:1,y:Infinity},
+  {x:'0',y:0.7},{x:false,y:0.7},{x:0,y:0.7,actor:'admin'}]){
+  const rejected=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:{...layout,
+    edges:[{id:'behavior_main',sourceAnchor:invalid,targetAnchor:invalid}]}});
+  assert.equal(rejected.edges[0].sourceAnchor,undefined,'Invalid perimeter anchors never enter the displayed graph');
+  assert.equal(rejected.edges[0].targetAnchor,undefined);
+}
 const tampered=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:{nodes:[{...layout.nodes[0],value:'invented',x:NaN,y:0}],
   edges:[{id:'behavior_main',sourcePort:'invented',position:{x:Infinity,y:0}}]}});
 assert.equal(tampered.nodes[0].x,motionGraph.nodes[0].x);
@@ -255,17 +275,23 @@ assert.deepEqual(lampBase.links.map(link=>link.observationTransition.id).sort(),
     && !lampBase.edges.some(edge=>(edge.sources || [edge.source]).some(id=>lampBase.nodes.find(node=>node.id===id)?.value===raw.src)
       && lampBase.nodes.find(node=>node.id===edge.target)?.value===raw.dst)).map(raw=>raw.id).sort(),
   'Lamp return observations do not duplicate directions already represented by a command.');
-assert.equal(lampBase.edges.length,3,'The shared base controls contain exactly three action blocks.');
+assert.equal(lampBase.edges.length,9,'The common base graph retains all nine directed state pairs.');
+assert.equal(new Set(lampBase.edges.map(edge=>edge.source+':'+edge.target)).size,9,
+  'Lamp commands use the same exact source/target grouping as every base state machine.');
 const lampChoices=lampBase.edges.flatMap(edge=>edge.alternatives || []);
 assert.deepEqual([...new Set(lampChoices.map(choice=>choice.controlSpec.action))].sort(),['SET_STEADY','TURN_OFF','BLINK'].sort());
 for(const group of lampBase.edges) {
-  assert.equal(group.sources.length,3,'Each action retains every declared state source.');
+  const source=lampBase.nodes.find(node=>node.id===group.source),target=lampBase.nodes.find(node=>node.id===group.target);
+  assert.equal(group.sources,undefined,'A directed state pair has one explicit source.');
   assert.equal(new Set(group.alternatives.map(choice=>choice.controlSpec.action)).size,1);
-  for(const value of ['OFF','ON','BLINKING'])assert.equal(B.baseControlChoice(group,{ism:value}).controlTransition.src,value);
-  assert.equal(B.baseControlChoice(group,{}),undefined,'Missing telemetry cannot choose a source.');
+  for(const value of ['OFF','ON','BLINKING'])assert.equal(B.baseControlChoice(group,{ism:value}).controlTransition.src,source.value,
+    'Telemetry cannot change the identity of an explicit directed transition.');
+  assert.equal(B.baseControlChoice(group,{}).controlTransition.src,source.value);
   for(const choice of group.alternatives) {
-    assert(group.sources.some(id=>lampBase.nodes.find(node=>node.id===id).value===choice.controlSpec.src));
-    assert.equal(lampBase.nodes.find(node=>node.id===group.target).value,choice.controlSpec.dst);
+    assert.equal(source.value,choice.controlSpec.src);
+    assert.equal(target.value,choice.controlSpec.dst);
+    assert.equal(choice.controlTransition.src,source.value);
+    assert.equal(choice.controlTransition.dst,target.value);
   }
 }
 const steady=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='SET_STEADY');

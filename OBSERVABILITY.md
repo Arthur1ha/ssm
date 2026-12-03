@@ -60,7 +60,7 @@
 
 配送雷达关联通过 `vision.lidar` 的 `phase=cargo_foreground_association` 记录目标框、匹配结果和点簇筛选诊断；`cargo_geometry/cargo_delivery_geometry` 的 `vision.model` 解析事件保留实际货物／目的地字段。`cargo_returns_unavailable` 只能证明本次无法可靠分离货物，具体原因须核对 `association_diagnostics`，不能仅凭错误码断言过薄、太远或硬件故障。消息发送失败与活动加入结果分别展示。
 
-`make logs` 的最新会话和 `make task-trace` 默认追踪识别浏览器页作用域 `chat_` 和登录作用域 `ses_`，排除命名测试样本及 system 日志。`make trace-task ID=<session_id>`、`ID=<trace_id>` 仍支持明确查询，附加 `FOLLOW=1` 可固定目标并追踪新事件，避免新页切换排查目标。CLI 回归使用临时日志，不连接设备。
+`make logs` 的最新会话和 `make trace-task FOLLOW=1` 默认追踪识别浏览器页作用域 `chat_` 和登录作用域 `ses_`，排除命名测试样本及 system 日志。`make trace-task ID=<session_id>`、`ID=<trace_id>` 支持明确查询，附加 `FOLLOW=1` 可固定目标并追踪新事件，避免新页切换排查目标。`AGENT_ID=esp32_desk_led` / `AGENT_ID=go2` 按执行者筛选所有会话，分别对应 tmux 的 `esp32-log` / `go2-log`；API 接收的手动控灯回执以 `api device.result` 记录，目标由 `target_unit_id` 标识。CLI 回归使用临时日志，不连接设备。
 
 以下是改造前的历史基线，不表示当前运行入口或本次验收结果。
 

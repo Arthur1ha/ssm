@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="styles/behavior-materials.css">
   <link rel="stylesheet" href="styles/device-workspace.css">
   <link rel="stylesheet" href="styles/teaching-library.css">
+  <link rel="stylesheet" href="styles/desktop-settings.css">
   <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
@@ -34,6 +35,8 @@
   <!-- Plain JS globals (load before React) -->
   <script src="src/utils/stateMachine.js"></script>
   <script src="src/utils/behaviorDraft.js"></script>
+  <script src="vendor/elk.bundled.js"></script>
+  <script src="src/utils/behaviorLayout.js"></script>
   <script src="src/utils/agentMeta.js"></script>
   <script src="src/utils/color.js"></script>
   <script src="src/utils/stateSnapshot.js"></script>
@@ -81,6 +84,7 @@
   <script type="text/babel" src="src/pages/FsmGraph.jsx"></script>
   <script type="text/babel" src="src/pages/HierarchicalFsmBoard.jsx"></script>
   <script type="text/babel" src="src/components/BehaviorMaterials.jsx"></script>
+  <script type="text/babel" src="src/components/BehaviorBoardVisuals.jsx"></script>
   <script type="text/babel" src="src/components/BehaviorWorkspace.jsx"></script>
   <script type="text/babel" src="src/components/AgentPersonalitySettings.jsx"></script>
   <script type="text/babel" src="src/components/Go2AssetsDrawer.jsx"></script>

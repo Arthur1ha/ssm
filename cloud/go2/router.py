@@ -510,10 +510,15 @@ async def go2_velocity(req: VelocityRequest, context: ExecutionContext = Depends
         del _velocity_sequences[expired]
     controller = _velocity_sequences.get(key)
     if controller is None:
+        if not any((req.vx, req.vy, req.vyaw)):
+            if len(_velocity_sequences) >= 1024:
+                raise HTTPException(status_code=429, detail='too many active controllers')
+            _velocity_sequences[key] = VelocityController(
+                context.goal_revision, context.expires_at, False,
+                sequence=req.sequence, closed=True)
+            return {'result': 'accepted', 'ignored': True, 'reason': 'unknown_controller_stop'}
         if req.sequence != 1:
             raise HTTPException(status_code=409, detail='controller_not_current')
-        if not any((req.vx, req.vy, req.vyaw)):
-            return {'result': 'accepted', 'ignored': True, 'reason': 'unknown_controller_stop'}
         if len(_velocity_sequences) >= 1024:
             raise HTTPException(status_code=429, detail='too many active controllers')
         controller = VelocityController(context.goal_revision, context.expires_at,
@@ -523,7 +528,9 @@ async def go2_velocity(req: VelocityRequest, context: ExecutionContext = Depends
         validate_execution_context(context)
         if controller.goal_revision != context.goal_revision:
             raise HTTPException(status_code=409, detail='controller_goal_mismatch')
-        if controller.closed or req.sequence <= controller.sequence:
+        if controller.closed:
+            return {'result': 'accepted', 'ignored': True, 'reason': 'velocity_controller_closed'}
+        if req.sequence <= controller.sequence:
             return {'result': 'accepted', 'ignored': True, 'reason': 'superseded_velocity'}
         if not controller.prepared:
             result = await prepare_user_goal(context, manual_control=controller.manual_control)

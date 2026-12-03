@@ -7,6 +7,16 @@ function Go2AssetsDrawer({ open, onClose }) {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(null);
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  const [section, setSection] = useState('profile');
+
+  useEffect(() => {
+    const viewport = window.matchMedia('(min-width: 1024px)');
+    const update = () => setDesktop(viewport.matches);
+    update();
+    viewport.addEventListener('change', update);
+    return () => viewport.removeEventListener('change', update);
+  }, []);
 
   const loadAssets = useCallback(async () => {
     setLoading(true);
@@ -80,7 +90,7 @@ function Go2AssetsDrawer({ open, onClose }) {
   return (
     <>
       <div className={`drawer-mask ${open ? 'is-open' : ''}`} onClick={onClose}/>
-      <aside className={`management-dialog space-drawer go2-assets-drawer ${open ? 'is-open' : ''}`} aria-hidden={!open} inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }}
+      <aside className={`management-dialog space-drawer go2-assets-drawer ${open ? 'is-open' : ''}`} data-settings-workspace="go2" aria-hidden={!open} inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }}
         role="dialog" aria-modal="true" aria-labelledby="go2-assets-title">
         <header className="space-drawer__header">
           <div><h2 id="go2-assets-title">{getAgentDisplayName('go2')}管理</h2></div>
@@ -94,12 +104,18 @@ function Go2AssetsDrawer({ open, onClose }) {
             </button>
           </div>
         </header>
+        {desktop && <nav className="desktop-settings-nav" aria-label="Go2 管理分类">
+          {[['profile', '人格与特质'], ['locations', '命名地点'], ['memory', '记忆']].map(([id, label]) =>
+            <button key={id} type="button" aria-pressed={section === id} aria-controls={`go2-settings-${id}`}
+              onClick={() => setSection(id)}>{label}</button>)}
+        </nav>}
         <div className="space-drawer__body" aria-busy={loading}>
-          <section className="asset-section agent-management-profile">
+          <section id="go2-settings-profile" className="asset-section agent-management-profile" data-settings-section="profile" data-settings-active={section === 'profile'}>
+            {desktop && <div className="asset-section__heading"><h3>人格与特质</h3></div>}
             <p className="agent-management-intro">观察周围，陪伴互动，探索空间。</p>
             <AgentPersonalitySettings agentId="go2" active={open}/>
           </section>
-          <section className="asset-section agent-management-locations">
+          <section id="go2-settings-locations" className="asset-section agent-management-locations" data-settings-section="locations" data-settings-active={section === 'locations'}>
             <div className="asset-section__heading">
               <div><h3>命名地点</h3></div>
               <span>{locations.length}</span>
@@ -137,7 +153,7 @@ function Go2AssetsDrawer({ open, onClose }) {
             {feedback('set-home')}
           </section>
 
-          <section className="asset-section asset-section--memory">
+          <section id="go2-settings-memory" className="asset-section asset-section--memory" data-settings-section="memory" data-settings-active={section === 'memory'}>
             <div className="asset-section__heading">
               <div><h3>记忆</h3></div>
             </div>

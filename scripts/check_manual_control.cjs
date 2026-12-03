@@ -85,23 +85,22 @@ async function checkTransport() {
   ui.bus.command = (_unit,_action,params,options) => new Promise(resolve=>pending.push({params,options,resolve}));
   const move = vx=>ui.bus.velocity('go2','velocity',{vx,vy:0,vyaw:0},()=>{});
   move(.1); move(.2); move(.3); move(.4);
-  assert.equal(pending.length,2,'Slow HTTP caused an unbounded queue of movement writes');
+  assert.equal(pending.length,1,'Only the opening frame may be in flight before controller admission');
   move(0);
-  assert.equal(pending.length,3,'Release was blocked behind in-flight movement');
-  assert.equal(pending[2].params.sequence,5);
-  assert.equal(pending[2].options.keepalive,true,'Release should survive a page navigation');
-  assert.equal(pending[0].options.timeoutMs,1500);
-  assert.equal(pending[0].params.controller_id,pending[2].params.controller_id);
+  assert.equal(pending.length,2,'Release was blocked behind in-flight movement');
+  assert.equal(pending[1].params.sequence,5);
+  assert.equal(pending[1].options.keepalive,true,'Release should survive a page navigation');
+  assert.equal(pending[0].options.timeoutMs,10000,'Opening must allow old cleanup and fresh stop proof');
+  assert.equal(pending[0].params.controller_id,pending[1].params.controller_id);
   pending[0].resolve({result:'accepted'});
   pending[1].resolve({result:'accepted'});
-  pending[2].resolve({result:'accepted'});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(pending.length,3,'Queued movement was replayed after release');
+  assert.equal(pending.length,2,'Queued movement was replayed after release');
   move(.2);
-  assert.equal(pending[3].params.sequence,1,'A new gesture must start its own ordering sequence');
-  assert.notEqual(pending[3].params.controller_id,pending[2].params.controller_id,
+  assert.equal(pending[2].params.sequence,1,'A new gesture must start its own ordering sequence');
+  assert.notEqual(pending[2].params.controller_id,pending[1].params.controller_id,
     'A new gesture must not inherit an old goal identity');
-  pending[3].resolve({result:'accepted'});
+  pending[2].resolve({result:'accepted'});
   await new Promise(resolve=>setImmediate(resolve));
   // Pending samples are coalesced to the newest complete pair of stick values.
   move(.1); move(.2); move(.3); move(.4);

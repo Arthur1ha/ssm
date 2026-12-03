@@ -11,6 +11,10 @@ from cloud.agents.common.training.policy import definition_transition_ids
 logger = logging.getLogger(__name__)
 
 TEACHING_GUIDANCE = (
+    "training_selection 仅表示界面当前查看的教导或草案，不代表本轮必须修改它。"
+    "根据用户本轮原话和对话判断：独立的新约定用 create，保留已有教导；"
+    "明确修改原约定才用 update 并引用确切 teaching_id/base_revision，"
+    "修改待确认草案须显式提供 supersedes_proposal_id。不得为绕过工具校验改写无关教导。"
     "长期教导先读取 list_training 的当前能力目录：动作不支持时如实说明暂时不会，"
     "观察条件不支持时说明目前不能自动察觉该情境；离线、忙碌或当前姿态不允许只是本次执行受限，"
     "不能说成尚无该能力。不要用相近动作或更宽的观察条件替换用户要求。"
@@ -34,6 +38,8 @@ DECISION_GUIDANCE = (TEACHING_GUIDANCE +
     "用户明确要求定时教导时使用 system.timer：daily 的 time 为 HH:mm，once 的 at 为本地 YYYY-MM-DDTHH:mm，"
     "delay 的 minutes 从确认当前版本生效时计算；timezone 默认 Asia/Shanghai。定时器由服务端触发，历史错过不补做。"
     "跨设备教导使用目录中声明的事件类型和 event_sources 的确切来源身份。"
+    "同伴动作触发的 where.action 必须是来源声明的单个精确字符串，例如 Hello；"
+    "当前单条教导不支持动作数组或 OR，不能自行缩减多动作要求。"
     "状态条件与刚发生的事件分别理解；读取共享状态或历史消息不产生新事件。"
     "动作事件的颜色、次数等限制放 trigger.where.params，不能忽略参数差异。"
     "同伴消息只在当前可信 trigger_event 下应用匹配的事件教导，不能覆盖已确认参数。"

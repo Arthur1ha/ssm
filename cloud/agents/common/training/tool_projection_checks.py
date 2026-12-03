@@ -172,12 +172,62 @@ async def test_draft_followup_preserves_exact_proposal_and_base_revision(teachin
     previous = env.draft()
     context = {'selection': {'unit_id': env.unit_id, 'proposal_id': previous['proposal_id']}}
     result = await tools.propose_training({'unit_id': env.unit_id, 'operation': 'create',
-        'name': '新的阅读参数', 'definition': env.definition}, context, env.api)
+        'name': '新的阅读参数', 'definition': env.definition,
+        'supersedes_proposal_id': previous['proposal_id']}, context, env.api)
     post, = [request for request in env.requests if request[0] == 'POST']
     assert post[2]['supersedes_proposal_id'] == previous['proposal_id']
     assert post[2]['expected_revision'] == previous['expected_revision'] == 0
     assert result['after']['definition'] == previous['after']['definition']
     assert result['teaching_id'] == previous['teaching_id']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('opened', ['record', 'proposal'])
+async def test_independent_request_can_create_while_old_teaching_is_open(teaching_api, opened):
+    env = teaching_api
+    previous = env.save() if opened == 'record' else env.draft()
+    identity = ({'teaching_id': previous['teaching_id']} if opened == 'record'
+                else {'proposal_id': previous['proposal_id']})
+    selection = {'unit_id': env.unit_id,
+                 'transition_id': env.definition['steps'][0]['transition_ids'][0], **identity}
+    baseline = service.snapshot(env.unit_id, env.session)
+    definition = {'steps': [{'transition_ids': [edge['id'] for edge in env.catalog['transitions']
+                               if edge['action'] == 'BLINK'], 'defaults': {'count': 3}}],
+                  'origins': ['user_delegated'], 'situation': '庆祝时'}
+
+    result = await tools.propose_training({'unit_id': env.unit_id, 'operation': 'create',
+        'name': '庆祝时闪三次', 'definition': definition},
+        {'selection': selection, 'source_text': '以后庆祝时闪三次'}, env.api)
+
+    post, = [request for request in env.requests if request[0] == 'POST']
+    assert post[2]['operation'] == 'create' and post[2]['expected_revision'] == 0
+    assert 'teaching_id' not in post[2] and 'supersedes_proposal_id' not in post[2]
+    assert result['teaching_id'] != previous['teaching_id']
+    after = service.snapshot(env.unit_id, env.session)
+    assert after['records'] == baseline['records']
+    for old in baseline['proposals']:
+        assert next(row for row in after['proposals'] if row['proposal_id'] == old['proposal_id']) == old
+
+
+@pytest.mark.asyncio
+async def test_explicit_update_still_checks_selected_identity_and_current_revision(teaching_api):
+    env = teaching_api
+    record = env.save()
+    selection = {'unit_id': env.unit_id, 'teaching_id': record['teaching_id'],
+                 'transition_id': env.definition['steps'][0]['transition_ids'][0]}
+    request = {'unit_id': env.unit_id, 'operation': 'update',
+               'teaching_id': 'another-teaching', 'base_revision': record['revision'],
+               'name': '阅读灯光修改', 'definition': env.definition}
+    with pytest.raises(ValueError, match='selection_teaching_mismatch'):
+        await tools.propose_training(request, {'selection': selection}, env.api)
+    request['teaching_id'] = record['teaching_id']
+    request['base_revision'] += 1
+    with pytest.raises(ValueError, match='teaching_revision_mismatch'):
+        await tools.propose_training(request, {'selection': selection}, env.api)
+    request['base_revision'] = record['revision']
+    result = await tools.propose_training(request, {'selection': selection}, env.api)
+    assert result['operation'] == 'update' and result['teaching_id'] == record['teaching_id']
+    assert result['expected_revision'] == record['revision']
 
 
 @pytest.mark.asyncio
@@ -187,6 +237,42 @@ async def test_failed_training_query_propagates_instead_of_fabricating_empty_dat
 
     with pytest.raises(tools.TrainingAPIError, match='training_storage_unavailable'):
         await tools.list_training({'unit_id': teaching_api.unit_id}, {}, unavailable)
+
+
+async def test_selection_mismatch_reports_exact_target_without_submitting_or_changing_definition(teaching_api):
+    env = teaching_api
+    selected = next(edge for edge in env.catalog['transitions'] if edge['action'] == 'TURN_OFF')
+    definition = deepcopy(env.definition)
+    context = {'selection': {'unit_id': env.unit_id, 'transition_id': selected['id']}}
+    with pytest.raises(tools.TrainingAPIError, match='selection_transition_mismatch') as caught:
+        await tools.propose_training({'unit_id': env.unit_id, 'operation': 'create',
+            'name': '阅读用紫色', 'definition': definition}, context, env.api)
+    assert caught.value.details['selected_transition'] == selected['id']
+    assert caught.value.details['selected_action'] == 'TURN_OFF'
+    assert caught.value.details['proposed_transitions'] == definition['steps'][0]['transition_ids']
+    assert definition == env.definition
+    assert not [request for request in env.requests if request[0] == 'POST']
+
+
+def test_rejected_trigger_repair_does_not_poison_the_original_retry_baseline(teaching_api):
+    env = teaching_api
+    definition = deepcopy(env.definition)
+    definition['trigger'] = {'event_id': 'sensor.sound_detected', 'where': {'detected': True}}
+    definition['origins'] = ['agent_autonomous']
+    original = {'unit_id': env.unit_id, 'operation': 'create', 'name': '听到声音就亮紫色',
+                'definition': definition}
+    wrong = deepcopy(original)
+    wrong['definition']['trigger']['where']['detected'] = False
+    attempts = [{'tool': 'propose_training', 'params': value,
+                 'result': {'result': 'rejected'}} for value in (original, wrong)]
+    with pytest.raises(ValueError, match='event_trigger_changed_on_retry'):
+        tools._preserve_event_request(wrong, attempts[:1], env.catalog)
+    # Correcting the rejected change back to the original observation is valid.
+    tools._preserve_event_request(original, attempts, env.catalog)
+    changed = deepcopy(original)
+    changed['definition']['origins'] = []
+    with pytest.raises(ValueError, match='training_scope_weakened_on_retry'):
+        tools._preserve_event_request(changed, attempts, env.catalog)
 
 
 @pytest.mark.asyncio
@@ -236,6 +322,7 @@ async def test_user_can_remove_interval_from_selected_draft_without_resetting_ot
     context = {'source_text': source,
                'selection': {'unit_id': env.unit_id, 'proposal_id': previous['proposal_id']}}
     result = await tools.propose_training({'unit_id': env.unit_id, 'operation': 'create',
-        'name': '不设间隔的阅读灯光', 'definition': {**env.definition, 'cooldown_s': None}}, context, env.api)
+        'name': '不设间隔的阅读灯光', 'definition': {**env.definition, 'cooldown_s': None},
+        'supersedes_proposal_id': previous['proposal_id']}, context, env.api)
     assert result['after']['definition']['cooldown_s'] is None
     assert result['after']['definition']['steps'] == previous['after']['definition']['steps']

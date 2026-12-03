@@ -526,7 +526,7 @@ def test_only_three_physical_actions_and_exact_source_transitions_are_declared()
     assert {action: spec["name"] for action, spec in LAMP_SKILLS.items()} == {
         "SET_STEADY": "常亮", "TURN_OFF": "关灯", "BLINK": "闪烁"}
     region = current["state_machine"]["regions"][0]
-    assert region["control_group_by"] == "action"
+    assert "control_group_by" not in region
     commands = [edge for edge in region["transitions"] if edge.get("action")]
     assert len(commands) == 9
     destinations = {"SET_STEADY": "ON", "TURN_OFF": "OFF", "BLINK": "BLINKING"}

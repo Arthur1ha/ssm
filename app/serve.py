@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 APP_DIR = os.path.dirname(__file__)
-ASSET_REF = re.compile(r'(?P<prefix>\b(?:src|href)=")(?P<path>(?:src|styles)/[^"?]+)(?P<suffix>")')
+ASSET_REF = re.compile(r'(?P<prefix>\b(?:src|href)=")(?P<path>(?:src|styles|vendor)/[^"?]+)(?P<suffix>")')
 
 
 def version_asset(match):
@@ -36,7 +36,7 @@ class PwaHandler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path.lstrip('/')
         version = parse_qs(url.query).get('v', [None])[0]
-        is_code_asset = path.startswith(('src/', 'styles/'))
+        is_code_asset = path.startswith(('src/', 'styles/', 'vendor/'))
         if is_code_asset and version:
             try:
                 current_version = str(os.stat(os.path.join(APP_DIR, path)).st_mtime_ns)

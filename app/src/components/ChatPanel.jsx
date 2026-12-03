@@ -101,10 +101,10 @@ function ChatInput({ onSend, busy, disabled, placeholder, focusKey, avatar }) {
       {avatar && <span className="chat-input__avatar">{avatar}</span>}
       <div className="chat-input__field" style={{
         display: 'flex', alignItems: 'center', gap: 8,
-        padding: '6px 6px 6px 16px',
+        padding: 'var(--chat-field-padding, 6px 6px 6px 16px)',
         background: 'rgba(30,29,38,0.95)',
         border: '1px solid var(--color-border)',
-        borderRadius: 999,
+        borderRadius: 'var(--chat-field-radius, 999px)',
       }}>
         <textarea
           {...ssmInputAttributes.chat}
@@ -136,7 +136,7 @@ function ChatInput({ onSend, busy, disabled, placeholder, focusKey, avatar }) {
           onClick={handleSend}
           disabled={!input.trim() || unavailable}
           style={{
-            width: 38, height: 38, borderRadius: 999, flexShrink: 0,
+            width: 'var(--chat-send-size, 38px)', height: 'var(--chat-send-size, 38px)', borderRadius: 999, flexShrink: 0,
             background: input.trim() && !unavailable ? 'var(--color-accent)' : 'var(--color-surface-2)',
             color:      input.trim() && !unavailable ? 'var(--color-bg)' : 'var(--color-text-dim)',
             border: 'none',

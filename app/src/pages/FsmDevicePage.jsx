@@ -63,11 +63,12 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     const transitionId=(selected?.definition || selected?.after?.definition)?.steps?.[0]?.transition_ids?.[0];
     setWorkspaceTarget(navigation.kind==='record' ? {teaching_id:navigation.id}
       : navigation.kind==='proposal' ? {proposal_id:navigation.id} : navigation.kind==='new' ? {draft:true} : null);
-    setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),request:++navigationSequence.current});
+    setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),
+      ...(navigation.name?{name:navigation.name}:{}),request:++navigationSequence.current});
     setTrainingSelection(transitionId ? {unit_id:unitId,transition_id:transitionId,
       ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id}),
       summaryText:selected.name || selected.after?.name || '请直接输入新的要求。'} : null);
-    if(navigation.kind==='new')setCurrentDraftName('新的教导');
+    setCurrentDraftName(navigation.name || selected?.name || selected?.after?.name || '新的教导');
     setPendingNavigation(null);
   };
   const navigateWorkspace = navigation => {
@@ -379,20 +380,21 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   /* ── 派发 FSM 转移 ── */
   const dispatchTransition = async t => {
     if(t?.velocity_control)return continuousVelocity.start(t,t.control_params || {});
+    const immediate=t?.safety || regions.some(region=>stateActionStopsMotion(region,t));
     const stopped=continuousVelocity.stop('user_command');
-    if(!t?.safety)await stopped;
+    if(!immediate)await stopped;
     if (offline) { setExecution('设备未连接，暂不能执行动作'); return; }
-    if (!t?.safety && stateHealth === 'reconnecting') {
+    if (!immediate && stateHealth === 'reconnecting') {
       setExecution('状态连接正在恢复，等待最新状态'); return;
     }
-    if (!t?.safety && controlPending.current) {
+    if (!immediate && controlPending.current) {
       setExecution('正在等待本次执行结果，请勿重复操作'); return;
     }
     if (!t?.action) {
       setExecution(t?.hint || '当前状态不允许这个动作');
       return;
     }
-    if (!t.safety) { controlPending.current = true; setControlBusy(true); }
+    if (!immediate) { controlPending.current = true; setControlBusy(true); }
     const scope = controlScope.current;
     const requestId = `control:${++nextRequestId.current}`;
     setMessages(previous => [...previous, {id:requestId,type:'system',source:'device_control',
@@ -418,7 +420,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     } catch (error) {
       finishControl({ result: 'error', error: apiErrorText(error, '这次请求没有完成，请检查设备状态') });
     } finally {
-      if (!t.safety) { controlPending.current = false; setControlBusy(false); }
+      if (!immediate) { controlPending.current = false; setControlBusy(false); }
     }
   };
 
@@ -473,10 +475,21 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       }
     }
   };
-  const proposeBehavior = async payload => {
-    const proposal=await training.proposeDraft(payload);
-    if (proposal?.proposal_id) setWorkspaceTarget({proposal_id:proposal.proposal_id});
-    return proposal;
+  const saveBehavior = async payload => {
+    const saved=await training.saveDraft(payload);
+    if (saved?.teaching_id)setWorkspaceTarget({teaching_id:saved.teaching_id});
+    return saved;
+  };
+  const renameTeaching=(navigation,name)=>{
+    const current=navigation.kind==='new'?workspaceTarget?.draft
+      :navigation.kind==='record'?workspaceTarget?.teaching_id===navigation.id
+      :workspaceTarget?.proposal_id===navigation.id;
+    if(current)setWorkspaceRequest({kind:'rename',name,request:++navigationSequence.current});
+    else navigateWorkspace({...navigation,name});
+  };
+  const removeDraft=async navigation=>{
+    if(navigation.kind==='proposal' && !await training.cancel(training.proposals.find(item=>item.proposal_id===navigation.id)))return false;
+    openWorkspace({kind:'base',discard:true});return true;
   };
 
   /* ── 发送对话 ── */
@@ -501,11 +514,15 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     const answerText = activityQuestion && unitId === 'go2'
       ? `回答你刚才的问题「${activityQuestion.text}」（${activityQuestion.question_id || activityQuestion.event_id}）：${text}`
       : text;
-    const selectedRule = trainingSelection;
+    const draft=behaviorDraftRef.current;
+    const editingDraft=draft?.dirty && draft.complete && draft.definition && training.catalog?.hash;
+    // A control's visual focus does not restrict a new conversational goal.
+    // Explicitly opened teachings and actual draft edits retain their scope.
+    const selectedRule = trainingSelection && (trainingSelection.teaching_id || trainingSelection.proposal_id || editingDraft)
+      ? trainingSelection : null;
     const selection = selectedRule && Object.fromEntries(Object.entries(selectedRule).filter(([key]) => key !== 'summaryText'));
     const params = { message: answerText, ...(selection ? {selection} : {}), ...(unitId === 'go2' ? { task_id: runId } : { run_id: runId }) };
-    const draft=behaviorDraftRef.current;
-    if (draft?.dirty && draft.complete && draft.definition && training.catalog?.hash) {
+    if (editingDraft) {
       params.behavior_draft={definition:draft.definition,capability_hash:training.catalog.hash,
         ...(draft.layout ? {layout:draft.layout} : {}),
         ...(draft.name ? {name:draft.name} : {})};
@@ -514,8 +531,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       if (unitId === 'go2') params.resume_run_id = pendingRunId;
       else { params.run_id = pendingRunId; params.resume = true; }
     }
-    // Keep the opened teaching as the conversation's editing context until
-    // the user leaves it or explicitly cancels; a second message edits it too.
+    // Keep the opened teaching as referential context. The current message
+    // can still request an independent new teaching.
     if (!selectedRule?.teaching_id && !selectedRule?.proposal_id) setTrainingSelection(null);
     commandBus.command(unitId, 'chat', params)
       .then(result => {
@@ -593,7 +610,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       background: 'var(--color-bg)', color: 'var(--color-text)',
       fontFamily: 'var(--font-sans)',
       paddingTop: 'env(safe-area-inset-top,0px)',
-      display: 'flex', flexDirection: 'column',
     }}>
 
       {/* ── 头部 ── */}
@@ -627,8 +643,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           onClick={() => setSettingsOpen(true)} aria-label="管理" title="管理"><Icon name="settings" size={16}/></button>
       </div>
 
-      {!cardLoaded && execution && <div role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
-      {cardLoaded && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
+      {!cardLoaded && execution && <div className="device-page__notice" role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
+      {cardLoaded && !isLamp && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
         current={current} liveState={runtimeState} connected={connected} offline={offline}
         stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
         report={reportExecution} onTransition={dispatchTransition} execution={execution}/>}
@@ -642,9 +658,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             workspaceRequest={workspaceRequest} onDirtyChange={setWorkspaceDirty}
             controlContext={{offline,stale:stateHealth!=='live',actor}}
             boardNavigation={<TeachingLibrary training={training} canEdit={actor==='admin'} target={workspaceTarget}
-              draftName={currentDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}/>}
+              draftName={currentDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}
+              onRename={renameTeaching} onRemoveDraft={removeDraft}/>}
             runFacts={behaviorFacts} canEdit={actor==='admin'} busy={controlBusy}
-            onPropose={proposeBehavior} onExecute={executeBehavior} onControl={dispatchTransition}
+            onSave={saveBehavior} onExecute={executeBehavior} onControl={dispatchTransition}
             velocityControl={continuousVelocity}
             onSelection={selection=>setTrainingSelection(previous=>{
               const next=selection?.id ? {
@@ -656,10 +673,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
                 ? previous : next;
             })}
             onDraftChange={draft=>{behaviorDraftRef.current=draft;
-              if(draft?.dirty && draft.definition && !draft.teaching_id && !draft.proposal_id
+              if(draft?.name)setCurrentDraftName(previous=>previous===draft.name?previous:draft.name);
+              if(draft?.workspace_kind!=='base' && draft?.dirty && draft.definition && !draft.teaching_id && !draft.proposal_id
                 && !workspaceTarget?.teaching_id && !workspaceTarget?.proposal_id) {
                 setWorkspaceTarget(previous=>previous?.draft?previous:{draft:true});
-                if(draft.name)setCurrentDraftName(previous=>previous===draft.name?previous:draft.name);
               }
             }}/>
           {pendingNavigation && <div className="teaching-navigation-confirm" onKeyDown={event=>{
@@ -702,9 +719,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         onSend={handleSend}
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
         disabled={offline}
-      >
-        {trainingSelection && <div className="training-selection" role="status">编辑教导：{trainingSelection.summaryText || '请直接输入新的要求。'}<button onClick={() => setTrainingSelection(null)}>取消</button></div>}
-      </ChatPanel>
+      />
       </div>
       </div>
       <DeviceSettingsMenu open={settingsOpen} onClose={() => setSettingsOpen(false)}
@@ -847,6 +862,15 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
   const [memory, setMemory] = useState({ episodes: [], daily_summary: '' });
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  const [section, setSection] = useState('profile');
+  useEffect(() => {
+    const viewport = window.matchMedia('(min-width: 1024px)');
+    const update = () => setDesktop(viewport.matches);
+    update();
+    viewport.addEventListener('change', update);
+    return () => viewport.removeEventListener('change', update);
+  }, []);
   const base = '/api/esp32/' + encodeURIComponent(unitId);
   const load = async () => {
     setBusy(true);
@@ -866,7 +890,7 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
   }, [open, onClose]);
   return <>
     <div className={`drawer-mask ${open ? 'is-open' : ''}`} onClick={onClose}/>
-    <aside className={`management-dialog space-drawer go2-assets-drawer ${open ? 'is-open' : ''}`}
+    <aside className={`management-dialog space-drawer go2-assets-drawer ${open ? 'is-open' : ''}`} data-settings-workspace="lamp"
       role="dialog" aria-modal="true" aria-hidden={!open} inert={open ? undefined : ''}
       style={{ visibility: open ? 'visible' : 'hidden' }} aria-labelledby="lamp-assets-title">
       <header className="space-drawer__header">
@@ -877,13 +901,19 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
           <button className="icon-button space-drawer__close" onClick={onClose} aria-label="关闭灯管理"><Icon name="x" size={16}/></button>
         </div>
       </header>
+      {desktop && <nav className="desktop-settings-nav" aria-label="灯管理分类">
+        {[['profile', '人格与特质'], ['memory', '记忆']].map(([id, label]) =>
+          <button key={id} type="button" aria-pressed={section === id} aria-controls={`lamp-settings-${id}`}
+            onClick={() => setSection(id)}>{label}</button>)}
+      </nav>}
       <div className="space-drawer__body" aria-busy={busy}>
         {feedback && <p role="alert" className="action-feedback action-feedback--error">{feedback}</p>}
-        <section className="asset-section agent-management-profile">
+        <section id="lamp-settings-profile" className="asset-section agent-management-profile" data-settings-section="profile" data-settings-active={section === 'profile'}>
+          {desktop && <div className="asset-section__heading"><h3>人格与特质</h3></div>}
           <p className="agent-management-intro">感知环境，用灯光回应你的需要。</p>
           <AgentPersonalitySettings agentId={unitId} active={open}/>
         </section>
-        <section className="asset-section asset-section--memory">
+        <section id="lamp-settings-memory" className="asset-section asset-section--memory" data-settings-section="memory" data-settings-active={section === 'memory'}>
           <div className="asset-section__heading"><div><h3>记忆</h3></div></div>
           <div className="memory-block"><h4>今日记录</h4><pre>{memory.daily_summary || '（今天暂无记录）'}</pre></div>
           <div className="memory-block"><h4>近期经历</h4>

@@ -22,8 +22,8 @@ assert(markup.includes('aria-pressed="true"'),'The opened teaching has an explic
 assert(markup.includes('teaching-library is-collapsed'),'The navigation starts collapsed');
 assert(markup.includes('aria-expanded="false"'),'The toggle exposes the collapsed state');
 assert(markup.includes('aria-label="展开教导导航"'),'The arrow has an accessible expand label');
-assert(markup.includes('aria-label="删除教导：备用问候"'),'Admins can reach deletion by keyboard as well as swiping');
-assert(!markup.includes('teaching-library__row is-revealed'),'Deletion is concealed until a deliberate gesture or focus');
+assert(markup.includes('aria-label="管理教导：备用问候"'),'Every saved teaching exposes an explicit management menu');
+assert(!markup.includes('data-teaching-delete='),'Deletion appears only after opening the menu');
 assert(/aria-controls="([^"]+)"/.test(markup),'The toggle references its navigation content');
 const contentId=markup.match(/aria-controls="([^"]+)"/)[1];
 assert(markup.includes(`id="${contentId}" class="teaching-library__content" hidden=""`),

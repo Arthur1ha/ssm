@@ -219,6 +219,23 @@ def test_card_exposes_native_motion_without_custom_stop_transitions():
     assert "emergency_stop" not in sm["views"]
 
 
+def test_movement_stop_is_an_executable_return_to_standing():
+    from cloud.agents.common.training.catalog import catalog_for
+
+    router_mod, _ = _load_card_with_stub()
+    card = router_mod._build_go2_card()
+    body = next(region for region in card['state_machine']['regions'] if region['id'] == 'body')
+    stop = next(edge for edge in body['transitions']
+                if edge.get('action') == 'StopMove' and edge['src'] == 'moving')
+    assert stop['dst'] == 'standing' and stop['label'] == '停止移动'
+    assert stop['trigger'] == 'StopMove' and stop['params'] == {}
+    assert stop['completion'] == 'unavailable' and not stop.get('safety')
+    native = next(edge['velocity_control'] for edge in body['transitions'] if edge.get('velocity_control'))
+    assert native['stop_action'] == stop['action']
+    entry = next(edge for edge in catalog_for(card)['transitions'] if edge['id'] == stop['id'])
+    assert not entry['trainable']
+
+
 def test_video_widget_states_drop_executing():
     """video 富控件显示状态对齐动作态，不再引用已删除的 executing。"""
     router_mod, _ = _load_card_with_stub()

@@ -99,12 +99,18 @@ def _go2_state_machine() -> dict:
             if trigger == "StopMove" and src not in interruptible_states:
                 continue  # Do not promise interruption of non-interruptible actions.
             spec = ACTIONS[trigger]
-            condition = f"收到{spec.label}指令。"
+            # Expose the stop command's goal on the board. The connection
+            # adapter still owns the observed body state and stop receipt.
+            movement_stop = trigger == 'StopMove' and src == 'moving'
+            if movement_stop:
+                dst = 'standing'
+            label = '停止移动' if movement_stop else spec.label
+            condition = f"收到{label}指令。"
             if spec.expected_state and not spec.execution_state and spec.completion == "joint_posture":
                 condition = f"收到{spec.label}指令，设备确认已{views[dst]['label']}。"
             transitions.append({
                 "src": src, "dst": dst, "trigger": trigger,
-                "label": ACTIONS[trigger].label,
+                "label": label,
                 "trigger_condition": condition,
                 "action": trigger,
                 "params": {},

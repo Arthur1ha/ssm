@@ -71,13 +71,96 @@ function BehaviorKindIcon({kind='event',className=''}) {
   </svg>;
 }
 
-function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[],compact=false,disabled=false,eventFields=false}) {
+/* Draft-only color editing. RGB stays one atomic patch; opening the picker
+ * never materializes omitted device defaults or sends a physical command. */
+function BehaviorColorField({values,schema,onPatch,disabled=false}) {
+  const {useState,useRef,useEffect,useLayoutEffect}=React;
+  const [open,setOpen]=useState(false),[position,setPosition]=useState({left:0,top:0});
+  const button=useRef(null),panel=useRef(null),lastHue=useRef(0);
+  const hasColor=['r','g','b'].every(key=>Number.isInteger(values[key]));
+  const color=hasColor?`rgb(${values.r}, ${values.g}, ${values.b})`:undefined;
+  const hsv=hasColor?window.ssmColor.rgbToHsv(values.r,values.g,values.b):{h:0,s:0};
+  const hue=hsv.s?hsv.h:lastHue.current;
+  const brightness=schema.properties.brightness;
+  const percent=values.brightness==null?'沿用上次':`${Math.round(values.brightness/255*100)}%`;
+  const close=()=>{setOpen(false);button.current?.focus({preventScroll:true});};
+  useEffect(()=>{if(disabled)setOpen(false);},[disabled]);
+  useLayoutEffect(()=>{
+    if(!open)return;
+    const place=()=>{
+      const anchor=button.current?.getBoundingClientRect(),box=panel.current?.getBoundingClientRect();
+      if(!anchor || !box)return;
+      setPosition({left:Math.max(8,Math.min(anchor.left,window.innerWidth-box.width-8)),
+        top:Math.max(8,anchor.bottom+box.height+14>window.innerHeight?anchor.top-box.height-6:anchor.bottom+6)});
+    };
+    place();panel.current?.focus({preventScroll:true});
+    const dismiss=event=>{if(!panel.current?.contains(event.target) && !button.current?.contains(event.target))setOpen(false);};
+    window.addEventListener('resize',place);
+    window.addEventListener('scroll',place,true);
+    document.addEventListener('pointerdown',dismiss,true);
+    return()=>{window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);
+      document.removeEventListener('pointerdown',dismiss,true);};
+  },[open]);
+  const choose=(h,s)=>{
+    if(disabled)return;
+    lastHue.current=((h%360)+360)%360;
+    onPatch(window.ssmColor.hsvToRgb(lastHue.current,Math.max(0,Math.min(1,s))));
+  };
+  const pick=event=>{
+    const rect=event.currentTarget.getBoundingClientRect();
+    choose(Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width))*359.99,
+      (event.clientY-rect.top)/rect.height);
+  };
+  return <span className="behavior-color-field" onClick={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>
+    <span className="behavior-color-field__label">颜色</span>
+    <button ref={button} type="button" className={`behavior-color-swatch${hasColor?'':' is-inherited'}`}
+      style={{backgroundColor:color}} aria-label="选择灯光颜色" aria-haspopup="dialog" aria-expanded={open}
+      title={hasColor?'点击调整颜色':'沿用上次颜色，点击选择'} disabled={disabled} onClick={()=>setOpen(!open)}/>
+    {open && ReactDOM.createPortal(<div ref={panel} className="behavior-color-panel" data-behavior-color-panel
+      role="dialog" aria-label="灯光颜色" tabIndex={-1} style={position}
+      onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}
+      onWheel={event=>event.stopPropagation()} onKeyDown={event=>{
+        if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}
+      }}>
+      <div className="behavior-color-panel__heading"><span>颜色</span>
+        <button type="button" aria-label="关闭调色板" onClick={close}>×</button></div>
+      <div className="behavior-color-panel__spectrum" role="slider" tabIndex={0} aria-label="灯光色谱"
+        aria-valuemin={0} aria-valuemax={360} aria-valuenow={Math.round(hue)}
+        aria-valuetext={`色相 ${Math.round(hue)} 度，饱和度 ${Math.round(hsv.s*100)}%`}
+        onPointerDown={event=>{event.currentTarget.focus({preventScroll:true});event.currentTarget.setPointerCapture(event.pointerId);pick(event);}}
+        onPointerMove={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))pick(event);}}
+        onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}}
+        onKeyDown={event=>{
+          if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
+          event.preventDefault();event.stopPropagation();
+          choose(hue+(event.key==='ArrowRight'?5:event.key==='ArrowLeft'?-5:0),
+            event.key==='Home'?0:event.key==='End'?1:hsv.s+(event.key==='ArrowDown'?0.05:event.key==='ArrowUp'?-0.05:0));
+        }}>
+        <span className="behavior-color-panel__marker" style={{left:`${hue/360*100}%`,top:`${hsv.s*100}%`,backgroundColor:color}}/>
+      </div>
+      <button type="button" className="behavior-color-panel__inherit" disabled={!['r','g','b'].some(key=>values[key]!=null)}
+        onClick={()=>onPatch({r:undefined,g:undefined,b:undefined})}>沿用上次颜色</button>
+      {brightness && <div className="behavior-color-panel__brightness">
+        <label><span>亮度</span><output>{percent}</output>
+          <input type="range" aria-label="灯光亮度" data-field="brightness" min={brightness.minimum ?? 1} max={brightness.maximum ?? 255}
+            step={1} value={values.brightness ?? brightness.default ?? 128}
+            onChange={event=>onPatch({brightness:Number(event.target.value)})}/></label>
+        <button type="button" className="behavior-color-panel__inherit" disabled={values.brightness==null}
+          onClick={()=>onPatch({brightness:undefined})}>沿用上次亮度</button>
+      </div>}
+    </div>,document.body)}
+  </span>;
+}
+
+function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch,fixed=[],compact=false,disabled=false,eventFields=false}) {
   const required=new Set(schema.required || []);
   for(const [key,dependencies] of Object.entries(schema.dependentRequired || {}))
     if(values[key]!==undefined)dependencies.forEach(dependency=>required.add(dependency));
   const fields=BehaviorMaterials.visibleFields(schema,fixed).filter(([key])=>
     !(key==='distance_m' && String(values.direction || '').startsWith('turn_'))
     && !(key==='angle_deg' && values.direction && !String(values.direction).startsWith('turn_')));
+  const colorGroup=!eventFields && !!onPatch && ['r','g','b'].every(key=>fields.some(([name,spec])=>name===key && spec.type==='integer'
+    && spec.minimum===0 && spec.maximum===255));
   const renderField=([key,spec])=>{
     const label=BehaviorMaterials.parameterLabel(key,spec,labels),value=values[key] ?? '';
     const numeric=['integer','number'].includes(spec.type),text=['name','target','question'].includes(key);
@@ -106,9 +189,11 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,fixed=[
         style={{width}} onChange={change} onPointerDown={event=>event.stopPropagation()}/>}
     </label>;
   };
-  // Keep accepting compact for existing callers; every editable parameter is
-  // always visible in the same row, regardless of whether it is required.
-  return <>{fields.map(renderField)}</>;
+  return <>{fields.map(field=>colorGroup && field[0]==='r'
+    ? <BehaviorColorField key="color" schema={{...schema,properties:{...schema.properties,
+        brightness:fields.some(([key])=>key==='brightness')?schema.properties.brightness:undefined}}}
+        values={values} onPatch={onPatch} disabled={disabled}/>
+    : colorGroup && ['g','b','brightness'].includes(field[0])?null:renderField(field))}</>;
 }
 
 function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
@@ -125,6 +210,11 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
     if(item.kind==='event' && BehaviorDraft.updateEventParams){onChange?.({...value,variant:variant.id,params:updated});return;}
     if(next===undefined)delete updated[key];else updated[key]=next;
     if(key==='direction')delete updated[String(next).startsWith('turn_')?'distance_m':'angle_deg'];
+    onChange?.({variant:variant.id,params:updated});
+  };
+  const patch=changes=>{
+    const updated={...params};
+    for(const [key,next] of Object.entries(changes)){if(next===undefined)delete updated[key];else updated[key]=next;}
     onChange?.({variant:variant.id,params:updated});
   };
   const unavailable=item.kind==='event' && variant.available===false;
@@ -151,7 +241,7 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
       {item.variants.map(option=><option key={option.id} value={option.id}>{(/[\u3400-\u9fff]/.test(option.variantLabel || option.label || '')
         ? option.variantLabel || option.label : '可选方式')+(option.available===false?'（当前不可触发）':'')}</option>)}
     </select>}
-    <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact eventFields={item.kind==='event'}
+    <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact eventFields={item.kind==='event'} onPatch={patch}
       fixed={variant.fixed} onChange={update} disabled={disabled}/>
     {variant.id==='system.timer' && params.kind==='delay' && <span className="behavior-material__availability">确认此版本后开始计时</span>}
     {variant.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
