@@ -9,7 +9,7 @@ import time
 import pytest
 
 
-def ingress(change, monkeypatch, *, agent=None, reservation=None):
+def ingress(change, monkeypatch, *, agent=None, reservation=None, started_at=None):
     tree = ast.parse(Path('cloud/api/main.py').read_text())
     function = next(node for node in tree.body
                     if isinstance(node, ast.FunctionDef) and node.name == '_on_esp32_message')
@@ -33,7 +33,8 @@ def ingress(change, monkeypatch, *, agent=None, reservation=None):
         intents_module=SimpleNamespace(handle_mqtt_message=lambda *_a: None),
         esp32_agent_mod=SimpleNamespace(get_agent=lambda: agent),
         _esp32_state=SimpleNamespace(on_agent_msg=store), _queue_shared_events=queue,
-        _event_reservation=lambda _task: reservation)
+        _event_reservation=lambda _task: reservation,
+        _shared_event_started_at=time.time() - 10 if started_at is None else started_at)
     exec(compile(ast.Module(body=[function], type_ignores=[]), '<mqtt-ingress>', 'exec'), namespace)
     return namespace['_on_esp32_message'], state, events, order
 
@@ -105,3 +106,41 @@ def test_root_lamp_state_carries_exact_reserved_effect_and_old_goal(monkeypatch)
     assert events[0]['goal_revision'] == 23
     assert events[0]['causal_chain'] == [{'unit_id': 'esp32_desk_led',
                                          'action': 'SET_STEADY', 'params': effective}]
+
+
+def test_first_live_purple_command_after_restart_reaches_saved_trigger_once(monkeypatch):
+    from cloud.cards.registry import CardRegistry
+    from cloud.agents.common.training.events import event_matches
+    from cloud.agents.common.training.shared_event_checks import lamp
+
+    now = time.time()
+    unit = 'esp32_desk_led'
+    registry = CardRegistry()
+    registry._cards[unit] = lamp(unit)
+    topic = f'ssm/agents/{unit}/state'
+    before = {'ism': 'OFF', 'r': 0, 'g': 0, 'b': 0, 'brightness': 0,
+              'task_id': 'before_restart', 'ts': now - 30}
+    registry.handle_message(topic, json.dumps(before), retained=True)
+    effective = {'r': 202, 'g': 94, 'b': 255, 'brightness': 30}
+    current = {**effective, 'ism': 'ON', 'task_id': 'new_purple', 'ts': int(now)}
+    change = registry.handle_message(topic, json.dumps(current), received_at=now)
+    assert change['baseline'] is True
+    reservation = {'unit_id': unit, 'task_id': 'new_purple', 'action': 'SET_STEADY',
+                   'created_at': now - .1, 'training': {
+                       'goal_revision': 23, 'effective_params': effective}}
+    trigger = {'event_id': 'device.parameter_changed', 'where': {
+        'source_unit_id': unit, 'parameter': 'color', 'color': 'purple'}}
+    handle, _, events, _ = ingress(change, monkeypatch, reservation=reservation,
+                                   started_at=now - 10)
+    handle(None, None, message(unit, current))
+    matches = [event for event in events if event_matches(trigger, event)]
+    assert len(matches) == 1
+    assert matches[0]['goal_revision'] == 23
+    assert matches[0]['source_request_id'] == 'new_purple'
+    assert matches[0]['causal_chain'] == [
+        {'unit_id': unit, 'action': 'SET_STEADY', 'params': effective}]
+
+    heartbeat = registry.handle_message(topic, json.dumps(current), received_at=now)
+    handle, _, events, _ = ingress(heartbeat, monkeypatch, reservation=reservation)
+    handle(None, None, message(unit, current))
+    assert events == []

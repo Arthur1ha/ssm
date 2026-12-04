@@ -68,6 +68,9 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
     if len(set(definition['origins'])) != len(definition['origins']):
         raise ValueError('duplicate origin')
     trigger = definition['trigger']
+    if definition.get('reusable') and (trigger or definition.get('situation')
+                                       or definition.get('emotion') is not None):
+        raise ValueError('reusable_behavior_cannot_define_trigger_or_situation_or_emotion')
     if trigger and trigger['event_id'] == 'system.timer':
         from cloud.agents.common.training.timers import normalize_timer
         trigger['where'] = normalize_timer(trigger['where'])
@@ -102,7 +105,8 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
             if set(step['defaults']) & set(edge['fixed_params']):
                 raise ValueError('cannot override fixed transition parameters')
             _partial_params(edge['params_schema'], step['defaults'])
-            if trigger or definition.get('emotion') is not None or len(definition['steps']) > 1:
+            if (trigger or definition.get('reusable') or definition.get('emotion') is not None
+                    or len(definition['steps']) > 1):
                 # Autonomous and ordered behaviors cannot ask a later raw
                 # caller to invent missing action parameters.
                 _validate_schema(edge['params_schema'], {**step['defaults'], **edge['selector_params']})
@@ -146,6 +150,9 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
 
 
 def conflicts(definition: dict, records: list[dict]) -> list[dict]:
+    # Reusable behaviors are explicit choices, never global action defaults.
+    if definition.get('reusable'):
+        return []
     def predicates_overlap(first, second):
         return all(predicates_overlap(first[key], second[key])
                    if isinstance(first[key], dict) and isinstance(second[key], dict)
@@ -157,6 +164,8 @@ def conflicts(definition: dict, records: list[dict]) -> list[dict]:
         if record.get('desired_status') != 'enabled':
             continue
         other = record['definition']
+        if other.get('reusable'):
+            continue
         same_scope = (definition.get('situation'), definition.get('emotion')) == (
             other.get('situation'), other.get('emotion'))
         a, b = definition['trigger'], other['trigger']
@@ -216,6 +225,8 @@ def evaluate(records: list[dict], request: dict, facts: dict, *, now: float) -> 
         if request['origin'] not in definition['origins']:
             continue
         selected = record['teaching_id'] in {request.get('training_ref'), request.get('trigger_ref')}
+        if definition.get('reusable') and not selected:
+            continue
         if definition['trigger'] and request.get('trigger_ref') != record['teaching_id']:
             continue
         if (definition.get('situation') or definition.get('emotion') is not None) and not selected:

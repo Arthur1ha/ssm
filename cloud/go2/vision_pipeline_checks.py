@@ -357,7 +357,7 @@ async def test_explicit_observe_analyzes_static_camera_on_each_request(monkeypat
     from cloud.go2.tools import tools
     model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='一个纸盒')))
     captured = (b'original-camera-jpeg', {'frame_id': 7, 'captured_at': time.time()})
-    monkeypatch.setattr(tools, 'go2', SimpleNamespace(latest_frame_snapshot=lambda: captured))
+    monkeypatch.setattr(tools, 'go2', SimpleNamespace(capture_perception_snapshot=AsyncMock(return_value=captured)))
     monkeypatch.setattr(tools, 'get_vision_llm', lambda: model)
     assert await tools.go2_observe('有什么？') == '一个纸盒'
     assert await tools.go2_observe('纸盒是什么颜色？') == '一个纸盒'

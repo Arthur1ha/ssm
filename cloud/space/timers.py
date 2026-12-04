@@ -23,11 +23,15 @@ def _current_targets():
     from cloud.agents.common.training import service, store
     from cloud.agents.common.training.catalog import capability_matches, catalog_for
     from cloud.agents.common.training.policy import validate_definition
+    from cloud.agents.common.training.responses.validation import validate_policy_definition
 
     records = []
     for unit_id, card in service._targets('main').items():
         catalog = catalog_for(card)
-        for record in store.list_records(unit_id, space_id='main'):
+        with store.partition_lock(unit_id, space_id='main') as data:
+            teachings = deepcopy(list(data['records'].values()))
+            policies = deepcopy(list(data['response_policies'].values()))
+        for record in teachings:
             trigger = record['definition'].get('trigger') or {}
             if (record.get('desired_status') != 'enabled' or trigger.get('event_id') != 'system.timer'
                     or record.get('unit_id') != unit_id or record.get('space_id') != 'main'
@@ -38,7 +42,24 @@ def _current_targets():
             except ValueError:
                 continue
             records.append(record)
+        for policy in policies:
+            trigger = policy['definition']['trigger']
+            if (policy['desired_status'] != 'enabled' or trigger['event_id'] != 'system.timer'
+                    or policy['unit_id'] != unit_id or policy['space_id'] != 'main'
+                    or policy['capability_hash'] != catalog['hash']):
+                continue
+            try:
+                validate_policy_definition(policy['definition'], teachings, catalog)
+            except ValueError:
+                continue
+            records.append(policy)
     return records
+
+
+def _target_key(record):
+    if 'policy_id' in record:
+        return (record.get('unit_id'), 'response_policy', record.get('policy_id'), record.get('revision'))
+    return (record.get('unit_id'), 'teaching', record.get('teaching_id'), record.get('revision'))
 
 
 def _revision():
@@ -138,15 +159,21 @@ class TimerRuntime:
         return await invoke_blocking(self.read_targets)
 
     def _claim(self, event, now):
-        key = hashlib.sha256('\0'.join(map(str, (
-            event['target_unit_id'], event['teaching_id'], event['teaching_revision'], event['due_at']))).encode()).hexdigest()
+        if 'response_policy_id' in event:
+            reference = {'response_policy_id': event['response_policy_id'],
+                         'response_policy_revision': event['response_policy_revision']}
+            identity = (event['target_unit_id'], 'response_policy', event['response_policy_id'],
+                        event['response_policy_revision'], event['due_at'])
+        else:
+            reference = {'teaching_id': event['teaching_id'], 'teaching_revision': event['teaching_revision']}
+            identity = (event['target_unit_id'], event['teaching_id'], event['teaching_revision'], event['due_at'])
+        key = hashlib.sha256('\0'.join(map(str, identity)).encode()).hexdigest()
         with locked_directory(self.directory):
             path = record_path(self.directory, key)
             if read_record(path) is not None:
                 return None
             write_record(path, {'schema_version': 1, 'event_id': event['event_id'],
-                'target_unit_id': event['target_unit_id'], 'teaching_id': event['teaching_id'],
-                'teaching_revision': event['teaching_revision'], 'due_at': event['due_at'],
+                'target_unit_id': event['target_unit_id'], **reference, 'due_at': event['due_at'],
                 'status': 'claimed', 'claimed_at': now}, exclusive=True)
             return key
 
@@ -182,7 +209,7 @@ class TimerRuntime:
                 trigger = record.get('definition', {}).get('trigger') or {}
                 if (record.get('desired_status') == 'enabled' and record.get('space_id', 'main') == 'main'
                         and trigger.get('event_id') == 'system.timer'):
-                    key = (record['unit_id'], record['teaching_id'], record['revision'])
+                    key = _target_key(record)
                     current[key] = record
             self._pending = {key: pending for key, pending in self._pending.items() if key in current}
             emitted = []
@@ -208,7 +235,7 @@ class TimerRuntime:
                     # Re-read after waking: an edited/deleted teaching must not
                     # be dispatched from the scheduler's earlier snapshot.
                     latest = next((row for row in await self._read() if
-                        (row.get('unit_id'), row.get('teaching_id'), row.get('revision')) == key
+                        _target_key(row) == key
                         and row.get('desired_status') == 'enabled'), None)
                     if latest is None or latest['definition'] != record['definition']:
                         continue

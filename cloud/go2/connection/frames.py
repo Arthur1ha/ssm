@@ -11,17 +11,18 @@ import numpy as np
 
 JPEG_QUALITY = 90
 PREVIEW_JPEG_QUALITY = 70
-PREVIEW_MAX_WIDTH = 640
+DEFAULT_PLAYBACK_WIDTH = 1280
+PREVIEW_MAX_WIDTH = DEFAULT_PLAYBACK_WIDTH
 
 
 class FrameSample:
     """Pin a received frame and its identity for all downstream consumers."""
 
-    def __init__(self, video_frame, metadata):
+    def __init__(self, video_frame, metadata, *, jpeg: bytes | None = None):
         self.video_frame = video_frame
         self._metadata = deepcopy(metadata)
         self._image = None
-        self._jpegs = {}
+        self._jpegs = {False: jpeg} if jpeg is not None else {}
         self._lock = RLock()
 
     @property
@@ -32,7 +33,13 @@ class FrameSample:
         """Return the shared, read-only original-resolution BGR image."""
         with self._lock:
             if self._image is None:
-                image = self.video_frame.to_ndarray(format='bgr24')
+                if self.video_frame is None:
+                    import cv2
+                    image = cv2.imdecode(np.frombuffer(self._jpegs[False], dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if image is None:
+                        raise ValueError('invalid_camera_image')
+                else:
+                    image = self.video_frame.to_ndarray(format='bgr24')
                 image.setflags(write=False)
                 self._image = image
             return self._image

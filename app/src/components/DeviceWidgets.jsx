@@ -118,6 +118,37 @@ function loadMediaImage(blob, signal) {
   });
 }
 
+// Acknowledge only after decoding/painting. The server then selects the latest
+// camera frame, so a slow tunnel cannot build a queue of obsolete images.
+function readVideoSocket(endpoint, acceptFrame, signal) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(videoApiPath(endpoint, '/frames'), window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(url);
+    socket.binaryType = 'blob';
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener('abort', finish);
+      socket.onmessage = socket.onclose = socket.onerror = null;
+      socket.close();
+      reject(new Error('video socket ended'));
+    };
+    socket.onclose = socket.onerror = finish;
+    socket.onmessage = async event => {
+      if (finished || signal.aborted) return;
+      try {
+        if (!(event.data instanceof Blob)) throw new Error('invalid video frame');
+        await acceptFrame(event.data);
+        if (!finished && !signal.aborted) socket.send('next');
+      } catch (_) { finish(); }
+    };
+    signal.addEventListener('abort', finish, {once:true});
+    if (signal.aborted) finish();
+  });
+}
+
 function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
   const { useRef, useEffect } = React;
   const canvasRef = useRef(null);
@@ -156,6 +187,12 @@ function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
             try {
               const canvas = canvasRef.current;
               if (canvas && owned() && !signal.aborted) {
+                const width = frame.image.naturalWidth || frame.image.width;
+                const height = frame.image.naturalHeight || frame.image.height;
+                if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
+                  canvas.width = width;
+                  canvas.height = height;
+                }
                 canvas.getContext('2d').drawImage(frame.image, 0, 0, canvas.width, canvas.height);
               }
             } finally { frame.dispose(); }
@@ -167,6 +204,7 @@ function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
         if (!owned() || signal.aborted) return;
         pending = blob; touch();
         if (!paintPromise) paintPromise = paint();
+        return paintPromise;
       };
       touch();
       try {
@@ -179,6 +217,11 @@ function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
           accept(await response.blob());
           await paintPromise;
         } else {
+          if (typeof WebSocket === 'function') {
+            try { await readVideoSocket(endpoint, accept, signal); }
+            catch (_) { if (!owned() || signal.aborted) return; }
+            touch();
+          }
           const response = await fetch(endpoint, { credentials: 'same-origin', cache: 'no-store', signal });
           if (!response.ok) throw new Error('video unavailable');
           await readMjpegFrames(response, accept);
@@ -215,7 +258,7 @@ function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
   }, [connected, endpoint]);
 
   return React.createElement('canvas', {
-    ref: canvasRef, width: 640, height: 360,
+    ref: canvasRef, width: 1280, height: 720,
     style: { width: '100%', height: '100%', display: 'block', objectFit: 'contain' },
   });
 }
@@ -242,7 +285,9 @@ function waitForVideoIce(peer, signal) {
     if (peer.iceGatheringState === 'complete') { finish(); return; }
     peer.addEventListener('icegatheringstatechange', check);
     signal.addEventListener('abort', abort, { once: true });
-    timer = setTimeout(() => finish(new Error('video ICE timed out')), 8000);
+    // An unreachable STUN server must not prevent submitting host/relay
+    // candidates already gathered. Connectivity is checked by the player.
+    timer = setTimeout(() => finish(), 2000);
   });
 }
 
@@ -252,7 +297,7 @@ function VideoCanvas({ connected, endpoint = '/api/go2/video' }) {
   const ownerRef = useRef({connected,endpoint});
   if (ownerRef.current.connected !== connected || ownerRef.current.endpoint !== endpoint) ownerRef.current = {connected,endpoint};
   const owner = ownerRef.current;
-  const [fallbackOwner, setFallbackOwner] = useState(null);
+  const [fallbackOwner, setFallbackOwner] = useState(owner);
   const fallback = fallbackOwner === owner;
   const setFallback = enabled => setFallbackOwner(enabled ? owner : null);
 
@@ -386,7 +431,7 @@ function VideoCanvas({ connected, endpoint = '/api/go2/video' }) {
       if (document.hidden) setFallback(false);
       else begin();
     };
-    setFallback(false);
+    setFallback(true);
     begin();
     document.addEventListener('visibilitychange', visibility);
     return () => {

@@ -83,7 +83,7 @@ async def test_target_selection_controls_identity_and_reuses_original_event_exec
     skill.add_callback(adapter.on_identity_event)
 
     adapter.on_vision_frame(frame)
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     if identity_needed:
         await skill._auto_task
         provider.search_persons.assert_awaited_once()
@@ -133,7 +133,7 @@ async def test_late_identity_cannot_publish_after_its_original_demand_changes(
         return FaceSearchResult((FaceCandidate('owner', '主人', 99),))
 
     provider.search_persons.side_effect = search
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     task = skill._auto_task
     await entered.wait()
     if change in {'disabled', 'removed'}:
@@ -167,14 +167,14 @@ async def test_disabling_demand_cancels_search_and_reenable_can_search_again(
         await asyncio.Event().wait()
 
     provider.search_persons.side_effect = search
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     task = skill._auto_task
     await entered.wait()
     record['desired_status'] = 'disabled'
     _, jpeg = skill._frame_getter()
     frame = {**frame, 'frame_id': 2, 'ts': time.time()}
     skill._frame_getter = lambda: (frame, jpeg)
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     with pytest.raises(asyncio.CancelledError):
         await task
     assert skill.current.status == 'idle'
@@ -182,7 +182,7 @@ async def test_disabling_demand_cancels_search_and_reenable_can_search_again(
     record['desired_status'] = 'enabled'
     provider.search_persons.side_effect = None
     frame = {**frame, 'frame_id': 3, 'ts': time.time()}
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     await skill._auto_task
     assert skill.current.role == 'owner'
     assert provider.search_persons.await_count == 2
@@ -191,7 +191,7 @@ async def test_disabling_demand_cancels_search_and_reenable_can_search_again(
 async def test_explicit_identity_request_works_without_a_saved_identity_teaching(
         recognition, listener, monkeypatch):
     skill, provider, frame = wire_identity(recognition, listener, monkeypatch)
-    service._on_identity_vision_frame(frame)
+    await service._on_identity_vision_frame(frame)
     provider.search_persons.assert_not_awaited()
     assert skill._auto_task is None
     assert (await skill.recognize_now()).role == 'owner'

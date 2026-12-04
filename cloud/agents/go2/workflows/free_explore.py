@@ -54,6 +54,7 @@ class MotivationState(TypedDict, total=False):
     reply_text: str
     reply_emotion: str
     reply_error: str
+    response_decision: dict
 
 
 class EventDecision(EmotionModel):
@@ -69,6 +70,33 @@ class ActivityDecision(BaseModel):
 
     action: Literal["observe", "social", "explore", "wait"]
     reason: str = Field(min_length=1, max_length=300)
+
+
+async def select_response(policy: dict, candidates: list[dict], event: dict,
+                          space, device_state: dict, *, model=None) -> dict:
+    """The response-selection phase of Go2's existing role Graph, also testable."""
+    from cloud.agents.common.training.responses.runtime import (
+        ResponseDecision, deterministic_decision, insufficient,
+        selection_messages, space_snapshot, validate_decision,
+    )
+    decision = deterministic_decision(policy, candidates)
+    if decision is not None:
+        return decision
+    try:
+        space = space_snapshot(space)
+        if model is None:
+            from cloud.go2.models import get_text_llm
+            model = get_text_llm()
+        if model is None:
+            return insufficient('response_model_unavailable')
+        answer = await model.with_structured_output(
+            ResponseDecision, method='function_calling').ainvoke(
+                selection_messages('Go2', policy, candidates, event, space, device_state))
+        return validate_decision(answer, candidates, space)
+    except Exception as exc:
+        emit_agent_event('model.error', agent_id='go2', run_id=event.get('event_id'),
+                         stage='response_selection', error=type(exc).__name__)
+        return insufficient('response_judgment_unavailable')
 
 
 def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: Any = None,
@@ -110,6 +138,33 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
         profile = profile_loader()
         event = state.get("pending_event") or {}
         if event:
+            if event.get('kind') == 'response_policy_event':
+                from cloud.agents.common.training.responses.runtime import (
+                    claim_choice, commit_choice, publish_decision, response_current, insufficient,
+                )
+                response = event['response']
+                occurrence = event['observation']
+                identity, prior = claim_choice('go2', occurrence, response.get('policy'))
+                decision = prior
+                if decision is None:
+                    decision = response.get('decision') or await select_response(
+                        response['policy'], response['candidates'], occurrence,
+                        state.get('space_summary'), state.get('device_state') or {}, model=model)
+                    commit_choice(identity, decision)
+                if not response_current(occurrence):
+                    decision = insufficient('response_context_expired')
+                publish_decision('go2', occurrence, response.get('policy'), decision)
+                choice = decision['choice']
+                return {'should_explore': False, 'should_social': False,
+                        'response_decision': decision,
+                        'event_decision': {'select': 'accept', 'skip': 'decline',
+                                           'insufficient_information': 'defer'}[choice],
+                        'decision_reason': decision.get('reason', ''),
+                        'selected_teaching_id': decision.get('teaching_id'),
+                        'current_goal': {'kind': 'teaching', 'event_id': event.get('event_id'),
+                                         'deadline': occurrence.get('deadline')},
+                        'task_stage': 'accepted' if choice == 'select' else 'finished',
+                        'next_action': 'execute_teaching' if choice == 'select' else 'none'}
             if event.get("kind") in {"activity_started", "activity_observed", "activity_progress"}:
                 action, reason = "wait", "activity_decision_unavailable"
                 activity = state.get("activity_request") or {}

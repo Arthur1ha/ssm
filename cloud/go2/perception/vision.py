@@ -1,10 +1,11 @@
 import asyncio
 from asyncio import to_thread as image_work
+import inspect
 import logging
 import math
 import time
 from collections import OrderedDict
-from typing import Callable, NotRequired, TypedDict
+from typing import Awaitable, Callable, NotRequired, TypedDict
 
 import cv2
 import numpy as np
@@ -34,6 +35,10 @@ class CameraFrame(TypedDict):
     source_frame_id: NotRequired[int]
     camera_session_id: NotRequired[str]
     goal_revision: NotRequired[int]
+    image_source: NotRequired[str]
+    width: NotRequired[int]
+    height: NotRequired[int]
+    timestamp_source: NotRequired[str]
 
 
 class VisionFrame(CameraFrame):
@@ -179,9 +184,9 @@ def select_enrollment_face(frame: VisionFrame, frame_bytes: bytes) -> bytes:
 
 # ── 后台检测循环 ──────────────────────────────────────────────────
 
-OnFrameCallback = Callable[[VisionFrame], None]
-OnCameraCallback = Callable[[CameraFrame], None]
-OnMotionCallback = Callable[[dict], None]
+OnFrameCallback = Callable[[VisionFrame], None | Awaitable[None]]
+OnCameraCallback = Callable[[CameraFrame], None | Awaitable[None]]
+OnMotionCallback = Callable[[dict], None | Awaitable[None]]
 
 
 def _goal_revision():
@@ -212,6 +217,8 @@ class VisionLoop:
         self._inference_task: asyncio.Task | None = None
         self._pending_detection = None
         self._processing_frame_id: int | None = None
+        self._motion_log_state = None
+        self._motion_log_at = 0.
 
     def add_camera_callback(self, cb: OnCameraCallback) -> None:
         if cb not in self._camera_callbacks:
@@ -327,12 +334,15 @@ class VisionLoop:
         self._next_frame_id += 1
         frame = CameraFrame(frame_id=frame_id, ts=observed['ts'],
                             source_frame_id=source[1], camera_session_id=source[0])
+        frame.update({key: meta[key] for key in ('image_source', 'width', 'height', 'timestamp_source')
+                      if key in meta})
         if self._motion_callbacks:
             frame['goal_revision'] = _goal_revision()
         self._last_source = source
         self._frames[frame_id] = sample
         self._trim_frames()
-        self._broadcast(self._camera_callbacks, frame)
+        await self._broadcast(self._camera_callbacks, frame,
+                              is_current=lambda: generation == self._generation and frame_is_fresh(frame))
         if not (self._callbacks or self._motion_callbacks) or generation != self._generation:
             return
         self._pending_detection = (sample, frame, generation)
@@ -396,7 +406,8 @@ class VisionLoop:
                 if not self._sample_current(frame, generation):
                     return
                 self.latest = result
-                self._broadcast(self._callbacks, result)
+                await self._broadcast(self._callbacks, result,
+                                      is_current=lambda: self._sample_current(frame, generation))
             except Exception as exc:
                 detection_error = exc
         if (self._sample_current(frame, generation) and self._motion_callbacks
@@ -405,7 +416,10 @@ class VisionLoop:
                 result = await image_work(motion_detector.analyze, image, frame)
                 if (self._sample_current(frame, generation) and frame.get('goal_revision') == _goal_revision()):
                     self.latest_motion = result
-                    self._broadcast(self._motion_callbacks, result)
+                    self._log_motion(result)
+                    await self._broadcast(self._motion_callbacks, result,
+                                          is_current=lambda: self._sample_current(frame, generation)
+                                          and frame.get('goal_revision') == _goal_revision())
                 else:
                     motion_detector.reset()
             except Exception as exc:
@@ -414,15 +428,39 @@ class VisionLoop:
                            'availability': motion_detector.availability()}
                 if (self._sample_current(frame, generation)
                         and frame.get('goal_revision') == _goal_revision()):
-                    self._broadcast(self._motion_callbacks, unknown)
+                    await self._broadcast(self._motion_callbacks, unknown,
+                                          is_current=lambda: self._sample_current(frame, generation)
+                                          and frame.get('goal_revision') == _goal_revision())
         if detection_error is not None:
             raise detection_error
 
+    def _log_motion(self, result):
+        from cloud.observability import emit_agent_event
+        observations = result.get('observations') or {}
+        hand = observations.get('vision.hand_gesture') or {}
+        signature = (result.get('camera_session_id'), result.get('goal_revision'),
+                     hand.get('gesture'), observations.get('vision.body_posture'), result.get('availability'))
+        now = time.monotonic()
+        if signature != self._motion_log_state or result.get('events') or now - self._motion_log_at >= 10:
+            self._motion_log_state, self._motion_log_at = signature, now
+            emit_agent_event('vision.motion', agent_id='go2', session_id='go2-teachings',
+                phase='perception', source_frame_id=result.get('source_frame_id'),
+                camera_session_id=result.get('camera_session_id'), frame_id=result.get('frame_id'),
+                observed_at=result.get('ts'), goal_revision=result.get('goal_revision'),
+                observations=result.get('observations'), events=result.get('events'),
+                availability=result.get('availability'), timings=result.get('timings'))
+
     @staticmethod
-    def _broadcast(callbacks, result) -> None:
+    async def _broadcast(callbacks, result, *, is_current=None) -> None:
         for cb in list(callbacks):
+            if is_current is not None and not is_current():
+                break
+            if cb not in callbacks:
+                continue
             try:
-                cb(result)
+                outcome = cb(result)
+                if inspect.isawaitable(outcome):
+                    await outcome
             except Exception as exc:
                 logger.warning("[Vision] 回调异常: %s", exc)
 
@@ -430,7 +468,14 @@ class VisionLoop:
         next_sample = time.monotonic()
         while True:
             try:
-                await self._sample(frame_provider(), wait_detection=False)
+                generation = self._generation
+                goal_revision = _goal_revision() if self._motion_callbacks else None
+                captured = frame_provider()
+                if inspect.isawaitable(captured):
+                    captured = await captured
+                if (generation == self._generation
+                        and (not self._motion_callbacks or goal_revision == _goal_revision())):
+                    await self._sample(captured, wait_detection=False)
             except Exception as exc:
                 logger.warning("[Vision] 检测失败: %s", exc)
             next_sample = max(next_sample + self.interval, time.monotonic())

@@ -1,5 +1,6 @@
 """A lamp's confirmed color must be observed on a later camera frame."""
 import base64
+from unittest.mock import AsyncMock
 import time
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ def observer(monkeypatch):
                         "captured_at": time.time(), "odom_session_id": "session"}),
     ])
     robot = SimpleNamespace(is_connected=True, _odom_session_id="session",
-                            latest_frame_snapshot=lambda: next(frames))
+                            capture_perception_snapshot=AsyncMock(side_effect=lambda: next(frames)))
     monkeypatch.setattr(executor, "go2", robot)
     monkeypatch.setattr(executor, "runtime_for", lambda _robot: None)
     monkeypatch.setattr(executor, "_audit", lambda _name, _context, result, *_args: result)

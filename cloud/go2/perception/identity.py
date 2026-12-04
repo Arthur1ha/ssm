@@ -1,11 +1,12 @@
 """Go2 身份运行时 skill：视觉帧、云端 provider 与本地关系记忆的唯一编排层。"""
 
 import asyncio
+import inspect
 import logging
 import os
 import time
 from dataclasses import asdict, dataclass
-from typing import Callable
+from typing import Awaitable, Callable
 
 from cloud.space.people.provider import (
     FACE_MATCH_THRESHOLD,
@@ -170,7 +171,7 @@ class IdentitySkill:
         return pair[0], self._get_face_crop(frame_pair=pair)
 
     def on_vision_frame(self, frame: VisionFrame, *, demand: tuple = (),
-                        demand_is_current: Callable[[], bool] | None = None) -> None:
+                        demand_is_current: Callable[[], bool | Awaitable[bool]] | None = None) -> None:
         """Track person evidence; only explicit teaching demand starts a search."""
         if demand != self._background_demand:
             self._background_demand = demand
@@ -212,9 +213,13 @@ class IdentitySkill:
         self._previous_face_count = face_count
         if not should_search:
             return
-        def still_requested() -> bool:
-            return (demand == self._background_demand
-                    and (demand_is_current is None or demand_is_current()))
+        async def still_requested() -> bool:
+            if demand != self._background_demand:
+                return False
+            current = demand_is_current() if demand_is_current is not None else True
+            if inspect.isawaitable(current):
+                current = await current
+            return bool(current) and demand == self._background_demand
         try:
             self._auto_task = asyncio.get_running_loop().create_task(
                 self.recognize_now(still_requested=still_requested))
@@ -231,11 +236,12 @@ class IdentitySkill:
         except Exception:
             logger.exception("[Identity] 自动识别任务异常")
 
-    async def recognize_now(self, *, still_requested: Callable[[], bool] | None = None) -> IdentitySnapshot:
+    async def recognize_now(self, *, still_requested: Callable[[], bool | Awaitable[bool]] | None = None) -> IdentitySnapshot:
         """Explicit user requests work independently of background teachings."""
-        def request_is_current() -> bool:
+        async def request_is_current() -> bool:
             try:
-                return still_requested is None or still_requested()
+                current = still_requested() if still_requested is not None else True
+                return bool(await current if inspect.isawaitable(current) else current)
             except Exception:
                 logger.exception('[Identity] 身份观察需求复核失败')
                 return False
@@ -245,11 +251,11 @@ class IdentitySkill:
         if self._search_lock.locked():
             return self._snapshot("searching", error_code="busy")
         async with self._search_lock:
-            if not request_is_current():
+            if not await request_is_current():
                 return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
             if not self._provider_ready and not await self.check_provider(force=False):
                 return self._current
-            if not request_is_current():
+            if not await request_is_current():
                 return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
             face_generation = self._face_generation
             self._set_current(self._snapshot("searching"))
@@ -257,14 +263,20 @@ class IdentitySkill:
                 frame, crop = await asyncio.to_thread(self._face_crop_snapshot)
                 if face_generation != self._face_generation:
                     return self._current
-                if not request_is_current() or not frame_is_fresh(frame):
+                requested = await request_is_current()
+                if face_generation != self._face_generation:
+                    return self._current
+                if not requested or not frame_is_fresh(frame):
                     return self._set_current(self._snapshot('idle'))
                 self._last_search_ts = time.time()
                 result = await self.provider.search_persons(crop)
             except (VisionFaceRejected, FaceProviderError) as exc:
                 if face_generation != self._face_generation:
                     return self._current
-                if not request_is_current():
+                requested = await request_is_current()
+                if face_generation != self._face_generation:
+                    return self._current
+                if not requested:
                     return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
                 if isinstance(exc, FaceProviderError) and not isinstance(exc, FaceImageRejected):
                     self._provider_ready = False
@@ -272,10 +284,11 @@ class IdentitySkill:
                 code = getattr(exc, "code", "recognition_failed")
                 return self._set_current(self._snapshot("error", error_code=code))
 
+            requested = await request_is_current()
             latest = self._current_frame()
             if face_generation != self._face_generation:
                 return self._current
-            if (not request_is_current() or not frame_is_fresh(frame)
+            if (not requested or not frame_is_fresh(frame)
                     or not frame_is_fresh(latest) or latest["faces"]["count"] != 1
                     or not _same_face(frame, latest)):
                 # The result belongs to a face that left or a different group

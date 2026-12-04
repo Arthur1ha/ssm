@@ -65,6 +65,32 @@ def test_crouching_needs_both_bent_visible_legs():
     assert classify_posture(points)['body'] is None
 
 
+def test_frontal_knee_flexion_uses_depth_instead_of_straight_screen_projection():
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    for index in (25, 26):
+        world[index]['z'] = -.3
+    # From the front both legs project as straight; their actual flexion is
+    # in depth. Image-only classification used to report standing here.
+    assert classify_posture(points)['body'] == 'standing'
+    assert classify_posture(points, world_landmarks=world)['body'] == 'crouching'
+    points[27]['visibility'] = .2
+    assert classify_posture(points, world_landmarks=world)['body'] is None
+
+
+def test_invalid_world_pose_cannot_fall_back_to_false_standing():
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    assert classify_posture(points, world_landmarks=world)['body'] == 'standing'
+    world[25]['z'] = float('nan')
+    assert classify_posture(points, world_landmarks=world)['body'] is None
+    assert classify_posture(points, world_landmarks=[])['body'] is None
+
+
 @pytest.mark.parametrize('value', [float('nan'), float('inf'), -1, 0])
 def test_invalid_aspect_is_unknown(value):
     assert classify_posture(landmarks(), aspect_ratio=value)['postures'] == []

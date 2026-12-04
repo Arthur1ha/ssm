@@ -649,10 +649,31 @@ def resolve_training_step(record, catalog, step_index, current_state, overrides=
     return {**prepared, 'transition_id': matching[0]['id'], 'skip': False}
 
 
-def _selected_application(records, card, catalog, current, action, params, context):
+def validate_response_application(context, record, catalog, policies, records, *, require_fresh=True):
+    """Validate a server-selected policy against the caller's locked partition."""
+    if context.response_policy_id is None and context.response_policy_revision is None:
+        return None
+    from cloud.agents.common.training.responses.service import validate_admission
+    if (not context.response_policy_id or type(context.response_policy_revision) is not int
+            or context.origin_kind != 'agent_autonomous' or context.trigger_ref is not None
+            or context.training_overrides or context.manual_behavior is not None
+            or not isinstance(context.trigger_event, dict)
+            or context.trigger_event.get('simulation') is True
+            or context.trigger_event.get('goal_revision') != context.goal_revision
+            or policies is None):
+        raise TrainingError('response_authorization_invalid')
+    return validate_admission(
+        context.response_policy_id, context.response_policy_revision,
+        record['teaching_id'], record['revision'], context.trigger_event,
+        catalog, policies, records, now=time.time(), require_fresh=require_fresh)
+
+
+def _selected_application(records, card, catalog, current, action, params, context,
+                          response_policies=None):
     reference = context.training_ref or context.trigger_ref
     if reference is None:
-        if context.training_revision is not None or context.trigger_revision is not None:
+        if (context.training_revision is not None or context.trigger_revision is not None
+                or context.response_policy_id is not None or context.response_policy_revision is not None):
             raise TrainingError('training_selection_invalid')
         return None, None
     selected = next((row for row in records if row['teaching_id'] == reference), None)
@@ -669,6 +690,23 @@ def _selected_application(records, card, catalog, current, action, params, conte
              else getattr(context, 'trigger_step_index', None))
     if type(index) is not int or not 0 <= index < len(selected['definition']['steps']):
         raise TrainingError('training_step_invalid')
+    if context.response_policy_id is not None or context.response_policy_revision is not None:
+        try:
+            policy = validate_response_application(
+                context, selected, catalog, response_policies, records,
+                require_fresh=not context.response_action_started)
+            # Candidate conditions admit the whole chain. They are checked at
+            # its first physical step, never imposed on all subsequent steps.
+            if not context.response_action_started:
+                from cloud.agents.common.training.policy import evaluate_conditions
+                candidate = next(row for row in policy['definition']['candidates']
+                                 if row['teaching_id'] == reference)
+                reasons = evaluate_conditions(candidate['conditions'],
+                    {'state': current, 'state_fresh': True, 'requester': context.requester}, now=time.time())
+                if reasons:
+                    raise TrainingError(reasons[0]['code'])
+        except ValueError as exc:
+            raise TrainingError(getattr(exc, 'code', str(exc))) from exc
     if selected['definition']['trigger']:
         if (context.trigger_ref != reference or context.origin_kind != 'agent_autonomous'
                 or context.trigger_revision != selected['revision']
@@ -699,7 +737,8 @@ def _selected_application(records, card, catalog, current, action, params, conte
     return selected, index
 
 
-def evaluate_execution(card, current, action, params, context, records, completion_history, *, state_fresh=True):
+def evaluate_execution(card, current, action, params, context, records, completion_history, *,
+                       state_fresh=True, response_policies=None):
     """Every device boundary enforces current matching step guards and defaults."""
     result = {'allowed': True, 'params': dict(params), 'reasons': [], 'training_refs': [], 'transition_id': None}
     if action == 'StopMove':
@@ -710,7 +749,8 @@ def evaluate_execution(card, current, action, params, context, records, completi
     if manual and manual.get('transient') and manual.get('unit_id') == card['unit_id']:
         records.append(manual['record'])
     try:
-        selected, selected_index = _selected_application(records, card, catalog, current, action, params, context)
+        selected, selected_index = _selected_application(
+            records, card, catalog, current, action, params, context, response_policies)
     except (TrainingError, ValueError) as exc:
         return {**result, 'allowed': False, 'reasons': [{'code': getattr(exc, 'code', str(exc))}]}
     action_edges = [edge for edge in catalog['transitions'] if edge['action'] == action
@@ -726,6 +766,8 @@ def evaluate_execution(card, current, action, params, context, records, completi
         if record['desired_status'] != 'enabled' or context.origin_kind not in definition['origins']:
             continue
         is_selected = selected is not None and selected['teaching_id'] == record['teaching_id']
+        if definition.get('reusable') and not is_selected:
+            continue
         if definition['trigger'] and context.trigger_ref != record['teaching_id']:
             continue
         if (definition.get('situation') or definition.get('emotion') is not None) and not is_selected:

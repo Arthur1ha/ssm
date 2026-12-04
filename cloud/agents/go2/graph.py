@@ -170,6 +170,29 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
     delegated = bool(run.parent_run_id) and context.origin_kind == "user_delegated"
     publish_reply = publish_reply and not delegated
 
+    response_turn = None
+    if (context.trigger_event and context.trigger_event.get('id') == 'peer.message'
+            and task_adapter is None and allowed_tools is None and tool_guard is None
+            and skill_id in (None, 'go2_chat') and not context.manual_behavior):
+        from cloud.agents.common.runner import invoke_blocking
+        from cloud.agents.common.training import service as training_service, store as training_store
+        from cloud.agents.common.training.catalog import catalog_for
+        from cloud.agents.common.training.responses.service import list_policies
+        from cloud.agents.common.training.responses.runtime import prepare_response
+        from cloud.go2.card import _build_go2_card
+        policies = await invoke_blocking(list_policies, 'go2', space_id=context.space_id)
+        if policies:
+            card = _build_go2_card()
+            await invoke_blocking(training_service.load_runtime, card, context)
+            snapshot = go2.state_snapshot()
+            response_turn = prepare_response(
+                {**context.trigger_event, 'goal_revision': context.goal_revision}, policies,
+                await invoke_blocking(training_store.list_records, 'go2', space_id=context.space_id),
+                catalog_for(card), {'state': snapshot,
+                    'state_fresh': snapshot.get('body_telemetry_fresh') is True}, now=time.time())
+            if response_turn['matched']:
+                initial_tool = ('select_event_response', {})
+
 
     def build_messages(current: GraphRun):
         from cloud.agents.go2.personality.profile import get_profile
@@ -230,7 +253,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
     # claiming an interaction. Other accepted Graph tasks own play until their
     # true terminal or clarification event, including time spent waiting on LLM.
     read_or_life = initial_tool is not None and (
-        initial_tool[0] in READ_ONLY_TOOLS or initial_tool[0] in {'go2_life', 'apply_training'}
+        initial_tool[0] in READ_ONLY_TOOLS or initial_tool[0] in {'go2_life', 'apply_training', 'select_event_response'}
         or (initial_tool[0] in TOOL_REGISTRY and TOOL_REGISTRY[initial_tool[0]].motion))
     if runtime is not None and not runtime.active_reason() and not read_or_life:
         if context.origin_kind != 'agent_autonomous':
@@ -260,6 +283,44 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             submitted = task_adapter.submit(name, arguments)
             if submitted is not None:
                 return submitted
+        if name == 'select_event_response' and response_turn and response_turn['matched']:
+            from cloud.agents.common.training.responses.runtime import (
+                claim_choice, commit_choice, publish_decision, response_run_id,
+            )
+            from cloud.agents.go2.workflows.free_explore import select_response
+            from cloud.go2.space_context import prompt_space_context
+            from cloud.agents.common.training.tools import prepare_training_application
+            from cloud.go2.service import run_training_behavior
+            occurrence = {**context.trigger_event, 'goal_revision': context.goal_revision}
+            policy = response_turn.get('policy')
+            identity, decision = claim_choice('go2', occurrence, policy)
+            if decision is None:
+                decision = response_turn.get('decision') or await select_response(
+                    policy, response_turn['candidates'], occurrence,
+                    prompt_space_context(), go2.state_snapshot())
+                commit_choice(identity, decision)
+            get_goal_registry().check(context.goal_revision)
+            from cloud.peers.turns import peer_turn_available
+            if not peer_turn_available():
+                return {'result': 'cancelled', 'error': 'peer_context_superseded', 'final': True}
+            publish_decision('go2', occurrence, policy, decision)
+            intent = next((item for item in response_turn['candidates']
+                           if item['teaching_id'] == decision.get('teaching_id')), None)
+            if decision['choice'] != 'select' or intent is None:
+                return {'result': 'ok', 'response_decision': decision, 'final': True}
+            trusted = replace(context, response_policy_id=policy['policy_id'],
+                              response_policy_revision=policy['revision'], trigger_event=occurrence)
+            try:
+                prepared = await prepare_training_application({'unit_id': 'go2',
+                    'teaching_id': intent['teaching_id'], 'revision': intent['revision'],
+                    'overrides': {}}, trusted)
+            except ValueError as exc:
+                return {'result': 'blocked', 'error': str(exc), 'final': True}
+            result = await run_training_behavior(prepared, trusted,
+                run_id=response_run_id('go2', occurrence['event_id']),
+                **({'availability': training_availability} if training_availability is not None else {}))
+            motion_unconfirmed = result.get('result') in {'accepted', 'executing', 'unknown', 'timeout'}
+            return {**result, 'response_decision': decision, 'final': True}
         if name == "apply_training":
             if allowed_tools is not None or tool_guard is not None or skill_id not in (None, 'go2_chat'):
                 return {'result': 'rejected', 'error': 'training_not_allowed_for_restricted_task'}
@@ -442,6 +503,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             return current
 
         declarations = tool_schemas(context)
+        if response_turn and response_turn['matched']:
+            from cloud.agents.common.training.responses.runtime import SelectEventResponse
+            declarations['select_event_response'] = SelectEventResponse
         if allowed_tools is None:
             from cloud.agents.common.training.tools import SCHEMAS as training_schemas
             declarations['apply_training'] = training_schemas['apply_training']

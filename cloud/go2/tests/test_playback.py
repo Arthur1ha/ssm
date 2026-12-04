@@ -77,6 +77,24 @@ async def test_offer_is_video_only_and_does_not_create_robot_connection(viewers)
     assert item.robot is robot and item.camera_session == 'camera-a'
 
 
+async def test_h264_preference_is_applied_during_real_offer_negotiation(monkeypatch):
+    from aiortc.sdp import SessionDescription
+    monkeypatch.setenv('GO2_VIDEO_ICE_SERVERS', '[]')
+    monkeypatch.setenv('GO2_VIDEO_WEBRTC_ENABLED', 'true')
+    client = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+    client.addTransceiver('video', direction='recvonly')
+    manager = playback.PlaybackViewers()
+    try:
+        await client.setLocalDescription(await client.createOffer())
+        answer = await manager.create_answer(camera(), authorization(), client.localDescription.sdp)
+        video = SessionDescription.parse(answer['sdp']).media[0]
+        assert video.rtp.codecs[0].mimeType.lower() == 'video/h264'
+        assert any(codec.mimeType.lower() == 'video/vp8' for codec in video.rtp.codecs)
+    finally:
+        await manager.close_all()
+        await client.close()
+
+
 @pytest.mark.parametrize('sdp', [OFFER.replace('recvonly', 'sendrecv'),
                                  OFFER.replace('m=video', 'm=audio'),
                                  OFFER + 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',
@@ -155,7 +173,8 @@ async def test_owner_cleanup_and_old_camera_cleanup_do_not_close_new_session(vie
     assert not viewers.viewers
 
 
-async def test_video_track_copies_frame_without_jpeg_and_rejects_old_session():
+@pytest.mark.parametrize('source_step', [6000, 60])
+async def test_video_track_copies_frame_without_jpeg_and_rejects_old_session(source_step):
     source = VideoFrame(1280, 720, 'yuv420p')
     source.pts, source.time_base = 3000, Fraction(1, 90000)
     robot = camera()
@@ -164,13 +183,14 @@ async def test_video_track_copies_frame_without_jpeg_and_rejects_old_session():
         nonlocal count
         count += 1
         return source, {'frame_id': count, 'received_at': time.monotonic(),
-                        'source_pts': count * 6000, 'source_time_base': 1 / 90000}
+                        'source_pts': count * source_step, 'source_time_base': 1 / 90000}
     robot.wait_for_video_frame = wait
     track = playback.CameraPlaybackTrack(robot, 'camera-a')
     first, second = await track.recv(), await track.recv()
-    assert (first.width, first.height) == (640, 360)
+    assert (first.width, first.height) == (1280, 720)
     assert first is not source and first is not second
-    assert second.pts - first.pts == 6000 and source.pts == 3000
+    assert second.pts - first.pts >= 90000 / track.fps * .95
+    assert source.pts == 3000, 'Playback cannot rewrite the original camera observation'
     robot._odom_session_id = 'camera-b'
     from aiortc.mediastreams import MediaStreamError
     with pytest.raises(MediaStreamError):
@@ -178,14 +198,28 @@ async def test_video_track_copies_frame_without_jpeg_and_rejects_old_session():
     track.stop()
 
 
+def test_playback_defaults_preserve_720p_and_explicit_budget_still_downscales(monkeypatch):
+    monkeypatch.delenv('GO2_VIDEO_PLAYBACK_WIDTH', raising=False)
+    assert playback.playback_config()['width'] == 1280
+    source = VideoFrame(1280, 720, 'yuv420p')
+    full = playback._output_frame(source, playback.playback_config()['width'], 0)
+    assert (full.width, full.height) == (1280, 720)
+    monkeypatch.setenv('GO2_VIDEO_PLAYBACK_WIDTH', '640')
+    small = playback._output_frame(source, playback.playback_config()['width'], 0)
+    assert (small.width, small.height) == (640, 360)
+    native = playback._output_frame(VideoFrame(640, 360, 'yuv420p'), 1280, 0)
+    assert (native.width, native.height) == (640, 360), 'A small source cannot be upscaled into HD'
+
+
 async def test_real_aiortc_loopback_plays_shared_video_without_jpeg(monkeypatch):
     from cloud.go2.connection.frames import FrameSample
     monkeypatch.setenv('GO2_VIDEO_ICE_SERVERS', '[]')
     monkeypatch.setenv('GO2_VIDEO_WEBRTC_ENABLED', 'true')
+    monkeypatch.delenv('GO2_VIDEO_PLAYBACK_WIDTH', raising=False)
     monkeypatch.setattr(FrameSample, 'jpeg', lambda *a, **kw: pytest.fail('playback cannot require JPEG'))
     robot = Go2Video()
     robot.is_connected, robot._odom_session_id = True, 'loopback-camera'
-    frame = VideoFrame(640, 360, 'yuv420p')
+    frame = VideoFrame(1280, 720, 'yuv420p')
     source = asyncio.Queue()
     robot._video_task = asyncio.create_task(robot._consume_video(SimpleNamespace(recv=source.get)))
     client = RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -208,7 +242,8 @@ async def test_real_aiortc_loopback_plays_shared_video_without_jpeg(monkeypatch)
         track = await asyncio.wait_for(received, 5)
         first = await asyncio.wait_for(track.recv(), 8)
         second = await asyncio.wait_for(track.recv(), 3)
-        assert first.width == second.width == 640
+        assert first.width == second.width == 1280
+        assert first.height == second.height == 720
         assert second.pts > first.pts
         assert len(robot._frame_samples) <= 3 and not robot._snapshot_jobs
     finally:

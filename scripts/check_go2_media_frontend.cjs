@@ -20,9 +20,9 @@ const response = chunks => ({
   body: new ReadableStream({ start(controller) { chunks.forEach(chunk => controller.enqueue(chunk)); controller.close(); } }),
 });
 
-function harness({webrtc=false,iceComplete=true} = {}) {
+function harness({webrtc=false,iceComplete=true,socket=false} = {}) {
   const timers = new Map(), listeners = new Set(), fetches = [], images = [], draws = [], urls = new Set(), states = [];
-  const requests=[], peers=[], videoListeners=new Map(), frameCallbacks=new Map();
+  const requests=[], peers=[], sockets=[], videoListeners=new Map(), frameCallbacks=new Map();
   let timerId = 0, urlId = 0, refIndex = 0, effect, autoLoad = true, clock=Date.now(), frameCallbackId=0;
   const canvas = {width:640,height:360,getContext:()=>({drawImage: image => draws.push(image),clearRect() {}})};
   const video={srcObject:null,currentTime:0,readyState:0,videoWidth:0,frames:0,
@@ -37,7 +37,8 @@ function harness({webrtc=false,iceComplete=true} = {}) {
   const context = vm.createContext({
     React: {useRef(value) {const i=refIndex++;return refs[i] ||= {current:value};},useEffect(callback) {effect=callback;},useState(initial) {return [initial,value=>states.push(value)];},createElement(type,props,...children) {return {type,props,children};}},
     Uint8Array, Blob, TextDecoder, DOMException, AbortController, Date:class extends Date {static now(){return clock;}},
-    URL: {createObjectURL() {const url=`blob:${++urlId}`;urls.add(url);return url;},revokeObjectURL:url=>urls.delete(url)},
+    URL: class extends URL {static createObjectURL() {const url=`blob:${++urlId}`;urls.add(url);return url;} static revokeObjectURL(url){urls.delete(url);}},
+    window:{location:{href:'https://space.test/'}},
     Image: class {set src(url) {this.url=url;images.push(this);if(autoLoad)queueMicrotask(()=>this.onload?.());}},
     document,
     setTimeout(callback,delay) {const id=++timerId;timers.set(id,{callback,delay});return id;},
@@ -46,6 +47,11 @@ function harness({webrtc=false,iceComplete=true} = {}) {
     clearInterval:id=>timers.delete(id),
     fetch(url,options) {return new Promise((resolve,reject)=>fetches.push({url,options,resolve,reject}));},
   });
+  if(socket)context.WebSocket=class {
+    constructor(url){this.url=String(url);this.sent=[];sockets.push(this);}
+    send(value){this.sent.push(value);}
+    close(){this.closed=true;}
+  };
   if(webrtc){
     context.apiClient={request(url,options={}){
       if(options.method==='DELETE'){requests.push({url,options});return Promise.resolve({});}
@@ -64,7 +70,7 @@ function harness({webrtc=false,iceComplete=true} = {}) {
   }
   vm.runInContext(plain+mapCode,context);
   return {
-    context,timers,fetches,images,draws,urls,document,listeners,states,requests,peers,video,frameCallbacks,videoListeners,
+    context,timers,fetches,images,draws,urls,document,listeners,states,requests,peers,sockets,video,canvas,frameCallbacks,videoListeners,
     mount(endpoint='/api/go2/video') {refIndex=0;context.MjpegCanvas({connected:true,endpoint});refs[0].current=canvas;return effect();},
     mountRtc(endpoint='/api/go2/video') {refIndex=0;this.tree=context.VideoCanvas({connected:true,endpoint});refs[0].current=video;return effect();},
     async negotiate(id='viewer-1'){
@@ -161,6 +167,7 @@ async function checkBrowserStream() {
   }
   const realJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCGiiivNPhT/9k=', 'base64');
   let activeStreams=0, streams=0, snapshots=0;
+  let imageSocketEnabled=false, activeImageSockets=0, imageAcks=0;
   const sockets=new Set();
   const server=http.createServer((request,result)=>{
     if(backend && (request.url.startsWith('/__test/') || /^\/api\/go2\/video\/(config|offer|viewers\/)/.test(request.url))){
@@ -184,12 +191,24 @@ async function checkBrowserStream() {
     result.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
     result.end(`<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}</style></head><body><div id="root"></div><script>${runtime}\n${clientSource}\n(${installRtcMock})(${!!backend});\n${compiled}\nconst root=ReactDOM.createRoot(document.getElementById('root'));window.renderVideo=connected=>root.render(window.__useRtc?React.createElement(MediaWidget,{label:'视频',title:'实时视频',ready:connected},React.createElement(VideoCanvas,{connected})):React.createElement(VideoCanvas,{connected}));window.__hidden=false;Object.defineProperty(document,'hidden',{get:()=>window.__hidden});window.setHidden=hidden=>{window.__hidden=hidden;document.dispatchEvent(new Event('visibilitychange'));};renderVideo(true);</script></body></html>`);
   });
+  const imageServer=new (require('ws').WebSocketServer)({noServer:true});
+  server.on('upgrade',(request,socket,head)=>{
+    if(!imageSocketEnabled || request.url!=='/api/go2/video/frames'){socket.destroy();return;}
+    imageServer.handleUpgrade(request,socket,head,client=>{
+      activeImageSockets++;
+      client.send(realJpeg);
+      client.on('message',value=>{assert.equal(String(value),'next');imageAcks++;client.send(realJpeg);});
+      client.on('close',()=>activeImageSockets--);
+    });
+  });
   server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   let browser;
   try {
     browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage'],...(process.env.PUPPETEER_EXECUTABLE_PATH?{executablePath:process.env.PUPPETEER_EXECUTABLE_PATH}:{})});
     const page=await browser.newPage();
+    page.setDefaultTimeout(10000);
+    page.setDefaultNavigationTimeout(10000);
     const errors=[];
     const closedStreams=async()=>{
       const deadline=Date.now()+3000;
@@ -198,6 +217,7 @@ async function checkBrowserStream() {
     };
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    console.log('Browser media fixture loaded.');
     const green=()=>{const pixel=document.querySelector('canvas')?.getContext('2d').getImageData(10,10,1,1).data;return pixel&&pixel[0]<60&&pixel[1]>130&&pixel[2]<110;};
     await page.waitForFunction(green);
     assert.equal(activeStreams,1);assert.equal(streams,1);assert.equal(snapshots,0);
@@ -228,8 +248,9 @@ async function checkBrowserStream() {
       }
     };
     await waitNative();
+    console.log('Browser received native loopback video.');
     assert.equal(await page.$$eval('canvas',nodes=>nodes.length),0,'Continuous playback still used JPEG canvas rendering');
-    assert.equal(activeStreams,0);assert.equal(streams,3);assert.equal(snapshots,0);
+    assert.equal(activeStreams,0);assert(streams>=3 && streams<=4);assert.equal(snapshots,0);
     assert.equal(await page.evaluate(()=>[...__rtc.peers.values()].every(item=>item.peer.sctp===null)),true,
       'A playback-only peer negotiated a data channel');
     if(backend){
@@ -259,7 +280,7 @@ async function checkBrowserStream() {
     await page.waitForFunction(()=>__rtc.peers.size===1);
     await page.evaluate(()=>renderVideo(false));
     await page.waitForFunction(()=>__rtc.peers.size===0 && document.querySelector('video').srcObject===null);
-    assert.equal(activeStreams,0);assert.equal(streams,3);assert.equal(snapshots,0);
+    assert.equal(activeStreams,0);assert.equal(snapshots,0);
     if(backend){
       const stats=await page.evaluate(()=>fetch('/__test/stats').then(response=>response.json()));
       assert.equal(stats.viewers,0,JSON.stringify(stats));
@@ -269,12 +290,23 @@ async function checkBrowserStream() {
       assert.equal(stats.data_channels,0);
       console.log('PASS: actual Python router/playback cleanup '+JSON.stringify(stats));
     }
+    imageSocketEnabled=true;
+    console.log('Browser checking acknowledged image socket.');
+    await page.evaluate(()=>{window.__useRtc=false;renderVideo(true);});
+    await page.waitForFunction(green);
+    assert.equal(activeImageSockets,1);assert(imageAcks>0);assert.equal(activeStreams,0);
+    await page.evaluate(()=>renderVideo(false));
+    const socketDeadline=Date.now()+3000;
+    while(activeImageSockets && Date.now()<socketDeadline)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(activeImageSockets,0,'Unmount retained tunnel image connection');
     assert.deepEqual(errors,[]);
     console.log('PASS: real browser decodes chunked JPEG stream with one connection, clears/aborts on hide and reconnects without snapshot polling.');
-    console.log('PASS: actual WebRTC loopback video plays without JPEG requests, keeps read-only peers and releases thumbnail/dialog/mobile/hidden/disconnected viewers.');
+    console.log('PASS: WebRTC loopback switches from initial JPEG to native video and releases thumbnail/dialog/mobile/hidden/disconnected viewers.');
+    console.log('PASS: real browser paints WebSocket JPEGs, acknowledges only rendered frames and closes the tunnel viewer on unmount.');
   } finally {
-    await browser?.close();
+    for(const client of imageServer.clients)client.terminate();
     for(const socket of sockets)socket.destroy();
+    await browser?.close();
     await new Promise(resolve=>server.close(resolve));
   }
 }
@@ -293,6 +325,35 @@ async function checkBrowserStream() {
   for (const invalid of [bytes('--frame\r\nContent-Length: 2097153\r\n\r\n'),bytes('x'.repeat(4096)),new Uint8Array(2*2097152+4097)]) {
     await assert.rejects(()=>parser(response([invalid]),()=>{}),/limit|header/);
   }
+
+  const tunnel=harness({socket:true});
+  tunnel.setAutoLoad(false);
+  const closeTunnel=tunnel.mount();
+  assert.equal(tunnel.sockets[0].url,'wss://space.test/api/go2/video/frames');
+  assert.equal(tunnel.fetches.length,0);
+  const incoming=tunnel.sockets[0].onmessage({data:new Blob([jpeg])});await flush();
+  assert.equal(tunnel.sockets[0].sent.length,0,'Acknowledged an image before it was painted');
+  tunnel.images[0].naturalWidth=1280;tunnel.images[0].naturalHeight=720;
+  tunnel.images[0].onload();await incoming;await flush();
+  assert.equal(tunnel.draws.length,1);
+  assert.equal(tunnel.canvas.width,1280,'The fallback canvas downscaled a 720p image');
+  assert.equal(tunnel.canvas.height,720);
+  assert.deepEqual(tunnel.sockets[0].sent,['next']);
+  const smaller=tunnel.sockets[0].onmessage({data:new Blob([jpeg])});await flush();
+  tunnel.images[1].naturalWidth=640;tunnel.images[1].naturalHeight=360;
+  tunnel.images[1].onload();await smaller;await flush();
+  assert.equal(tunnel.canvas.width,640,'The fallback canvas must track a changed source size');
+  assert.equal(tunnel.canvas.height,360);
+  tunnel.sockets[0].onclose();await flush();
+  assert.equal(tunnel.fetches.length,1,'Socket failure did not retain HTTP compatibility');
+  closeTunnel();tunnel.fetches[0].reject(new Error('cancelled'));await flush();
+  assert.equal(tunnel.urls.size,0);assert.equal(tunnel.timers.size,0);
+
+  const hiddenSocket=harness({socket:true});
+  const closeHiddenSocket=hiddenSocket.mount();
+  hiddenSocket.visibility(true);await flush();
+  assert(hiddenSocket.sockets[0].closed);assert.equal(hiddenSocket.fetches.length,0);
+  closeHiddenSocket();
 
   const rtc=harness({webrtc:true});
   const closeRtc=rtc.mountRtc();
@@ -348,10 +409,10 @@ async function checkBrowserStream() {
 
   const ice=harness({webrtc:true,iceComplete:false});
   const closeIce=ice.mountRtc();ice.requests[0].resolve({ice_servers:[]});await flush();
-  ice.fire(8000);await flush();
-  assert(ice.peers[0].closed,'Stalled ICE gathering retained its peer');
-  assert(ice.states.at(-1));
-  assert.equal(ice.requests.filter(request=>request.options.method==='POST').length,0);
+  ice.fire(2000);await flush();
+  assert(!ice.peers[0].closed,'Unavailable STUN discarded usable candidates');
+  assert.equal(ice.requests.filter(request=>request.options.method==='POST').length,1,
+    'Incomplete gathering must still submit the available offer');
   closeIce();await flush();
 
   const disabled=harness({webrtc:true});

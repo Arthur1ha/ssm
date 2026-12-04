@@ -237,7 +237,8 @@ async def test_relative_move_keeps_interaction_owned_through_stop_confirmation(d
         for stage in ('moving', 'stop_confirmed'):
             observed.append((stage, robot.runtime.data['life_state'], robot.runtime.data['life_owner']))
             await asyncio.sleep(0)
-        return {'result': 'ok', 'distance_m': 1., 'stop': {'result': 'ok'}}
+        return {'result': 'ok', 'distance_m': 1., 'confirmation': 'odometry_and_stop',
+                'stop': {'result': 'ok'}}
     monkeypatch.setattr(navigator, 'move_relative', move)
     result = await execute_tool('go2_move', {'direction': 'forward', 'distance_m': 1.}, context=USER)
     assert result['result'] == 'ok'
@@ -343,7 +344,7 @@ def test_read_routes_have_no_intervening_dependency():
             yield dependency.call
             yield from dependencies(dependency)
     for route in router.router.routes:
-        if 'GET' in route.methods:
+        if 'GET' in getattr(route, 'methods', ()):
             assert router.require_intervening_service_context not in dependencies(route.dependant), route.path
 
 

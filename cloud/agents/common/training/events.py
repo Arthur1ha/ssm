@@ -40,7 +40,8 @@ _cause = ContextVar('ssm_training_event_cause', default=None)
 _OCCURRENCE_KEYS = ('id', 'event_id', 'source_unit_id', 'ts', 'deadline', 'values',
                     'source_epoch', 'source_revision', 'source_request_id',
                     'goal_revision', 'root_event_id', 'parent_event_id',
-                    'target_unit_id', 'teaching_id', 'teaching_revision', 'due_at')
+                    'target_unit_id', 'teaching_id', 'teaching_revision', 'due_at',
+                    'response_policy_id', 'response_policy_revision')
 
 
 def event_cause(event, *, unit_id=None, action=None, params=None):

@@ -522,7 +522,7 @@ async def wait_for_standing() -> None:
         await asyncio.sleep(.05)
 
 
-async def _capture_view(*, after_frame_id=None, after_received_at=None):
+async def _capture_view(*, after_frame_id=None, after_received_at=None, high_resolution=False):
     """Read a fresh camera view without requiring odometry or authorizing motion."""
     session = getattr(go2, '_odom_session_id', None)
     deadline = time.monotonic() + 3.0
@@ -534,7 +534,10 @@ async def _capture_view(*, after_frame_id=None, after_received_at=None):
             raise TargetUnlocalized('odom_session_mismatch')
         if getattr(go2, '_velocity_command_active', False):
             raise TargetUnlocalized('observation_requires_stop')
-        captured = await image_work(go2.latest_frame_snapshot)
+        # Navigation observations retain their paired video/pose evidence.
+        # Pure scene understanding may select the shared HD still source.
+        captured = (await go2.capture_perception_snapshot() if high_resolution
+                    else await image_work(go2.latest_frame_snapshot))
         if captured is not None:
             jpeg, frame = captured
             stamp = frame.get('received_at')

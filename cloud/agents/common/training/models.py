@@ -28,6 +28,8 @@ class Step(StrictModel):
 
 
 class Definition(StrictModel):
+    reusable: StrictBool = Field(default=False,
+        description='可复用完整行为仅在显式应用或响应策略选中时执行，不作为全局动作条件或默认参数；为true时trigger/situation/emotion必须为空')
     steps: list[Step] = Field(min_length=1, max_length=12, description='有序的已有转换步骤；单动作也是仅含一步的教导')
     origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1)
     cooldown_s: StrictInt | StrictFloat | None = Field(default=None,
@@ -319,6 +321,7 @@ class Partition(StrictModel):
     space_id: Identifier
     unit_id: Identifier
     records: dict[Identifier, Record] = Field(default_factory=dict, max_length=500)
+    response_policies: dict[Identifier, dict[str, Any]] = Field(default_factory=dict, max_length=500)
     proposals: dict[Identifier, Proposal] = Field(default_factory=dict)
     confirmed_proposals: dict[Identifier, Record] = Field(default_factory=dict)
     loaded_epoch: dict[Identifier, Identifier] = Field(default_factory=dict)
@@ -328,6 +331,12 @@ class Partition(StrictModel):
 
     @model_validator(mode='after')
     def valid_partition(self):
+        from cloud.agents.common.training.responses.models import ResponsePolicy
+        for key, value in self.response_policies.items():
+            policy = ResponsePolicy.model_validate(value)
+            if key != policy.policy_id or (policy.unit_id, policy.space_id) != (self.unit_id, self.space_id):
+                raise ValueError('response policy partition identity mismatch')
+            self.response_policies[key] = policy.model_dump()
         for key, record in self.records.items():
             if key != record.teaching_id:
                 raise ValueError('record key mismatch')

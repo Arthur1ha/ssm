@@ -159,7 +159,8 @@ def check_direct_motion(command: str | None, params: dict, context: ExecutionCon
 
 async def _training_preflight(command, params, context, *, reserve=False, dispatch_only=False,
                               delegated=False):
-    if command == 'StopMove' or (command == 'LIFE' and params.get('action') == 'stop_explore'):
+    if (not context.uses_training or command == 'StopMove'
+            or (command == 'LIFE' and params.get('action') == 'stop_explore')):
         return {'allowed': True, 'params': params, 'training_refs': [], 'reasons': [], 'transition_id': None}
     from cloud.agents.common.effects import current_effect
     from cloud.agents.common.training import service, store
@@ -191,7 +192,8 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                     exclude_identity=effect[1])
             checked = service.evaluate_execution(
                 card, current, command, params, context, data['records'].values(), history,
-                state_fresh=(bool(go2.is_connected) if command == 'LIFE' else fresh_body))
+                state_fresh=(bool(go2.is_connected) if command == 'LIFE' else fresh_body),
+                response_policies=data['response_policies'])
             if checked['allowed'] and reserve:
                 if command != 'LIFE':
                     check_direct_motion(command if command in ACTIONS else 'Move',
@@ -205,7 +207,10 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                         'teaching_ids': [ref['teaching_id'] for ref in checked['training_refs']],
                         'origin_kind': context.origin_kind, 'session_id': context.session_id,
                         'trigger_ref': context.trigger_ref, 'request_params': params,
-                        'dispatch_params': checked['params']}, **({'delegated': True} if delegated else {}))
+                        'dispatch_params': checked['params'],
+                        'response_policy_id': context.response_policy_id,
+                        'response_policy_revision': context.response_policy_revision},
+                        **({'delegated': True} if delegated else {}))
             return checked
 
 
@@ -260,8 +265,7 @@ async def execute_action(command: str, params: dict | None = None, *,
     checked = await _training_preflight(command, params, context, dispatch_only=dispatch_only)
     if not checked['allowed']:
         return {'result': 'blocked', 'error': 'training_blocked', **_training_result(checked)}
-    # Trained button actions need the existing correlated completion path so
-    # their confirmed receipt can establish cooldown in the original ledger.
+    # Explicit teaching applications retain correlated completion/cooldown.
     if dispatch_only and checked['training_refs']:
         dispatch_only = False
     original_params = params

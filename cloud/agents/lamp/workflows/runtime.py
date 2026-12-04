@@ -69,6 +69,8 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
             step_id=f'{run_id}:training:{index}',
             event_id=f'{run_id}:training:{index}:{phase}',
             teaching_id=prepared['training_ref'], version=prepared['training_revision'],
+            response_policy_id=trusted.response_policy_id,
+            response_policy_revision=trusted.response_policy_revision,
             observation_event_id=occurrence.get('event_id'), observation_id=occurrence.get('id'),
             trigger_message_id=(occurrence.get('source_request_id')
                                 if occurrence.get('id') == 'peer.message' else None),
@@ -171,8 +173,11 @@ class ReactiveMind:
         if event['id'] == 'system.timer' and (
                 event.get('source_unit_id') != 'system'
                 or event.get('target_unit_id') != self._find_led_unit()
-                or not isinstance(event.get('teaching_id'), str) or not event['teaching_id']
-                or type(event.get('teaching_revision')) is not int or event['teaching_revision'] < 1):
+                or not ((isinstance(event.get('response_policy_id'), str) and event['response_policy_id']
+                         and type(event.get('response_policy_revision')) is int
+                         and event['response_policy_revision'] >= 1)
+                        or (isinstance(event.get('teaching_id'), str) and event['teaching_id']
+                            and type(event.get('teaching_revision')) is int and event['teaching_revision'] >= 1))):
             return False
         if event['id'] == 'system.timer' and (not self._should_act() or not self._device_online()):
             return False

@@ -8,6 +8,7 @@ training service and the original Go2 command boundary.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 from dataclasses import replace
 from hashlib import sha256
@@ -69,6 +70,20 @@ class _ObservationTeachingListener:
         self._context = ExecutionContext(
             'go2-teachings', 'visitor', False, origin_kind='agent_autonomous')
         self.last_result: dict | None = None
+        self.last_trigger: dict | None = None
+
+    def _trace_trigger(self, status, **details):
+        if self._observation_id not in _MOTION_VALUES:
+            return
+        from cloud.observability import emit_agent_event
+        evidence = getattr(self, '_firing_evidence', {})
+        self.last_trigger = {'status': status, 'observed_at': evidence.get('ts', self._frame_ts),
+                             'frame_id': evidence.get('frame_id', self._frame_id),
+                             'source_frame_id': evidence.get('source_frame_id'),
+                             'camera_session_id': evidence.get('camera_session_id'),
+                             'values': self._observation_values(), **details}
+        emit_agent_event('vision.motion', agent_id='go2', session_id=self._context.session_id,
+                         phase='training', observation_id=self._observation_id, **self.last_trigger)
 
     def configure(self, *, connected: bool, owner_session_id: str = 'system') -> None:
         """Mode changes invalidate pending work without inventing appearances."""
@@ -107,7 +122,8 @@ class _ObservationTeachingListener:
 
     def _behavior_identity(self, context: ExecutionContext) -> tuple:
         return (context.training_run_id, context.trigger_ref, context.trigger_revision,
-                context.trigger_mode_epoch, context.trigger_person_id)
+                context.trigger_mode_epoch, context.trigger_person_id,
+                context.response_policy_id, context.response_policy_revision)
 
     def _blocked(self, context: ExecutionContext) -> bool:
         if self._coordinator is not None and any(
@@ -221,6 +237,10 @@ class _ObservationTeachingListener:
         if (not 0 <= time.time() - waiting[0] <= 5
                 or not get_goal_registry().is_current(self._waiting_goal_revision)
                 or self._dispatching_task is not None or self._blocked(self._context)):
+            self._trace_trigger('dropped', reason=(
+                'observation_expired' if not 0 <= time.time() - waiting[0] <= 5 else
+                'newer_user_goal' if not get_goal_registry().is_current(self._waiting_goal_revision) else
+                'device_busy'), state=go2.state_snapshot())
             self._waiting_appearance = None
             return
         if self._can_start(self._context):
@@ -315,15 +335,24 @@ class _ObservationTeachingListener:
         catalog = catalog_for(card)
         values = self._observation_values()
         observed_at = self._recognized_person.ts if self._recognized_person else self._frame_ts
-        candidates = training_event_candidates(
-            {'id': self._observation_id, 'event_id': event['event_id'],
-             'ts': observed_at,
-             'values': values},
-            list_records('go2', space_id=context.space_id), catalog,
-            {'state': snapshot, 'state_fresh': snapshot.get('body_telemetry_fresh') is True},
-            now=time.time())
-        if not candidates:
+        from cloud.agents.common.training.responses.runtime import prepare_response, response_run_id
+        from cloud.agents.common.training.responses.service import list_policies
+        records = list_records('go2', space_id=context.space_id)
+        occurrence = {**event, 'id': self._observation_id, 'ts': observed_at,
+                      'values': values, 'goal_revision': context.goal_revision}
+        facts = {'state': snapshot, 'state_fresh': snapshot.get('body_telemetry_fresh') is True}
+        response = prepare_response(occurrence, list_policies('go2', space_id=context.space_id),
+                                    records, catalog, facts, now=time.time())
+        candidates = (response['candidates'] if response['matched'] else training_event_candidates(
+            occurrence, records, catalog, facts, now=time.time()))
+        if not candidates and not response['matched']:
+            self._trace_trigger('no_matching_training', body_state=snapshot.get('body_state'),
+                records=[{'teaching_id': row['teaching_id'], 'revision': row['revision'],
+                          'loaded_revision': row.get('loaded_revision'), 'status': row.get('desired_status'),
+                          'capability_matches': capability_matches(row, catalog)} for row in records
+                         if (row.get('definition', {}).get('trigger') or {}).get('event_id') == self._observation_id])
             return
+        self._trace_trigger('matched', candidate_ids=[row['teaching_id'] for row in candidates])
         observation = {'event': self._observation_id, **values,
                        **event.get('source_evidence', {})}
         if self._recognized_person:
@@ -331,10 +360,15 @@ class _ObservationTeachingListener:
                                role=self._recognized_person.role,
                                name=self._recognized_person.name,
                                score=self._recognized_person.score)
-        event = {**event, 'candidates': candidates, 'observation': observation}
+        event = {**event, 'candidates': candidates,
+                 'kind': 'response_policy_event' if response['matched'] else 'training_event',
+                 'response': response, 'observation': occurrence if response['matched'] else observation}
         saver = FileCheckpointSaver()
         try:
-            model = get_text_llm() if len(candidates) > 1 or candidates[0].get('situation') else None
+            needs_model = (response.get('policy', {}).get('definition', {}).get('mode') == 'agent'
+                           if response['matched'] and response.get('policy') else
+                           bool(candidates and (len(candidates) > 1 or candidates[0].get('situation'))))
+            model = get_text_llm() if needs_model else None
         except Exception:
             model = None
         graph = build_motivation_graph(profile_loader=get_profile, checkpointer=saver, model=model)
@@ -351,15 +385,37 @@ class _ObservationTeachingListener:
                 state = {'event_decision': 'defer', 'decision_reason': 'event_expired'}
             intent = next((candidate for candidate in candidates
                            if candidate['teaching_id'] == state.get('selected_teaching_id')), None)
+            if response['matched'] and state.get('event_decision') != 'accept':
+                self.last_result = {'result': 'ok', 'response_decision': state.get('response_decision')
+                                    or response.get('decision') or {
+                                        'choice': 'insufficient_information',
+                                        'reason': state.get('decision_reason')}}
+                return
             if state.get('event_decision') != 'accept' or intent is None or not self.allows(context):
+                self._trace_trigger('blocked', reason=state.get('decision_reason') or 'event_interrupted')
                 _emit('training.applied', space_id=context.space_id, unit_id='go2',
                       candidate_ids=[candidate['teaching_id'] for candidate in candidates], status='blocked',
                       reasons=[{'code': state.get('decision_reason') or 'event_interrupted'}])
                 return
-            context = replace(context, trigger_ref=intent['teaching_id'],
-                              trigger_revision=intent['revision'],
-                              trigger_transition_id=intent['transition_id'],
-                              trigger_situation_confirmed=bool(intent.get('situation')))
+            if response['matched']:
+                policy = response['policy']
+                refreshed = prepare_response(occurrence, list_policies('go2', space_id=context.space_id),
+                    list_records('go2', space_id=context.space_id), catalog,
+                    {'state': go2.state_snapshot(), 'state_fresh': go2.state_snapshot().get('body_telemetry_fresh') is True},
+                    now=time.time())
+                if (not refreshed.get('policy') or refreshed.get('decision')
+                        or (refreshed['policy']['policy_id'], refreshed['policy']['revision'])
+                        != (policy['policy_id'], policy['revision'])
+                        or not any(item['teaching_id'] == intent['teaching_id']
+                                   and item['revision'] == intent['revision'] for item in refreshed['candidates'])):
+                    return
+                context = replace(context, response_policy_id=policy['policy_id'],
+                                  response_policy_revision=policy['revision'], trigger_event=occurrence)
+            else:
+                context = replace(context, trigger_ref=intent['teaching_id'],
+                                  trigger_revision=intent['revision'],
+                                  trigger_transition_id=intent['transition_id'],
+                                  trigger_situation_confirmed=bool(intent.get('situation')))
             record = next((row for row in list_records('go2', space_id=context.space_id)
                            if row['teaching_id'] == intent['teaching_id']
                            and row['revision'] == intent['revision']), None)
@@ -378,9 +434,13 @@ class _ObservationTeachingListener:
                                             'frame_id': (getattr(self._recognized_person, 'frame_id', None)
                                                          if self._recognized_person else self._frame_id),
                                             'ts': observed_at, 'values': values}}
+                if response['matched']:
+                    prepared.update(response_policy_id=context.response_policy_id,
+                                    response_policy_revision=context.response_policy_revision,
+                                    trigger_event=occurrence)
                 # The fresh event starts one whole behavior. Presence is no
                 # longer a continuing condition; takeover and device checks are.
-                run_id = 'teaching_' + event_key
+                run_id = response_run_id('go2', event['event_id']) if response['matched'] else 'teaching_' + event_key
                 context = replace(context, expires_at=math.ceil(time.time() + 180),
                                   training_run_id=run_id)
                 self._admitted_behavior = self._behavior_identity(context)
@@ -388,6 +448,8 @@ class _ObservationTeachingListener:
                     prepared, context, run_id=run_id,
                     availability=self.allows)
                 self.last_result = result
+                self._trace_trigger('result', teaching_id=record['teaching_id'], run_id=run_id,
+                                    result=result.get('result'), error=result.get('error'))
                 await graph.ainvoke({'pending_event': {}, 'task_update': {
                     'stage': 'finish', 'event_id': event['event_id'], 'result': result}},
                     config, durability='sync')
@@ -580,6 +642,7 @@ class _MotionTeachingListener(_ObservationTeachingListener):
             self._latched = True
             self._firing_evidence = {key: frame[key] for key in
                                      ('camera_session_id', 'source_frame_id', 'frame_id', 'ts')}
+            self._trace_trigger('observed')
             self._waiting_appearance = (frame['ts'], '%s:%s' %
                                        (frame['camera_session_id'], frame['source_frame_id']))
             self._waiting_goal_revision = frame['goal_revision']
@@ -652,7 +715,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
         if context.trigger_observation_id == 'vision.stranger_recognized':
             return self._stranger_listener.allows(context)
         if context.trigger_observation_id == 'vision.target_presence':
-            return any(context.trigger_ref in worker.references and worker.allows(context)
+            return any((context.response_policy_id or context.trigger_ref) in worker.references and worker.allows(context)
                        for worker in self._target_listeners.values())
         if context.trigger_observation_id not in (None, 'vision.person_presence'):
             return False
@@ -668,7 +731,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
                            and item._generation == context.trigger_mode_epoch), None)
         if context.trigger_observation_id == 'vision.target_presence':
             worker = next((item for item in self._target_listeners.values()
-                           if context.trigger_ref in item.references), None)
+                           if (context.response_policy_id or context.trigger_ref) in item.references), None)
         return (worker.execution_rejection(context) if worker is not None
                 else super().execution_rejection(context))
 
@@ -789,9 +852,25 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def _read_visual_teachings(self) -> list[dict]:
         """One demand source for people, identity and described objects."""
-        catalog = catalog_for(_build_go2_card())
         records = []
-        for record in list_records('go2', space_id=self._context.space_id):
+        saved_records = list_records('go2', space_id=self._context.space_id)
+        from cloud.agents.common.training.responses.service import list_policies
+        from cloud.agents.common.training.responses.validation import validate_policy_definition
+        visual_ids = IDENTITY_OBSERVATIONS | {'vision.person_presence', 'vision.target_presence'}
+        visual_records = [row for row in saved_records
+                          if row.get('desired_status') == 'enabled'
+                          and 'agent_autonomous' in row['definition'].get('origins', [])
+                          and (row['definition'].get('trigger') or {}).get('event_id') in visual_ids]
+        policies = [row for row in list_policies('go2', space_id=self._context.space_id)
+                    if row.get('desired_status') == 'enabled'
+                    and row['definition']['trigger']['event_id'] in visual_ids]
+        # Motion-only rules need neither an identity provider nor an object
+        # catalog. In particular, do not rebuild the catalog on every frame
+        # just to discover that no matching visual demand exists.
+        if not visual_records and not policies:
+            return []
+        catalog = catalog_for(_build_go2_card())
+        for record in visual_records:
             trigger = record['definition'].get('trigger') or {}
             if (record.get('desired_status') != 'enabled'
                     or not capability_matches(record, catalog)
@@ -804,6 +883,21 @@ class PersonTeachingListener(_ObservationTeachingListener):
             except ValueError:
                 continue
             records.append(record)
+        for policy in policies:
+            trigger = policy['definition']['trigger']
+            if (policy.get('desired_status') != 'enabled'
+                    or policy.get('capability_hash') != catalog['hash']
+                    or trigger['event_id'] not in IDENTITY_OBSERVATIONS | {
+                        'vision.person_presence', 'vision.target_presence'}):
+                continue
+            try:
+                validate_policy_definition(policy['definition'], saved_records, catalog)
+            except ValueError:
+                continue
+            # Demand-only projection. No executable teaching or observation is
+            # created; the policy is resolved again when a fresh event occurs.
+            records.append({'teaching_id': policy['policy_id'], 'revision': policy['revision'],
+                            'definition': {'trigger': deepcopy(trigger)}})
         return records
 
     def _read_target_signatures(self) -> dict[str, tuple]:

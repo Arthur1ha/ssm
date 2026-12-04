@@ -130,6 +130,8 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
                 scope='space' if autonomous else 'session', space_id=trusted.space_id,
                 source='autonomous' if autonomous else 'training',
                 **facts, device_epoch=entry['epoch'], goal_revision=trusted.goal_revision,
+                response_policy_id=trusted.response_policy_id,
+                response_policy_revision=trusted.response_policy_revision,
                 tool=tool, arguments=arguments, activity_id=(trusted.session_id if autonomous
                     and trusted.session_id.startswith('act_') else None))
         except Exception:
@@ -383,21 +385,32 @@ def _on_identity_event(event: IdentityEvent) -> None:
                 confidence=current.score)
 
 
-def _on_identity_vision_frame(frame) -> None:
+async def _on_identity_vision_frame(frame) -> None:
     """Extend person observations only when enabled teachings need identity.
 
-    The identity skill creates an async task here. Context variables are copied
-    into that task, so the later identity-event callback remains non-persistent.
+    Disk/configuration and catalog work must stay off the WebRTC/control loop,
+    including the checks made before and after a provider request. The existing
+    sequential vision worker awaits this callback, so frames cannot queue tasks.
     """
+    generation = vision_loop._generation
     with use_context(_IDENTITY_VISION_CONTEXT):
         try:
-            demand = person_teachings.identity_demand()
+            demand = await asyncio.to_thread(person_teachings.identity_demand)
         except Exception:
             logging.exception('[Go2/Vision] failed to read identity observation demand')
             demand = ()
-        identity_skill.on_vision_frame(
-            frame, demand=demand,
-            demand_is_current=lambda: person_teachings.identity_demand() == demand)
+        if generation != vision_loop._generation:
+            return
+        revision = frame.get('goal_revision')
+        if type(revision) is int:
+            from cloud.space.user_goals import get_goal_registry
+            if not get_goal_registry().is_current(revision):
+                return
+
+        async def demand_is_current():
+            return await asyncio.to_thread(person_teachings.identity_demand) == demand
+
+        identity_skill.on_vision_frame(frame, demand=demand, demand_is_current=demand_is_current)
 
 
 identity_skill.add_callback(_on_identity_event)
@@ -467,7 +480,7 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
                     activity_request=activity_request)
 
     if any((_active_identity_cb, _active_rule_cb, _active_drive_cb)):
-        vision_loop.start(lambda: go2.latest_frame_sample())
+        vision_loop.start(go2.capture_perception_sample)
     else:
         vision_loop.stop()
 

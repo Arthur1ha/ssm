@@ -1,31 +1,15 @@
-# SSM 标识符词典（单一真实来源）
+# SSM 设备标识
 
-本系统**只有两个 ID 概念**。任何代码/文档新增标识符前，先在此登记。
+本文件约定设备寻址；任务、运行和会话 ID 使用各自接口的字段。
 
-| 概念 | 唯一字段名 | 含义 | 示例 | 谁用 |
-|------|-----------|------|------|------|
-| 整机 / 连接 | `device_id` | 一块物理板子 / 一个进程；单单元设备里 == unit_id | `esp32_desk`、`go2` | LWT/status、location、manifest.parent_id |
-| 传输单元 | `unit_id` | 每个可寻址智能体或传感输入的唯一 ID，通常为 `{device_id}_{unit}` | `esp32_desk_led`、`esp32_desk_light`、`go2` | **所有 topic、所有 payload 自标识**；仅智能体进入 CardRegistry、设备 URL 与 Planner 能力索引 |
+| 字段 | 含义 | 示例 | 使用位置 |
+| --- | --- | --- | --- |
+| `device_id` | 整机或连接 | `esp32_desk`、`go2` | 整机 status/location topic、Card 设备归属 |
+| `unit_id` | 可寻址的智能体或传感输入，通常为 `{device_id}_{unit}` | `esp32_desk_led`、`esp32_desk_light`、`go2` | 单元 topic、payload 自标识、设备 URL、能力索引 |
+| `parent_id` | manifest/card 中指向父 `device_id` 的引用 | `esp32_desk` | 子单元继承整机在线状态和位置 |
 
-> **slug 已废弃**：曾作展示别名，但与 unit_id 几乎重合（仅 `desk-lamp` 一例）、无实际需求，已合并进 unit_id。寻址/URL 用 `unit_id`，显示用 `name`，分类用 `tags`，slug 不再存在。
-
-## 非 ID 属性（不参与寻址，别拿去拼 topic / 当 key）
-
-| 字段 | 职责 | 唯一? | 例子 |
-|------|------|-------|------|
-| `name` | 给人看的显示标签 | ❌ | `桌面灯`、`Go2 机器狗` |
-| `tags` / `agent_type` | 分类（决定图标/逻辑） | ❌ | `lighting` / `actuator` |
-
-## 硬性规则
-
-1. **构造任何 topic、任何 payload 自标识，一律用 `unit_id`。** 禁止再用 `agent`、`agent_id`、`slug`、`device_id` 当 payload 键。
-2. `device_id` 仅用于「整机级」topic：`ssm/agents/{device_id}/status`、`ssm/sys/pong/{device_id}`、`ssm/agents/{device_id}/location`。
-3. `parent_id` 是 manifest/card 里指向 `device_id` 的字段名，专用于「子单元继承父设备在线/位置」。
-4. 能力标签字段统一叫 `tags`，禁止 `agent_tag` / `resource_tags`。
-5. 显示名一律放 `name`，禁止靠 `name` 子串反推设备类型（用 `tags`）。
-
-## 收敛历史
-
-- ✅ slug 已删除，合并进 unit_id。
-- ✅ ESP32 payload 自标识键已由 `agent` 改为 `unit_id`。
-- ✅ `config.py` 常量已由 `AGENT_*` 改为 `UNIT_*` / `DEVICE_ID`。
+- 单单元设备的 `device_id` 与 `unit_id` 可以相同。
+- 整机 topic 使用 `device_id`；单元 topic 与 payload 自标识使用 `unit_id`。格式见 [topics.md](topics.md)。
+- 传感输入只发布 state/event；只有智能体进入 CardRegistry。
+- `name` 只用于显示，`tags` / `agent_type` 用于分类，均不参与寻址；不得从名称推断类型。
+- 不使用 `slug`，不以 `agent` / `agent_id` 代替 payload 的 `unit_id`。过程事件中的 `agent_id` 表示执行或发言角色，不是设备寻址字段。

@@ -97,16 +97,27 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     if not available(execution) or event['deadline'] <= time.time():
         return {'result': 'blocked', 'error': 'shared_event_unavailable'}
     catalog = catalog_for(card)
-    candidates = training_event_candidates(event,
-        await invoke_blocking(store.list_records, 'go2', space_id=execution.space_id),
+    from cloud.agents.common.training.responses.service import list_policies
+    from cloud.agents.common.training.responses.runtime import prepare_response, response_run_id
+    records = await invoke_blocking(store.list_records, 'go2', space_id=execution.space_id)
+    response = prepare_response(event,
+        await invoke_blocking(list_policies, 'go2', space_id=execution.space_id), records,
         catalog, {'state': go2.state_snapshot(), 'state_fresh': True}, now=time.time())
-    if event['id'] == 'system.timer':
+    candidates = (response['candidates'] if response['matched'] else training_event_candidates(
+        event, records, catalog, {'state': go2.state_snapshot(), 'state_fresh': True}, now=time.time()))
+    if response['matched']:
+        run_id = response_run_id('go2', event['event_id'])
+        execution = replace(execution, training_run_id=run_id)
+    if event['id'] == 'system.timer' and not response['matched']:
         candidates = [item for item in candidates if item['teaching_id'] == event.get('teaching_id')
                       and item['revision'] == event.get('teaching_revision')]
-    if not candidates:
+    if not candidates and not response['matched']:
         return {'result': 'ok', 'matched': False}
     try:
-        model = get_text_llm() if len(candidates) > 1 or candidates[0].get('situation') else None
+        needs_model = (response.get('policy', {}).get('definition', {}).get('mode') == 'agent'
+                       if response['matched'] and response.get('policy') else
+                       bool(candidates and (len(candidates) > 1 or candidates[0].get('situation'))))
+        model = get_text_llm() if needs_model else None
     except Exception:
         model = None
     saver = FileCheckpointSaver()
@@ -115,13 +126,18 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     async with saver.async_run_lock(config['configurable']['thread_id']):
         try:
             state = await asyncio.wait_for(graph.ainvoke({'pending_event': {
-                **event, 'kind': 'training_event', 'candidates': candidates,
+                **event, 'kind': 'response_policy_event' if response['matched'] else 'training_event',
+                'candidates': candidates, 'response': response,
                 'observation': event}, 'connected': go2.is_connected,
                 'interrupted': not available(execution), 'pending_question': False,
                 'space_summary': prompt_space_context(), 'device_state': go2.state_snapshot()},
                 config, durability='sync'), timeout=max(.01, event['deadline'] - time.time()))
         except asyncio.TimeoutError:
             return {'result': 'blocked', 'error': 'shared_event_expired'}
+        if response['matched'] and state.get('event_decision') != 'accept':
+            return {'result': 'ok', 'matched': True, 'response_decision':
+                    state.get('response_decision') or response.get('decision') or {
+                        'choice': 'insufficient_information', 'reason': state.get('decision_reason')}}
         intent = next((item for item in candidates
                        if item['teaching_id'] == state.get('selected_teaching_id')), None)
         if (state.get('event_decision') != 'accept' or intent is None
@@ -132,13 +148,33 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
             if item['teaching_id'] == intent['teaching_id'] and item['revision'] == intent['revision']), None)
         if record is None:
             return {'result': 'blocked', 'error': 'training_revision_changed'}
-        execution = replace(execution, trigger_ref=intent['teaching_id'],
-            trigger_revision=intent['revision'], trigger_transition_id=intent['transition_id'],
-            trigger_situation_confirmed=bool(intent.get('situation')),
-            trigger_observation_id=event['id'])
+        if response['matched']:
+            current_response = prepare_response(event,
+                await invoke_blocking(list_policies, 'go2', space_id=execution.space_id),
+                await invoke_blocking(store.list_records, 'go2', space_id=execution.space_id),
+                catalog, {'state': go2.state_snapshot(), 'state_fresh': True}, now=time.time())
+            policy = response['policy']
+            if (not current_response.get('policy') or current_response.get('decision')
+                    or (current_response['policy']['policy_id'], current_response['policy']['revision'])
+                    != (policy['policy_id'], policy['revision'])
+                    or not any(item['teaching_id'] == intent['teaching_id']
+                               and item['revision'] == intent['revision']
+                               for item in current_response['candidates'])):
+                return {'result': 'blocked', 'error': 'response_selection_changed'}
+            execution = replace(execution, response_policy_id=policy['policy_id'],
+                                response_policy_revision=policy['revision'],
+                                trigger_observation_id=event['id'])
+        else:
+            execution = replace(execution, trigger_ref=intent['teaching_id'],
+                trigger_revision=intent['revision'], trigger_transition_id=intent['transition_id'],
+                trigger_situation_confirmed=bool(intent.get('situation')),
+                trigger_observation_id=event['id'])
         prepared = {'unit_id': 'go2', 'record': record, 'catalog': catalog,
                     'steps': record['definition']['steps'], 'training_ref': record['teaching_id'],
                     'training_revision': record['revision'], 'training_overrides': {},
                     'trigger_event': event, 'observation': event}
+        if response['matched']:
+            prepared.update(response_policy_id=execution.response_policy_id,
+                            response_policy_revision=execution.response_policy_revision)
         return await run_training_behavior(prepared, execution, run_id=run_id,
                                            availability=available)

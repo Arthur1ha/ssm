@@ -1040,7 +1040,7 @@ async def create_command(
     context = ExecutionContext(session["session_id"], session["actor"],
                                session["actor"] == "admin", DEFAULT_SPACE_ID,
                                "user_delegated", session["expires_at"],
-                               goal_revision=session.get("goal_revision", 0))
+                               goal_revision=session.get("goal_revision", 0), direct_control=True)
     loop = asyncio.get_running_loop()
     def dispatch(uid, action, params, _context, source, *, task_id):
         # execute_physical has validated and reserved this first dispatch.

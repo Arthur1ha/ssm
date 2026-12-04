@@ -55,12 +55,21 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     )
 
     unit_id = prepared['unit_id']
+    if any(isinstance(occurrence, dict) and occurrence.get('simulation') is True
+           for occurrence in (prepared.get('trigger_event'), context.trigger_event)):
+        return {'result': 'blocked', 'error': 'simulation_cannot_execute'}
     reference = prepared['training_ref']
     revision = prepared['training_revision']
     definition = prepared['record']['definition']
+    if (prepared.get('response_policy_id') != context.response_policy_id
+            or prepared.get('response_policy_revision') != context.response_policy_revision):
+        return {'result': 'blocked', 'error': 'response_authorization_invalid'}
     trigger = definition.get('trigger')
     shared_trigger = bool(trigger and trigger['event_id'] in SHARED_EVENT_IDS)
-    occurrence = (prepared.get('trigger_event') or context.trigger_event) if shared_trigger else context.trigger_event
+    response_trigger = bool(context.response_policy_id)
+    event_triggered = shared_trigger or response_trigger
+    occurrence = ((prepared.get('trigger_event') or context.trigger_event)
+                  if event_triggered else context.trigger_event)
     key = sha256('\0'.join((context.space_id, unit_id, context.session_id,
                             run_id, reference, str(revision))).encode()).hexdigest()
     thread_id = 'teaching:' + key
@@ -70,6 +79,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     execution = replace(context, training_ref=reference, training_revision=revision,
                         training_overrides=prepared.get('training_overrides') or {},
                         training_run_id=run_id,
+                        response_action_started=False,
                         trigger_event=event_cause(occurrence),
                         trigger_ref=reference if shared_trigger else context.trigger_ref,
                         trigger_revision=revision if shared_trigger else context.trigger_revision,
@@ -81,7 +91,11 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
         receipts = list(state.get('receipts') or [])
         resolved = None
         effect_params = None
+        action_started = any((item.get('result') or {}).get('result') == 'ok'
+                             and not (item.get('result') or {}).get('skipped')
+                             for item in receipts)
         trusted = replace(execution, training_step_index=index,
+                          response_action_started=action_started,
                           trigger_step_index=index if execution.trigger_ref else None)
 
         def preceding_cause():
@@ -109,6 +123,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             if refresh_observation is not None:
                 block = await _call(refresh_observation, replace(
                     execution, training_step_index=index,
+                    response_action_started=action_started,
                     trigger_step_index=index if execution.trigger_ref else None))
                 if block:
                     return await stop(block)
@@ -131,12 +146,29 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             catalog = catalog_for(card)
             if not capability_matches(record, catalog):
                 raise ValueError('capability_changed')
+            if response_trigger:
+                def recheck_response():
+                    with store.partition_lock(unit_id, space_id=execution.space_id) as data:
+                        return service.validate_response_application(
+                            trusted, record, catalog, data['response_policies'], data['records'],
+                            require_fresh=not action_started)
+                policy = await invoke_blocking(recheck_response)
             if shared_trigger:
                 validate_trigger_event(trigger, execution.trigger_event, catalog, now=time.time(), require_fresh=False, record=record)
             current = await _call(snapshot)
+            if response_trigger and not action_started:
+                from cloud.agents.common.training.policy import evaluate_conditions
+                candidate = next(row for row in policy['definition']['candidates']
+                                 if row['teaching_id'] == reference)
+                reasons = evaluate_conditions(candidate['conditions'],
+                    {'state': current, 'state_fresh': True, 'requester': execution.requester},
+                    now=time.time())
+                if reasons:
+                    raise ValueError(reasons[0]['code'])
             resolved = service.resolve_training_step(
                 record, catalog, index, current, execution.training_overrides or {})
             trusted = replace(execution, training_step_index=index,
+                              response_action_started=action_started,
                               trigger_step_index=index if execution.trigger_ref else None,
                               trigger_transition_id=(resolved['transition_id']
                                                      if execution.trigger_ref else None))
@@ -161,19 +193,21 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     result = previous or {'result': 'unknown', 'error': 'prior_dispatch_unconfirmed'}
                     effect_params = reserved.get('effect_params')
                     if isinstance(effect_params, dict) and result.get('result') == 'ok':
-                        trusted = replace(trusted, trigger_event_admitted=shared_trigger,
+                        trusted = replace(trusted, trigger_event_admitted=event_triggered,
                             trigger_event=event_cause(preceding_cause(), unit_id=unit_id,
                                                      action=resolved['action'], params=effect_params))
                 else:
                     try:
+                        if response_trigger:
+                            await invoke_blocking(recheck_response)
                         if shared_trigger and index == 0:
                             validate_trigger_event(trigger, execution.trigger_event, catalog, now=time.time(), record=record)
                         effective = (effective_action_params(card, resolved['action'], resolved['params'], current)
                                      if execution.trigger_event else resolved['params'])
-                        if shared_trigger and repeated_event_effect(execution.trigger_event, unit_id,
+                        if event_triggered and repeated_event_effect(execution.trigger_event, unit_id,
                                                                   resolved['action'], effective):
                             raise ValueError('event_effect_cycle')
-                        trusted = replace(trusted, trigger_event_admitted=shared_trigger)
+                        trusted = replace(trusted, trigger_event_admitted=event_triggered)
                         with use_effect(ledger, identity), training_event_scope(
                                 preceding_cause(), unit_id=unit_id,
                                 action=resolved['action'], params=effective) as dispatched_cause:

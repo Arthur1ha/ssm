@@ -207,3 +207,44 @@ async def test_complete_body_action_requires_event_and_keeps_unknown_separate(mo
     adapter.on_motion_frame(body(6, 'standing', True))
     await drain(adapter)
     assert len(calls) == 2
+
+
+async def test_frontal_crouch_confirms_once_and_selects_saved_stand_down(motion):
+    from cloud.go2.perception.human_motion import MotionStabilizer, classify_posture
+    from cloud.go2.tests.test_human_motion import landmarks
+    adapter, calls, records, _ = motion
+    edge = next(edge for edge in events.catalog_for({})['transitions']
+                if edge['action'] == 'StandDown' and edge['src'] == 'standing')
+    records[0]['definition'].update(
+        trigger={'event_id': 'vision.body_posture', 'where': {'posture': 'crouching'}},
+        steps=[{'transition_ids': [edge['id']], 'conditions': [], 'defaults': {}, 'goal_state': 'lying'}],
+        cooldown_s=None)
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    for index in (25, 26):
+        world[index]['z'] = -.3
+    pose = classify_posture(points, world_landmarks=world)
+    stabilizer = MotionStabilizer()
+    for index in (1, 2, 3):
+        frame = sample(index)
+        adapter.on_motion_frame({**frame, **stabilizer.observe(frame, None, pose)})
+        await drain(adapter)
+        assert len(calls) == (0 if index == 1 else 1)
+    assert calls[0][0:2] == ('go2_sport', {'cmd': 'StandDown'})
+    worker = next(worker for worker in adapter._motion_listeners if worker.values == {'posture': 'crouching'})
+    assert worker.last_trigger['status'] == 'result'
+    assert worker._frame_id == 3
+    worker._trace_trigger('result')
+    assert worker.last_trigger['frame_id'] == worker.last_trigger['source_frame_id'] == 2
+
+
+async def test_unmatched_motion_keeps_diagnostic_instead_of_silently_disappearing(motion):
+    adapter, calls, records, _ = motion
+    records[0]['desired_status'] = 'removed'
+    adapter.on_motion_frame(sample())
+    await drain(adapter)
+    worker = next(worker for worker in adapter._motion_listeners if worker.values == {'gesture': 'Thumb_Up'})
+    assert not calls
+    assert worker.last_trigger['status'] == 'no_matching_training'

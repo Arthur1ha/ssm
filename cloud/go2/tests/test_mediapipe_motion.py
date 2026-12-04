@@ -52,6 +52,25 @@ def test_native_failure_is_unknown_and_does_not_prevent_other_task():
     assert result['observations']['vision.hand_gesture'] is None
 
 
+def test_native_world_landmarks_reach_frontal_crouch_classification():
+    from copy import deepcopy
+    from cloud.go2.tests.test_human_motion import landmarks
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    for index in (25, 26):
+        world[index]['z'] = -.3
+    value = detector()
+    value._pose = SimpleNamespace(detect=lambda _: SimpleNamespace(
+        pose_landmarks=[points], pose_world_landmarks=[world]))
+    image = np.zeros((80, 80, 3), dtype=np.uint8)
+    assert value.analyze(image, frame(1))['events'] == []
+    result = value.analyze(image, frame(2))
+    assert {'event_id': 'vision.body_posture', 'values': {'posture': 'crouching'}} in result['events']
+    assert 'pose_world_landmarks' not in result
+
+
 def test_inflight_reset_retires_result_and_next_sample_starts_unconfirmed():
     value = detector()
     image = np.zeros((50, 80, 3), dtype=np.uint8)

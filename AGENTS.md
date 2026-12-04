@@ -1,6 +1,6 @@
 # SSM — Codex 工作指引
 
-本文件保留修改代码必须遵守的约束；安装、启动、迁移见 [README.md](README.md)。启动以 [Makefile](Makefile) 为准，依赖以 `pyproject.toml` / `uv.lock` 为准，配置以 `cloud/.env.example` / `edge/config.py` 为准，消息与能力契约见 `protocol/`。行为变更同步维护相关契约，过程材料不代表当前实现或验收结果。
+本文件保留修改代码必须遵守的约束；安装、启动、迁移见 [README.md](README.md)。启动以 [Makefile](Makefile) 为准，依赖以 `pyproject.toml` / `uv.lock` 为准，配置以 `cloud/.env.example` / `edge/config.py` 为准，消息与能力契约见 `protocol/`。消息、字段、接口或跨模块语义变化时同步修改对应契约，过程材料不代表当前实现或验收结果。
 
 ## 目录与架构边界
 
@@ -67,6 +67,7 @@
 
 ## 文件管理与验证
 
+- `protocol/` 只写当前有效的跨模块约定：格式、字段、允许值及必要语义；一条规则只定义一次，其余引用。变更时改写原条款，不逐次追加修复说明、历史、实现算法或界面样式；纯内部重构和样式调整不改协议。完整参数与枚举优先引用现有 schema、Card 或配置，不复制第二份清单。
 - 跟踪代码、有效测试、示例配置与 `protocol/`；`docs/`、`output/`、`.superpowers/` 属本地过程资料，不作为当前运行契约。新测试不应被忽略；过时测试按现行契约移除，不为旧断言恢复退役接口。
 - 运行资产不得提交、清空或在验证中覆盖：共享检查点/索引/账本在 `cloud/data/`，教导在 `cloud/agents/data/training/`；设备在 `cloud/{esp32,go2,orchestrator}/data/`；空间数据在 `cloud/space/data/` 及 `cloud/space/{space,device_codes}.json`。具体环境覆盖见 README，测试全部使用临时目录或 fixture。
 - `logs/broker/mosquitto.db` 当前是持久数据，不按日志清理；改目录须正常停 Broker 并迁移原数据。密钥只在本机配置，不读取或输出；Git clone 不替代运行资产及部署配置备份。

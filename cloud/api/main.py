@@ -34,6 +34,8 @@ from cloud.go2 import router as go2_router_module
 from cloud.go2.card import GO2_STATUS_TOPIC
 from cloud.go2.router import router as go2_router
 from cloud.api.training import router as training_router
+from cloud.api.response_policies import router as response_policies_router
+from cloud.api.response_preview import router as response_preview_router
 from cloud.agents.common.training import service as training_service
 from cloud.api.people import router as people_router
 from cloud.api.devices import router as devices_router
@@ -57,6 +59,7 @@ _agent_messenger: AgentMessenger | None = None
 _peer_status_seen: dict[str, bool] = {}
 _shared_event_loop = None
 _shared_event_tasks = set()
+_shared_event_started_at = None
 
 
 def _event_reservation(task_id):
@@ -165,6 +168,7 @@ def _on_esp32_message(client, userdata, msg):
     if change:
         from cloud.space.events import extract_snapshot_events
         cause = None
+        reservation = None
         source_verified = True
         source_task = (change.get('current') or {}).get('task_id')
         if change.get('unit_id') == os.getenv('ESP32_LED_UNIT_ID', 'esp32_desk_led'):
@@ -181,7 +185,8 @@ def _on_esp32_message(client, userdata, msg):
                                  'causal_chain': [{'unit_id': reservation['unit_id'],
                                      'action': reservation['action'], 'params': effective}]}
         if source_verified:
-            snapshot_events = extract_snapshot_events(change, cause=cause)
+            snapshot_events = extract_snapshot_events(change, cause=cause,
+                reservation=reservation, live_since=_shared_event_started_at)
     get_constraint_store().handle_message(topic, raw)
     get_activity_store().handle_message(topic, raw)
     if _agent_messenger is not None and _agent_messenger.handle_message(topic, raw):
@@ -316,8 +321,9 @@ async def lifespan(app):
     if not any(isinstance(item, _DropSnapshotLogs) for item in access.filters):
         access.addFilter(_DropSnapshotLogs())
 
-    global _esp32_mqtt_client, _agent_messenger, _shared_event_loop
+    global _esp32_mqtt_client, _agent_messenger, _shared_event_loop, _shared_event_started_at
     _shared_event_loop = asyncio.get_running_loop()
+    _shared_event_started_at = time.time()
     broker_host = os.getenv("MQTT_BROKER_HOST", "127.0.0.1")
     broker_port = int(os.getenv("MQTT_BROKER_PORT", "1883"))
 
@@ -432,6 +438,7 @@ async def lifespan(app):
             logger.exception('Go2 local perception cleanup failed')
         await teaching_timers.stop()
         _shared_event_loop = None
+        _shared_event_started_at = None
         shared_tasks = tuple(_shared_event_tasks)
         for task in shared_tasks:
             task.cancel()
@@ -463,6 +470,8 @@ app.include_router(people_router)
 app.include_router(esp32_router)
 app.include_router(esp32_internal_router)
 app.include_router(training_router)
+app.include_router(response_policies_router)
+app.include_router(response_preview_router)
 app.include_router(devices_router)
 app.include_router(sessions_router)
 app.include_router(intents_router)

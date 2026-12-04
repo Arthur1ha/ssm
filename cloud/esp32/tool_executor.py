@@ -13,7 +13,7 @@ from cloud.observability import emit_agent_event
 _physical_lock = threading.Lock()
 
 
-def _check_training(card, current, action, params, context, records):
+def _check_training(card, current, action, params, context, records, response_policies=None):
     """Use shared policy with facts from the original physical ledger."""
     from cloud.agents.common.training.service import evaluate_execution, teaching_baseline
     from cloud.esp32.physical_tasks import completion_history
@@ -29,7 +29,7 @@ def _check_training(card, current, action, params, context, records):
     fresh = (type(received) in (int, float)
              and 0 <= time.time() - received <= 30)
     return evaluate_execution(card, current, action, params, context, list(records),
-                              history, state_fresh=fresh)
+                              history, state_fresh=fresh, response_policies=response_policies)
 
 
 def execute_physical(*, state, unit_id: str, action: str, params: dict,
@@ -67,6 +67,10 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
             if previous is not None:
                 return {**previous, "action": action}
         return {"result": "rejected", "error": "invalid_lamp_action"}
+    try:
+        uses_training = context.uses_training
+    except ValueError as exc:
+        return {"result": "rejected", "error": str(exc)}
     if context.training_ref and card is None:
         return {"result": "blocked", "error": "training_unavailable"}
     task_id = task_id or "task_" + uuid.uuid4().hex
@@ -82,7 +86,7 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
             return {"result": "rejected", "error": "invalid_lamp_action", "task_id": task_id}
         from cloud.space.user_goals import get_goal_registry
         get_goal_registry().check(context.goal_revision)
-        if card is not None:
+        if card is not None and uses_training:
             from cloud.agents.common.training.service import load_runtime
             load_runtime(card, context)
     except ValueError as exc:
@@ -97,12 +101,18 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                            origin_kind=context.origin_kind)
             if previous is not None:
                 return {**previous, "action": action}
-            from cloud.agents.common.training.store import partition_lock
-            with partition_lock(unit_id, space_id=context.space_id) as data:
+            from contextlib import nullcontext
+            if uses_training:
+                from cloud.agents.common.training.store import partition_lock
+                configuration = partition_lock(unit_id, space_id=context.space_id)
+            else:
+                configuration = nullcontext()
+            with configuration as data:
                 current = (state.actuator_snapshot().get(unit_id, {}).get("state") or {})
                 training = {"allowed": True, "params": params, "reasons": [], "training_refs": [], "transition_id": None}
-                if card is not None:
-                    training = _check_training(card, current, action, params, context, data['records'].values())
+                if card is not None and uses_training:
+                    training = _check_training(card, current, action, params, context,
+                                               data['records'].values(), data['response_policies'])
                     if not training['allowed']:
                         return {"result": "blocked", "error": "training_blocked", **training}
                     params = training['params']
@@ -147,6 +157,8 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                                           'training_overrides': context.training_overrides,
                                           'training_run_id': context.training_run_id,
                                           'training_step_index': context.training_step_index,
+                                          'response_policy_id': context.response_policy_id,
+                                          'response_policy_revision': context.response_policy_revision,
                                           'trigger_event': current_training_event(),
                                           'effective_params': effective_params,
                                           'goal_revision': context.goal_revision,

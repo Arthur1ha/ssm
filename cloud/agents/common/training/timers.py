@@ -99,11 +99,16 @@ def timer_event(record, due, *, goal_revision=0, now=None):
         raise ValueError('invalid_timer_due')
     due = float(due)
     rule = normalize_timer(record['definition']['trigger']['where'])
-    identity = json.dumps([record['unit_id'], record['teaching_id'], record['revision'], due],
-                          ensure_ascii=False, separators=(',', ':'))
+    if 'policy_id' in record:
+        reference = {'response_policy_id': record['policy_id'], 'response_policy_revision': record['revision']}
+        fields = ['response_policy', record['unit_id'], record['policy_id'], record['revision'], due]
+    else:
+        reference = {'teaching_id': record['teaching_id'], 'teaching_revision': record['revision']}
+        fields = [record['unit_id'], record['teaching_id'], record['revision'], due]
+    identity = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
     return {'id': 'system.timer', 'event_id': 'timer_' + sha256(identity.encode()).hexdigest()[:32],
             'source_unit_id': 'system', 'target_unit_id': record['unit_id'],
-            'teaching_id': record['teaching_id'], 'teaching_revision': record['revision'],
+            **reference,
             'due_at': due, 'ts': due, 'deadline': due + 5, 'values': rule,
             'goal_revision': goal_revision, 'causal_chain': []}
 
@@ -116,8 +121,15 @@ def validate_timer_occurrence(trigger, event, *, record=None, now=None, require_
     if type(due) not in (int, float) or not math.isfinite(due) or event.get('ts') != due or event.get('deadline') != due + 5:
         raise ValueError('invalid_timer_occurrence')
     if record is not None:
-        if (event.get('teaching_id') != record['teaching_id'] or event.get('teaching_revision') != record['revision']
-                or event.get('target_unit_id') != record['unit_id']):
+        if 'policy_id' in record:
+            same_reference = (event.get('response_policy_id') == record['policy_id']
+                              and event.get('response_policy_revision') == record['revision']
+                              and 'teaching_id' not in event and 'teaching_revision' not in event)
+        else:
+            same_reference = (event.get('teaching_id') == record['teaching_id']
+                              and event.get('teaching_revision') == record['revision']
+                              and 'response_policy_id' not in event and 'response_policy_revision' not in event)
+        if not same_reference or event.get('target_unit_id') != record['unit_id']:
             raise ValueError('timer_revision_mismatch')
         expected = timer_due(record, after=due - .001)
         if expected is None or abs(expected - due) > .00001 or event.get('event_id') != timer_event(record, due)['event_id']:

@@ -32,6 +32,25 @@ def install_frame(robot, *, age=0, session='camera-a', number=1):
     robot._video_track_ended = False
 
 
+async def test_burst_of_decoded_frames_keeps_latest_and_reports_drops():
+    robot = camera()
+    queue = asyncio.Queue()
+    for index in range(1, 11):
+        queue.put_nowait(SimpleNamespace(width=64, height=36, pts=index, time_base=1/30))
+    track = SimpleNamespace(recv=queue.get, _queue=queue)
+    robot._video_task = asyncio.create_task(robot._consume_video(track))
+    try:
+        await asyncio.wait_for(robot._get_frame_event().wait(), 1)
+        assert robot.latest_video_snapshot()[0].pts == 10
+        assert robot.video_diagnostics()['dropped_frames'] == 9
+        assert robot.video_diagnostics()['decoded_queue_frames'] == 0
+        assert robot.video_diagnostics()['source_width'] == 64
+        assert robot.video_diagnostics()['source_height'] == 36
+        assert len(robot._frame_samples) == 1
+    finally:
+        await robot._stop_video()
+
+
 @pytest.mark.asyncio
 async def test_slow_image_conversion_does_not_slow_raw_camera_or_encode_unused_frames():
     robot = camera()
@@ -81,13 +100,14 @@ async def test_slow_image_conversion_does_not_slow_raw_camera_or_encode_unused_f
             await asyncio.gather(first, return_exceptions=True)
 
 
-def test_native_evidence_and_smaller_shared_preview_keep_separate_dimensions():
-    image = np.full((720, 1280, 3), (10, 90, 120), dtype=np.uint8)
+@pytest.mark.parametrize('width,height,preview_size', [(1280, 720, (1280, 720)), (2560, 1440, (1280, 720))])
+def test_native_evidence_and_shared_preview_preserve_720p(width, height, preview_size):
+    image = np.full((height, width, 3), (10, 90, 120), dtype=np.uint8)
     sample = video.FrameSample(SimpleNamespace(to_ndarray=lambda **_kwargs: image),
-                               {'frame_id': 1, 'width': 1280, 'height': 720})
+                               {'frame_id': 1, 'width': width, 'height': height})
     original, preview = sample.jpeg(), sample.jpeg(preview=True)
-    assert Image.open(io.BytesIO(original)).size == (1280, 720)
-    assert Image.open(io.BytesIO(preview)).size == (640, 360)
+    assert Image.open(io.BytesIO(original)).size == (width, height)
+    assert Image.open(io.BytesIO(preview)).size == preview_size
     assert len(preview) < len(original)
 
 

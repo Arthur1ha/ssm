@@ -45,6 +45,100 @@ def test_registry_returns_only_accepted_deltas_and_first_live_is_baseline():
     assert registry._states['lamp']['ism'] == 'BLINKING'
 
 
+@pytest.fixture
+def first_command():
+    effective = {'r': 202, 'g': 94, 'b': 255, 'brightness': 30}
+    before = state(ts=80, task_id='old_task')
+    current = state('ON', **effective, ts=100, task_id='new_task')
+    change = {**delta(before, current), 'baseline': True}
+    reservation = {'unit_id': 'lamp', 'task_id': 'new_task', 'action': 'SET_STEADY',
+                   'created_at': 100.2, 'training': {'effective_params': effective}}
+    change['received_at'] = 100.5
+    return change, reservation
+
+
+@pytest.mark.parametrize('action,ism,effective,output', [
+    ('SET_STEADY', 'ON', {'r': 202, 'g': 94, 'b': 255, 'brightness': 30},
+     {'r': 202, 'g': 94, 'b': 255, 'brightness': 30}),
+    ('TURN_OFF', 'OFF', {}, {'r': 0, 'g': 0, 'b': 0, 'brightness': 0}),
+    ('BLINK', 'BLINKING', {'r': 202, 'g': 94, 'b': 255, 'count': 0},
+     {'r': 202, 'g': 94, 'b': 255, 'count': 0, 'brightness': 255}),
+])
+def test_new_command_output_can_be_first_live_change(first_command, action, ism, effective, output):
+    change, reservation = first_command
+    change['previous'] = state('ON', r=255, brightness=30, ts=80, task_id='old_task')
+    change['current'].update(ism=ism, **output)
+    reservation.update(action=action, training={'effective_params': effective})
+    events = extract_snapshot_events(change, reservation=reservation, live_since=90, now=100.5,
+                                     cause={'goal_revision': 7})
+    color = next(item for item in events if item['values'].get('parameter') == 'color')
+    assert color['source_request_id'] == 'new_task'
+    assert color['goal_revision'] == 7
+    assert color['ts'] == 100
+    assert color['values'] == {'parameter': 'color', **{
+        key: output[key] for key in ('r', 'g', 'b')}}
+    assert change['baseline'] is True  # Projection never changes registry facts.
+
+
+@pytest.mark.parametrize('case', [
+    'retained', 'no_previous', 'same_task', 'other_task', 'other_unit',
+    'old_task', 'before_dispatch', 'future_dispatch', 'epoch_changed',
+    'unchanged_output', 'wrong_color', 'wrong_state', 'wrong_brightness',
+    'unknown_effective', 'missing_effective_channel', 'failed_command',
+    'historical_receipt', 'completed_task', 'executing_task',
+    'stale_snapshot', 'stale_delivery', 'no_lifetime',
+])
+def test_initial_sync_and_unproven_command_output_never_trigger(first_command, case):
+    change, reservation = first_command
+    live_since = 90
+    if case == 'retained':
+        change['received_at'] = None
+    elif case == 'no_previous':
+        change['previous'] = {}
+    elif case == 'same_task':
+        change['previous']['task_id'] = 'new_task'
+    elif case == 'other_task':
+        reservation['task_id'] = 'unrelated'
+    elif case == 'other_unit':
+        reservation['unit_id'] = 'unrelated'
+    elif case == 'old_task':
+        reservation['created_at'] = 89
+    elif case == 'before_dispatch':
+        change['current']['ts'] = 99
+    elif case == 'future_dispatch':
+        reservation['created_at'] = 101
+    elif case == 'epoch_changed':
+        change['current']['epoch'] = 'new_connection'
+    elif case == 'unchanged_output':
+        change['previous'] = {**change['current'], 'task_id': 'old_task', 'ts': 80}
+    elif case == 'wrong_color':
+        change['current']['r'] = 20
+    elif case == 'wrong_state':
+        change['current']['ism'] = 'BLINKING'
+    elif case == 'wrong_brightness':
+        change['current']['brightness'] = 31
+    elif case == 'unknown_effective':
+        reservation['training']['effective_params'] = None
+    elif case == 'missing_effective_channel':
+        reservation['training']['effective_params'].pop('brightness')
+    elif case == 'failed_command':
+        reservation['result'] = {'result': 'error', 'ts': 100}
+    elif case == 'historical_receipt':
+        reservation['result'] = {'result': 'ok', 'ts': 80}
+    elif case == 'completed_task':
+        reservation['result'] = {'result': 'ok', 'ts': 100}
+    elif case == 'executing_task':
+        reservation['result'] = {'result': 'executing', 'ts': 100}
+    elif case == 'stale_snapshot':
+        change['current']['ts'] = 94
+    elif case == 'stale_delivery':
+        change['received_at'] = 94
+    elif case == 'no_lifetime':
+        live_since = None
+    assert extract_snapshot_events(change, reservation=reservation,
+                                   live_since=live_since, now=100.5) == []
+
+
 def test_registry_rejects_old_versions_and_equal_version_fact_changes():
     registry = CardRegistry()
     registry._cards['go2'] = card('go2')

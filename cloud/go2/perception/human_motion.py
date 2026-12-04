@@ -30,23 +30,36 @@ def _point(landmarks, index, aspect):
 
 
 def _distance(a, b):
-    return math.hypot(a[0] - b[0], a[1] - b[1])
+    return math.dist(a, b)
 
 
 def _angle(a, b, c):
     ab, cb = _distance(a, b), _distance(c, b)
     if min(ab, cb) < 1e-6:
         return None
-    value = ((a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1])) / (ab * cb)
+    value = sum((x - y) * (z - y) for x, y, z in zip(a, b, c)) / (ab * cb)
     return math.degrees(math.acos(max(-1., min(1., value))))
 
 
-def classify_posture(landmarks, *, aspect_ratio=1.):
+def _world_point(landmarks, index):
+    if len(landmarks) <= index:
+        return None
+    item = landmarks[index]
+    get = item.get if isinstance(item, dict) else lambda name, default=None: getattr(item, name, default)
+    point = tuple(get(axis) for axis in ('x', 'y', 'z'))
+    confidence = (get('visibility', 1.), get('presence', 1.))
+    if (any(type(v) not in (int, float) or not math.isfinite(v) for v in (*point, *confidence))
+            or confidence[0] < .65 or confidence[1] < .5):
+        return None
+    return point
+
+
+def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None):
     """Independent body/arm dimensions; missing evidence remains unknown.
 
-    Screen geometry alone cannot reliably distinguish every seated pose from a
-    squat. Crouching is deliberately limited to visible, bent legs and requires
-    camera-angle validation before teaching physical behavior from it.
+    Prefer model-space knee angles: frontal knee flexion can disappear in the
+    screen projection. Image visibility still gates every joint. An explicitly
+    supplied but incomplete world pose is unknown, never a straight-leg fallback.
     """
     result = {'body': None, 'arms': None, 'postures': [], 'anchor': None}
     if type(aspect_ratio) not in (int, float) or not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
@@ -78,8 +91,11 @@ def classify_posture(landmarks, *, aspect_ratio=1.):
                            for s, e, w in ((11, 13, 15), (12, 14, 16)))
             result['arms'] = 'arms_extended' if extended else 'neutral' if all(lowered) else None
     if hips is not None and all(p[i] is not None for i in (25, 26, 27, 28)):
-        angles = [_angle(p[h], p[k], p[a]) for h, k, a in ((23, 25, 27), (24, 26, 28))]
-        if all(angle is not None for angle in angles):
+        legs = p if world_landmarks is None else {i: _world_point(world_landmarks, i)
+                                                  for i in (23, 24, 25, 26, 27, 28)}
+        angles = ([_angle(legs[h], legs[k], legs[a]) for h, k, a in ((23, 25, 27), (24, 26, 28))]
+                  if all(legs[i] is not None for i in (23, 24, 25, 26, 27, 28)) else [])
+        if angles and all(angle is not None for angle in angles):
             if (all(angle >= 155 for angle in angles)
                     and all(p[h][1] < p[k][1] < p[a][1] for h, k, a in ((23, 25, 27), (24, 26, 28)))):
                 result['body'] = 'standing'

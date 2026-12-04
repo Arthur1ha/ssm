@@ -7,6 +7,7 @@ are thereby ordered, without holding filesystem locks over transport.
 """
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import lru_cache
 import fcntl
 import json
 import os
@@ -31,11 +32,13 @@ def _path(unit_id, space_id):
     return Path(os.environ.get('SSM_TRAINING_DIR', str(_ROOT))) / space_id / f'{unit_id}.json'
 
 
-def _read(path, unit_id, space_id):
+@lru_cache(maxsize=8)
+def _validated_version(path_name, unit_id, space_id, signature):
+    # Called under the partition lock. The exact stat identity changes on
+    # atomic replace and on in-place edits, so this never grants a stale rule.
+    path = Path(path_name)
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return Partition(space_id=space_id, unit_id=unit_id).model_dump()
     except (OSError, ValueError) as exc:
         raise StorageError('training_storage_unreadable') from exc
     try:
@@ -45,6 +48,18 @@ def _read(path, unit_id, space_id):
         return result
     except ValueError as exc:
         raise StorageError('training_storage_invalid') from exc
+
+
+def _read(path, unit_id, space_id):
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return Partition(space_id=space_id, unit_id=unit_id).model_dump()
+    except OSError as exc:
+        raise StorageError('training_storage_unreadable') from exc
+    signature = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+    # Give each reader/writer its own mutable snapshot, including history.
+    return deepcopy(_validated_version(str(path.resolve()), unit_id, space_id, signature))
 
 
 def _write(path, data):

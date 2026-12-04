@@ -157,6 +157,24 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
     event_source = ("autonomous" if autonomous else
                     "delegated_skill" if run.parent_run_id else "device_chat")
     run_model = None
+    response_turn = None
+    if (context.trigger_event and context.trigger_event.get('id') == 'peer.message'
+            and task_adapter is None and not lighting_only and not context.manual_behavior):
+        from cloud.agents.common.training import service as training_service, store as training_store
+        from cloud.agents.common.training.catalog import catalog_for
+        from cloud.agents.common.training.responses.service import list_policies
+        from cloud.agents.common.training.responses.runtime import prepare_response
+        policies = list_policies(unit_id, space_id=context.space_id)
+        if policies:
+            card = cards.get_registry().get_card(unit_id)
+            training_service.load_runtime(card, context)
+            snapshot = agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {}
+            received = snapshot.get('_received_at')
+            response_turn = prepare_response(
+                {**context.trigger_event, 'goal_revision': context.goal_revision}, policies,
+                training_store.list_records(unit_id, space_id=context.space_id), catalog_for(card),
+                {'state': snapshot, 'state_fresh': type(received) in (int, float)
+                 and 0 <= time.time() - received <= 30}, now=time.time())
 
     def progress(phase, step):
         # Typed stage submissions are internal decisions, not device actions.
@@ -182,6 +200,46 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             submitted = task_adapter.submit(name, params)
             if submitted is not None:
                 return submitted
+        if name == 'select_event_response' and response_turn and response_turn['matched']:
+            from dataclasses import replace
+            from cloud.agents.common.runner import invoke_blocking
+            from cloud.agents.common.training.responses.runtime import (
+                claim_choice, commit_choice, publish_decision, response_run_id,
+            )
+            from cloud.agents.lamp.workflows.reactive import select_response
+            from cloud.space.context import get_space_context
+            from cloud.agents.common.training.tools import prepare_training_application
+            from cloud.agents.lamp.workflows.runtime import run_training_behavior
+            from cloud.peers.turns import peer_turn_available
+            occurrence = {**context.trigger_event, 'goal_revision': context.goal_revision}
+            policy = response_turn.get('policy')
+            identity, decision = claim_choice(unit_id, occurrence, policy)
+            if decision is None:
+                decision = response_turn.get('decision') or await invoke_blocking(
+                    select_response, policy, response_turn['candidates'], occurrence,
+                    get_space_context(unit_id, state=agent._state),
+                    agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {},
+                    model=run_model)
+                commit_choice(identity, decision)
+            get_goal_registry().check(context.goal_revision)
+            if not peer_turn_available():
+                return {'result': 'cancelled', 'error': 'peer_context_superseded', 'final': True}
+            publish_decision(unit_id, occurrence, policy, decision)
+            intent = next((item for item in response_turn['candidates']
+                           if item['teaching_id'] == decision.get('teaching_id')), None)
+            if decision['choice'] != 'select' or intent is None:
+                return {'result': 'ok', 'response_decision': decision, 'final': True}
+            trusted = replace(context, response_policy_id=policy['policy_id'],
+                              response_policy_revision=policy['revision'], trigger_event=occurrence)
+            try:
+                prepared = await prepare_training_application({'unit_id': unit_id,
+                    'teaching_id': intent['teaching_id'], 'revision': intent['revision'],
+                    'overrides': {}}, trusted)
+            except ValueError as exc:
+                return {'result': 'blocked', 'error': str(exc), 'final': True}
+            result = await run_training_behavior(prepared, trusted,
+                run_id=response_run_id(unit_id, occurrence['event_id']), agent=agent, dispatch=dispatch)
+            return {**result, 'response_decision': decision, 'final': True}
         if name == "apply_training":
             from cloud.agents.common.training.tools import prepare_training_application
             from cloud.agents.lamp.workflows.runtime import run_training_behavior
@@ -286,7 +344,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
 
     def prepare_emotion(current: GraphRun):
         # A fixed lighting/training task must not gain an unrelated expression.
-        if lighting_only or context.training_ref or selection or task_adapter is not None:
+        if lighting_only or context.training_ref or selection or task_adapter is not None or response_turn and response_turn['matched']:
             return None
         from cloud.agents.common.training.context import emotion_training_call
         return emotion_training_call(current, space_id=context.space_id,
@@ -302,6 +360,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                       game_setup=context.session_id.startswith("peer_game_color_"))
         if task_adapter is not None:
             declarations = task_adapter.declarations(declarations)
+        if response_turn and response_turn['matched']:
+            from cloud.agents.common.training.responses.runtime import SelectEventResponse
+            declarations['select_event_response'] = SelectEventResponse
         return await run_role_graph(
             run, model=run_model,
             tool_schemas=declarations,
@@ -311,7 +372,8 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             finalize=finalize, checkpointer=saver, on_progress=progress,
             effectful=lambda name: name not in READ_ONLY_TOOLS and name not in {"list_training", "submit_game_decision"},
             resume=resume, resume_value=text if resume else None,
-            initial_tool=(('apply_training', {
+            initial_tool=(('select_event_response', {}) if response_turn and response_turn['matched'] else
+                ('apply_training', {
                 'unit_id': unit_id, 'teaching_id': context.training_ref,
                 'revision': context.training_revision,
                 'overrides': context.training_overrides or {}})

@@ -14,7 +14,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -326,6 +326,16 @@ async def go2_video_config(context=Depends(require_authenticated_read)):
                         headers={'Cache-Control': 'private, no-store'})
 
 
+@router.get('/diagnostics/video-source')
+async def go2_video_source(sample: bool = False, context=Depends(require_admin_read)):
+    from cloud.go2.connection.video_probe import inspect_video_source
+    try:
+        result = await inspect_video_source(go2, sample=sample)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return JSONResponse(result, headers={'Cache-Control': 'private, no-store'})
+
+
 @router.post('/video/offer')
 async def go2_video_offer(offer: VideoOffer, request: Request, session: dict = Depends(require_csrf)):
     """Allocate video reception only; this does not issue a robot user goal."""
@@ -381,6 +391,12 @@ async def go2_video(context=Depends(require_authenticated_read)):
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@router.websocket('/video/frames')
+async def go2_video_frames(socket: WebSocket):
+    from cloud.go2.connection.image_stream import stream_camera_images
+    await stream_camera_images(socket, go2)
 
 
 @router.get("/video/snapshot")
@@ -439,7 +455,8 @@ class LifeRequest(BaseModel):
 @router.post('/life')
 async def go2_life(req: LifeRequest, context: ExecutionContext = Depends(require_service_context)):
     from cloud.go2.tools.executor import execute_tool
-    return await execute_tool('go2_life', {'action': req.action}, context=_normalize_context(context),
+    context = replace(_normalize_context(context), direct_control=True)
+    return await execute_tool('go2_life', {'action': req.action}, context=context,
                               request_id=req.request_id)
 
 
@@ -483,7 +500,7 @@ async def go2_command(req: CommandRequest, context: ExecutionContext = Depends(r
     cmd = req.action or req.cmd
     if not cmd:
         raise HTTPException(status_code=400, detail="cmd or action required")
-    context = _normalize_context(context)
+    context = replace(_normalize_context(context), direct_control=True)
     from cloud.go2.tools.executor import validate_execution_context
     validate_execution_context(context)
     if req.prepare_standing:
@@ -864,6 +881,20 @@ async def go2_vision_latest(context=Depends(require_authenticated_read)):
     if frame is None:
         raise HTTPException(status_code=503, detail="暂无检测数据，请确认 Go2 已连接")
     return frame
+
+
+@router.get('/diagnostics/perception')
+async def go2_perception_diagnostics(context=Depends(require_authenticated_read)):
+    from cloud.go2.perception.vision import frame_is_fresh
+    from cloud.go2.perception.mediapipe_motion import motion_detector
+    from cloud.go2.training_events import person_teachings
+    motion = vision_loop.latest_motion
+    return {'connected': go2.is_connected, 'motion': motion,
+            'image': go2.perception_image_diagnostics(),
+            'fresh': bool(go2.is_connected and frame_is_fresh(motion)),
+            'availability': motion_detector.availability(),
+            'triggers': [worker.last_trigger for worker in person_teachings._motion_listeners
+                         if worker.last_trigger is not None]}
 
 
 @router.get("/vision/stream")

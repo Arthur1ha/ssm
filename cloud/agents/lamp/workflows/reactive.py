@@ -48,6 +48,7 @@ class ReactiveState(TypedDict, total=False):
     autonomy_epoch: int
     decision_space: dict
     replayed: bool
+    response_decision: dict
 
 
 class TrainingEventSelection(BaseModel):
@@ -55,6 +56,33 @@ class TrainingEventSelection(BaseModel):
     model_config = ConfigDict(extra='forbid')
     teaching_id: str | None = None
     reason: str = ''
+
+
+def select_response(policy: dict, candidates: list[dict], event: dict,
+                    space, device_state: dict, *, model=None) -> dict:
+    """The lamp Graph's response choice, exposed separately for no-action tests."""
+    from cloud.agents.common.training.responses.runtime import (
+        ResponseDecision, deterministic_decision, insufficient,
+        selection_messages, space_snapshot, validate_decision,
+    )
+    decision = deterministic_decision(policy, candidates)
+    if decision is not None:
+        return decision
+    try:
+        space = space_snapshot(space)
+        if model is None:
+            from cloud.agents.common.models import get_text_model
+            model = get_text_model('lamp')
+        if model is None:
+            return insufficient('response_model_unavailable')
+        answer = model.with_structured_output(ResponseDecision, method='function_calling').invoke(
+            selection_messages('灯', policy, candidates, event, space, device_state))
+        return validate_decision(answer, candidates, space)
+    except Exception as exc:
+        emit_agent_event('model.error', agent_id=policy.get('unit_id'),
+                         run_id=event.get('event_id'), stage='response_selection',
+                         error=type(exc).__name__)
+        return insufficient('response_judgment_unavailable')
 
 
 def _prompt(agent, state: ReactiveState):
@@ -167,7 +195,8 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 or getattr(agent, '_peer_game_id', None)):
             return {"status": "blocked", "call": None}
         if not any(state["sense"].get(key) for key in
-                   ("lighting_eligible", "social_opportunity", "training_intent", "training_candidates")):
+                   ("lighting_eligible", "social_opportunity", "training_intent", "training_candidates",
+                    "response_selection")):
             return {"status": "ok", "call": None}
         return {"status": "executing"}
 
@@ -175,9 +204,42 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
         if state["status"] != "executing":
             return END
         return "select_training" if (state['sense'].get('training_candidates')
-                                      or state['sense'].get('training_intent')) else "plan"
+                                      or state['sense'].get('training_intent')
+                                      or state['sense'].get('response_selection')) else "plan"
 
     def select_training(state):
+        response = state['sense'].get('response_selection')
+        if response:
+            from cloud.agents.common.training.responses.runtime import (
+                claim_choice, commit_choice, publish_decision, response_current, insufficient,
+            )
+            from cloud.space.context import get_space_context
+            occurrence = state['sense']['trigger_event']
+            identity, prior = claim_choice(agent._find_led_unit(), occurrence, response.get('policy'))
+            decision = prior
+            if decision is None:
+                decision = response.get('decision') or select_response(
+                    response['policy'], response['candidates'], occurrence,
+                    get_space_context(agent._find_led_unit(), state=agent._state),
+                    agent._state.actuator_snapshot().get(agent._find_led_unit(), {}).get('state') or {},
+                    model=model)
+                commit_choice(identity, decision)
+            if (not response_current(occurrence)
+                    or state['autonomy_epoch'] != agent._autonomy_epoch
+                    or not agent._should_act() or not agent._device_online()
+                    or getattr(agent, '_peer_game_id', None)):
+                return {'status': 'cancelled', 'call': None,
+                        'response_decision': insufficient('response_context_expired')}
+            publish_decision(agent._find_led_unit(), occurrence, response.get('policy'), decision,
+                             publish=publish)
+            selected = next((item for item in response['candidates']
+                             if item['teaching_id'] == decision.get('teaching_id')), None)
+            if decision['choice'] != 'select' or selected is None or time.time() >= occurrence['deadline']:
+                return {'status': 'ok', 'call': None, 'response_decision': decision}
+            return {'sense': {**state['sense'], 'training_intent': selected},
+                    'response_decision': decision, 'turns': 1,
+                    'call': {'name': 'apply_training', 'args': {},
+                             'id': 'response_' + selected['event_id']}}
         candidates = state['sense'].get('training_candidates') or [state['sense']['training_intent']]
         selected = candidates[0] if len(candidates) == 1 and not candidates[0].get('situation') else None
         if selected is None:
@@ -350,13 +412,21 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                         *state.get('steps', []), {'step_id': call['id'], 'tool': 'apply_training',
                             'params': {}, 'result': {'result': 'blocked', 'error': str(exc)}}]}
                 prepared.update(trigger_event=trigger_event, observation=trigger_event)
+            response = state['sense'].get('response_selection')
             context = ExecutionContext('agent_auto', 'agent', False, 'main',
-                'agent_autonomous', int(time.time()+180), trigger_ref=record['teaching_id'],
-                trigger_revision=record['revision'], trigger_transition_id=intent['transition_id'],
-                trigger_situation_confirmed=bool(intent.get('situation')),
+                'agent_autonomous', int(time.time()+180),
+                trigger_ref=None if response else record['teaching_id'],
+                trigger_revision=None if response else record['revision'],
+                trigger_transition_id=None if response else intent['transition_id'],
+                trigger_situation_confirmed=bool(intent.get('situation')) if not response else False,
                 trigger_event=trigger_event,
                 trigger_observation_id=trigger_event['id'] if trigger_event else None,
-                goal_revision=intent.get('goal_revision', 0))
+                goal_revision=intent.get('goal_revision', 0),
+                response_policy_id=response['policy']['policy_id'] if response else None,
+                response_policy_revision=response['policy']['revision'] if response else None)
+            if response:
+                prepared.update(response_policy_id=context.response_policy_id,
+                                response_policy_revision=context.response_policy_revision)
             result = asyncio.run(run_training_behavior(prepared, context,
                 run_id=state['run_id'] + ':' + call['id'], agent=agent,
                 availability=lambda: state['autonomy_epoch'] == agent._autonomy_epoch
@@ -523,6 +593,8 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
         return {"reply": answer, "emotion": emotion}
 
     def remember(state):
+        if state['sense'].get('response_selection'):
+            return {}
         if state.get("status") in {"error", "blocked", "rejected"}:
             return {}
         # Beliefs are the same bounded process-local observations as the old
@@ -638,8 +710,11 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         if shared['id'] == 'system.timer' and (
                 shared.get('source_unit_id') != 'system'
                 or shared.get('target_unit_id') != agent._find_led_unit()
-                or not isinstance(shared.get('teaching_id'), str) or not shared['teaching_id']
-                or type(shared.get('teaching_revision')) is not int or shared['teaching_revision'] < 1):
+                or not ((isinstance(shared.get('response_policy_id'), str) and shared['response_policy_id']
+                         and type(shared.get('response_policy_revision')) is int
+                         and shared['response_policy_revision'] >= 1)
+                        or (isinstance(shared.get('teaching_id'), str) and shared['teaching_id']
+                            and type(shared.get('teaching_revision')) is int and shared['teaching_revision'] >= 1))):
             return None
         try:
             shared = event_cause(shared)
@@ -688,6 +763,7 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         observation = None
     intent = None
     candidates = []
+    response = None
     if observation:
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.training.policy import training_event_candidates
@@ -707,25 +783,44 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         if card:
             from cloud.space.execution import ExecutionContext
             load_runtime(card, ExecutionContext('agent_auto', 'agent', False, 'main', 'agent_autonomous'))
-            candidates = training_event_candidates({**observation, 'event_id': event_id},
-                list_records(agent._find_led_unit(), space_id='main'), catalog_for(card),
-                {'state': received, 'state_fresh': type(received.get('_received_at')) in (int, float)
-                 and 0 <= now - received['_received_at'] <= 30}, now=now)
-        if candidates:
+            from cloud.agents.common.training.responses.runtime import prepare_response
+            from cloud.agents.common.training.responses.service import list_policies
+            records = list_records(agent._find_led_unit(), space_id='main')
+            facts = {'state': received, 'state_fresh': type(received.get('_received_at')) in (int, float)
+                     and 0 <= now - received['_received_at'] <= 30}
+            occurrence = {**observation, 'event_id': event_id,
+                          'deadline': shared['deadline'] if shared else ts + 5,
+                          'goal_revision': revision}
+            response = prepare_response(occurrence, list_policies(agent._find_led_unit(), space_id='main'),
+                                        records, catalog_for(card), facts, now=now)
+            if response['matched']:
+                sense['response_selection'] = response
+                sense['trigger_event'] = occurrence
+                candidates = response['candidates']
+            else:
+                candidates = training_event_candidates({**observation, 'event_id': event_id},
+                    records, catalog_for(card), facts, now=now)
+        if candidates or response and response['matched']:
             seen.add(event_id)
             if len(seen) > 256:
                 seen.clear()
                 seen.add(event_id)
+            if shared:
+                # Bind the original occurrence before projecting candidates;
+                # its causal chain is required by the executor's cycle guard.
+                sense['trigger_event'] = shared
             candidates = [{**item, 'deadline': shared['deadline'] if shared else ts + 5,
                            'autonomy_epoch': agent._autonomy_epoch, 'goal_revision': revision,
-                           **({'trigger_event': shared}
-                              if shared else {})}
+                           **({'trigger_event': sense['trigger_event']}
+                              if sense.get('trigger_event') else {})}
                           for item in candidates]
+            if response and response['matched']:
+                response['candidates'] = candidates
             sense['training_candidates'] = candidates
             if shared:
                 sense['trigger_event'] = shared
                 sense['event_source_unit_id'] = shared['source_unit_id']
-            if len(candidates) == 1:
+            if len(candidates) == 1 and not (response and response['matched']):
                 intent = sense['training_intent'] = candidates[0]
             if observation['id'] == 'sensor.light_changed':
                 # The edge already confirmed this category. A teaching owns
@@ -736,11 +831,11 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
                 agent._last_light_level = level
                 agent._pending_light_level = ''
                 agent._pending_light_since = 0.0
-    if shared and not candidates:
+    if shared and not candidates and not (response and response['matched']):
         # A shared fact is a teaching opportunity, never a second ambient
         # lighting or social decision when no confirmed rule applies.
         return None
-    if not candidates and unit and now - last_events.get(unit, 0) < 5:
+    if not candidates and not (response and response['matched']) and unit and now - last_events.get(unit, 0) < 5:
         return None
     if unit:
         last_events[unit] = now
@@ -786,7 +881,7 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         idle_ready=idle_ready, now=now)
     if opportunity:
         sense["social_opportunity"] = opportunity
-    rule_sig = candidates[0]['event_id'] if candidates else None
+    rule_sig = (sense.get('trigger_event') or {}).get('event_id') or (candidates[0]['event_id'] if candidates else None)
     try:
         peers = list_visible_peers(agent._find_led_unit())
     except Exception:
@@ -802,7 +897,7 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
     )
     new_activity_request = (activity_wakeup and opportunity
                             and opportunity.get('kind') == 'activity_request')
-    if not candidates and (signature == agent._last_reason_sig
+    if not candidates and not (response and response['matched']) and (signature == agent._last_reason_sig
                            or now - agent._last_reason_ts < 10 and not new_activity_request):
         return None
     return sense, signature

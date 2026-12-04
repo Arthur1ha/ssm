@@ -80,9 +80,10 @@ async def go2_observe(question: str = "描述你看到的场景", *,
     from cloud.go2.perception.vision import frame_is_fresh
     if after_received_at is not None:
         from cloud.go2.perception.visual_target import _capture_view
-        jpeg, meta, _quality = await _capture_view(after_received_at=after_received_at)
+        jpeg, meta, _quality = await _capture_view(after_received_at=after_received_at,
+                                                 high_resolution=True)
     else:
-        captured = await asyncio.to_thread(go2.latest_frame_snapshot)
+        captured = await go2.capture_perception_snapshot()
         if captured is None:
             return "无可用视频帧，请确认 Go2 已连接且视频流正常"
         jpeg, meta = captured

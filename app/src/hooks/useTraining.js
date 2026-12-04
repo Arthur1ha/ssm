@@ -110,7 +110,7 @@ function trainingTransitionView(record,catalog) {
   const trigger=definition.trigger;
   const spec=catalog?.events?.find(item=>item.id===trigger?.event_id);
   const visualTarget=trainingVisionTarget(trigger);
-  const event=visualTarget!=null ? '看到' : spec?.name || (trigger ? '事件待同步'
+  const event=definition.reusable ? '响应策略选择' : visualTarget!=null ? '看到' : spec?.name || (trigger ? '事件待同步'
     : definition.emotion!=null ? '情绪表达' : definition.situation ? '情境匹配' : '用户请求');
   const eventParams=visualTarget!=null ? visualTarget : trigger
     ? Object.entries(trigger.where || {}).filter(([,value])=>typeof value!=='boolean')

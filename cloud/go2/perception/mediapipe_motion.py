@@ -148,7 +148,10 @@ class MediaPipeMotion:
                     try:
                         result = self._pose.detect(mp_image)
                         if len(result.pose_landmarks) == 1:
-                            pose = classify_posture(result.pose_landmarks[0], aspect_ratio=image.shape[1] / image.shape[0])
+                            world = getattr(result, 'pose_world_landmarks', None)
+                            pose = classify_posture(result.pose_landmarks[0],
+                                aspect_ratio=image.shape[1] / image.shape[0],
+                                world_landmarks=world[0] if world and len(world) == 1 else [])
                     except Exception as exc:
                         logger.warning('[Go2/Motion] 人体推理失败: %s', type(exc).__name__)
                     timings['pose_ms'] = (time.monotonic() - before) * 1000

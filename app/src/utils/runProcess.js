@@ -3,6 +3,7 @@ function processRecord(event = {}) {
   const keys = ['event_id', 'source_event_id', 'event_type', 'agent_id', 'run_id', 'parent_run_id', 'step_id', 'task_id', 'trace_id',
     'sequence', 'model_turn', 'tool_call_id', 'fact_kind', 'result_kind', 'public_result', 'dispatch_only', 'observation_event_id', 'observation_id', 'transition_id', 'device_epoch', 'frame_id', 'as_of', 'conversation_id', 'reply_to', 'teaching_id', 'version', 'name', 'step_number', 'tool', 'action', 'target_unit_id', 'unit_id', 'skill_id', 'capability_name', 'arguments',
     'request_id','activity_id','question_id','observation','observation_summary','training_ref','revision','training_revision','step_index','reply_source','requested_text', 'result_state', 'status', 'reason', 'stage', 'ts', 'media_ref', 'media_url',
+    'response_policy_id','response_policy_revision',
     'decision_basis', 'state_at_event', 'trigger_message_id', 'message_id', 'game_round', 'game_id'];
   return Object.fromEntries(keys.filter(key => event[key] !== undefined).map(key => [key, event[key]]));
 }
@@ -18,6 +19,7 @@ function processCapability(event, agents = []) {
   return processUserText(publicCapabilityText(event.capability_name || skill?.name || agentCapabilityLabel(id))) || '设备操作';
 }
 function processFactTitle(event, agents = []) {
+  if (event.result_kind === 'response_selection') return '响应选择';
   if (event.result_kind === 'training' && event.public_result?.training_run_finished)
     return processUserText(event.name) || '规则执行结果';
   const id = event.skill_id || event.tool || event.action;
@@ -125,6 +127,11 @@ function processReceiptNeedsAttention(result, depth = 0) {
     || (Array.isArray(result.steps) ? result.steps : []).some(item => processReceiptNeedsAttention(item.result,depth+1));
 }
 function processOutcome(event) {
+  if (event.result_kind === 'response_selection') {
+    if (event.status === 'cancelled') return '已取消';
+    return ({select:'已选择行为',skip:'本次不行动',insufficient_information:'信息不足'})[event.public_result?.choice]
+      || '选择结果待确认';
+  }
   if (event.result_kind === 'training') {
     const result = event.public_result || {};
     if (result.training_run_finished && Number.isInteger(result.step_count)
@@ -214,6 +221,27 @@ function processSteps(events) {
 function processResultNotes(event) {
   const result = event.public_result || {};
   const notes = [];
+  if (event.result_kind === 'response_selection') {
+    // A choice is neither an observation nor evidence of physical completion.
+    // Resolve only this decision's public reason, never adjacent execution data.
+    const reason = result.reason || event.reason;
+    if (!reason || reason === activityDecisionBasis(event)?.reason) return notes;
+    const fallback = {
+      response_fixed:'按固定响应选择此行为。',
+      response_condition_matched:'只有此行为满足设定条件。',
+      response_condition_unknown:'有条件所需的事实尚未确认，本次不启动行为。',
+      response_conditions_ambiguous:'多个候选同时满足条件，请调整条件以明确选择。',
+      response_no_available_behavior:'当前没有满足执行条件的候选行为。',
+      response_no_condition_matched:'当前没有候选满足设定条件。',
+      state_unknown:'设备当前状态尚未确认，请等待新鲜状态后重试。',
+      response_judgment_unavailable:'暂时无法完成智能判断，请稍后重试。',
+    };
+    const readable = typeof ResponsePolicies !== 'undefined' ? ResponsePolicies.reasonText(reason)
+      : fallback[reason] || (/^[a-z0-9_:. -]+$/i.test(reason) ? '当前条件尚未确认，请检查设备状态与候选行为。' : reason);
+    const text = processUserText(readable);
+    if (text) notes.push({text,attention:false,kind:'decision'});
+    return notes;
+  }
   const failed = processNeedsAttention(event);
   const add = (text, attention = false, kind = 'feedback') => {
     const clean = attention ? processErrorText(text) : processUserText(text);

@@ -49,14 +49,67 @@ def _event(kind, unit_id, identity, values, *, observed_at, now, state=None,
     return result
 
 
-def extract_snapshot_events(change, *, now=None, cause=None):
+def _new_command_snapshot(change, reservation, live_since):
+    """Recognize a live output of a command issued during this API lifetime.
+
+    Retained/boot snapshots remain baselines. Only the exact new reservation,
+    matching physical output and an earlier known snapshot allow a comparison;
+    a restored task or a republished snapshot cannot create a new occurrence.
+    """
+    if not isinstance(reservation, dict) or not _number(live_since):
+        return False
+    previous, current = change.get('previous') or {}, change.get('current') or {}
+    created = reservation.get('created_at')
+    received, source_at = change.get('received_at'), current.get('ts')
+    prior_at = previous.get('ts')
+    task_id = reservation.get('task_id')
+    if (not isinstance(task_id, str) or not task_id
+            or reservation.get('unit_id') != change.get('unit_id')
+            or current.get('task_id') != task_id or previous.get('task_id') == task_id
+            or not all(_number(value) for value in (created, received, source_at, prior_at))
+            or not live_since <= created <= received
+            # Edge timestamps have whole-second precision.
+            or not prior_at < created or source_at < max(prior_at, math.floor(created))
+            or previous.get('epoch') != current.get('epoch')):
+        return False
+    result = reservation.get('result') or {}
+    # Firmware publishes changed output before the execution receipt. A task
+    # whose execution was already observed is synchronization, even if a
+    # reconnect republishes its state with a new timestamp.
+    if result and result.get('result') != 'accepted':
+        return False
+    effective = (reservation.get('training') or {}).get('effective_params')
+    if not isinstance(effective, dict):
+        return False
+    action = reservation.get('action')
+    if action == 'SET_STEADY':
+        expected = {key: effective.get(key) for key in ('r', 'g', 'b', 'brightness')}
+        target = 'ON'
+    elif action == 'TURN_OFF':
+        expected = dict.fromkeys(('r', 'g', 'b', 'brightness'), 0)
+        target = 'OFF'
+    elif action == 'BLINK':
+        expected = {key: effective.get(key) for key in ('r', 'g', 'b', 'count')}
+        expected['brightness'] = 255
+        target = 'BLINKING'
+    else:
+        return False
+    return current.get('ism') == target and all(
+        type(value) is int and type(current.get(key)) is int and current[key] == value
+        for key, value in expected.items())
+
+
+def extract_snapshot_events(change, *, now=None, cause=None, reservation=None, live_since=None):
     """Return new declared state/parameter/action facts from an accepted delta.
 
-    Retained deliveries, first live snapshots and connection epoch changes are
-    baselines. Equal state heartbeats produce no occurrences. The delta is the
-    original registry transition, not a second cached copy of the device state.
+    Retained deliveries and initial synchronization are baselines. An exact new
+    command's live output may still be compared with the previous snapshot.
+    Equal state heartbeats produce no occurrences. The delta is the original
+    registry transition, not a second cached copy of the device state.
     """
-    if not isinstance(change, dict) or change.get('baseline'):
+    if not isinstance(change, dict):
+        return []
+    if change.get('baseline') and not _new_command_snapshot(change, reservation, live_since):
         return []
     now = time.time() if now is None else now
     observed_at = change.get('received_at')

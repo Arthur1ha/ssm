@@ -262,6 +262,10 @@
     return {steps: copy(steps), origins: trigger ? ['user_delegated', 'agent_autonomous'] : ['user_delegated'],
       cooldown_s: null, trigger: copy(trigger), situation: null, emotion: null};
   }
+  function reusableDefinition(definition) {
+    return {...copy(definition),reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null,
+      origins:['user_delegated','agent_autonomous']};
+  }
   function optionsBetween(catalog, source, target, {base=false,states=null} = {}) {
     if (!source || !target) return [];
     const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
@@ -443,6 +447,7 @@
     const first = stepEdges(definition.steps[0], catalog);
     if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
     const result = copy(definition);
+    if(event)result.reusable=false;
     result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
     if(event?.id==='peer.message' && event.situation!==undefined)result.situation=event.situation || null;
     if (event && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
@@ -541,7 +546,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

@@ -32,6 +32,24 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     };
   }, []);
   const training = useTraining(unitId, {sessionId,canEdit:actor === 'admin'});
+  const [workspaceView,setWorkspaceView]=useState('behavior');
+  const [responseDirty,setResponseDirty]=useState(false),[pendingResponseExit,setPendingResponseExit]=useState(false);
+  const responseExitDialog=useRef(null);
+  useEffect(()=>{
+    if(!pendingResponseExit)return;
+    const previous=document.activeElement;
+    responseExitDialog.current?.querySelector('button')?.focus({preventScroll:true});
+    const trap=event=>{
+      if(event.key==='Escape'){event.preventDefault();setPendingResponseExit(false);return;}
+      if(event.key!=='Tab')return;
+      const buttons=responseExitDialog.current?.querySelectorAll('button');
+      if(!buttons?.length)return;
+      if(event.shiftKey && document.activeElement===buttons[0]){event.preventDefault();buttons[buttons.length-1].focus();}
+      else if(!event.shiftKey && document.activeElement===buttons[buttons.length-1]){event.preventDefault();buttons[0].focus();}
+    };
+    window.addEventListener('keydown',trap);
+    return()=>{window.removeEventListener('keydown',trap);if(previous?.isConnected)previous.focus({preventScroll:true});};
+  },[pendingResponseExit]);
   const [trainingSelection, setTrainingSelection] = useState(null);
   const [workspaceTarget,setWorkspaceTarget] = useState(null);
   const openedTeaching = useRef(null);
@@ -63,6 +81,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     setWorkspaceTarget(navigation.kind==='record' ? {teaching_id:navigation.id}
       : navigation.kind==='proposal' ? {proposal_id:navigation.id} : navigation.kind==='new' ? {draft:true} : null);
     setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),
+      ...(navigation.reusable?{reusable:true}:{}),
       ...(navigation.name?{name:navigation.name}:{}),request:++navigationSequence.current});
     setTrainingSelection(transitionId ? {unit_id:unitId,transition_id:transitionId,
       ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id}),
@@ -618,7 +637,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         flexShrink: 0,
       }}>
         {/* 返回按钮 */}
-        <button onClick={onBack} aria-label="返回空间" style={{
+        <button onClick={()=>responseDirty?setPendingResponseExit(true):onBack()} aria-label="返回空间" style={{
           background: 'none', border: 'none',
           color: 'var(--color-text-dim)', cursor: 'pointer',
           fontSize: 18, padding: '0 4px', lineHeight: 1,
@@ -650,6 +669,21 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       {/* ── Card 驱动的设备白板。 ── */}
       {cardLoaded && (
         <div className="device-state-workspace device-state-workspace--behavior">
+          <div className="device-workspace-tabs" role="tablist" aria-label="设备编排视图" onKeyDown={event=>{
+            if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+            event.preventDefault();
+            const tabs=event.currentTarget.querySelectorAll('[role="tab"]');
+            const next=event.key==='Home'?0:event.key==='End'?1:workspaceView==='behavior'?1:0;
+            tabs[next]?.click();tabs[next]?.focus();
+          }}>
+            <button type="button" role="tab" id={`workspace-behavior-${unitId}`} aria-controls={`panel-behavior-${unitId}`} aria-selected={workspaceView==='behavior'}
+              tabIndex={workspaceView==='behavior'?0:-1}
+              onClick={()=>setWorkspaceView('behavior')}>状态机与行为</button>
+            <button type="button" role="tab" id={`workspace-response-${unitId}`} aria-controls={`panel-response-${unitId}`} aria-selected={workspaceView==='response'}
+              tabIndex={workspaceView==='response'?0:-1}
+              onClick={()=>{void continuousVelocity.stop('view_changed');setWorkspaceView('response');}}>响应策略</button>
+          </div>
+          <div className="device-workspace-panel" id={`panel-behavior-${unitId}`} role="tabpanel" aria-labelledby={`workspace-behavior-${unitId}`} hidden={workspaceView!=='behavior'}>
           <div className="teaching-workspace-shell">
           <BehaviorWorkspace key={unitId} card={card} catalog={training.catalog}
             record={workspaceRecord} proposal={workspaceProposal} liveState={runtimeState}
@@ -684,6 +718,13 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPendingNavigation(null)}>继续编辑</button>
               <button type="button" className="btn" onClick={()=>openWorkspace(pendingNavigation)}>放弃修改并切换</button></div>
           </section></div>}
+          </div>
+          </div>
+          <div className="device-workspace-panel" id={`panel-response-${unitId}`} role="tabpanel" aria-labelledby={`workspace-response-${unitId}`} hidden={workspaceView!=='response'}>
+            <ResponsePolicyWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
+              canEdit={actor==='admin'} onDirtyChange={setResponseDirty}
+              onViewBehavior={id=>{setWorkspaceView('behavior');navigateWorkspace({kind:'record',id});}}
+              onCreateBehavior={()=>{setWorkspaceView('behavior');navigateWorkspace({kind:'new',reusable:true,name:'新的可复用行为'});}}/>
           </div>
         </div>
       )}
@@ -733,6 +774,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       {actor === 'admin' && isGo2 && <Go2AssetsDrawer open={go2AssetsOpen} onClose={() => setGo2AssetsOpen(false)}/>}
       {actor === 'admin' && isLamp && <LampAssetsDrawer unitId={unitId} open={lampAssetsOpen}
         onClose={() => setLampAssetsOpen(false)}/>}
+      {pendingResponseExit && <div className="teaching-navigation-confirm"><section ref={responseExitDialog} role="dialog" aria-modal="true" aria-label="响应策略尚未保存">
+        <h3>响应策略尚未保存</h3><p>返回空间不会自动保存当前修改。</p>
+        <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" autoFocus onClick={()=>setPendingResponseExit(false)}>继续编辑</button>
+          <button type="button" className="btn" onClick={onBack}>放弃修改并返回</button></div>
+      </section></div>}
     </div>
   );
 }

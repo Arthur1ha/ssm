@@ -106,7 +106,7 @@ def test_identity_remote_write_is_blocked_before_provider_call(tmp_path):
     assert not (tmp_path / "people.json").exists()
 
 
-def test_global_identity_vision_uses_non_persistent_context(tmp_path, monkeypatch):
+async def test_global_identity_vision_uses_non_persistent_context(tmp_path, monkeypatch):
     from cloud.go2 import service
     from cloud.agents.go2.memory.episode import EpisodeMemory
     from cloud.go2.perception.identity import IdentityEvent, IdentitySnapshot
@@ -117,7 +117,7 @@ def test_global_identity_vision_uses_non_persistent_context(tmp_path, monkeypatc
         service.identity_skill, "on_vision_frame",
         lambda _frame, **_kwargs: seen.append(current_context()),
     )
-    service._on_identity_vision_frame({"faces": {"count": 1}})
+    await service._on_identity_vision_frame({"faces": {"count": 1}})
     assert seen == [service._IDENTITY_VISION_CONTEXT]
     assert seen[0].actor == "visitor"
     assert seen[0].persist is False

@@ -46,12 +46,35 @@ class ExecutionContext:
     training_step_index: int | None = None
     trigger_step_index: int | None = None
     training_run_id: str | None = None
+    # Bound by the device's response Graph after a trusted occurrence is selected.
+    # These are never accepted from browser payloads or internal HTTP headers.
+    response_policy_id: str | None = None
+    response_policy_revision: int | None = None
+    # Derived from committed, non-skipped receipts by the behavior workflow.
+    # Skipping an already-satisfied state is not a first physical dispatch.
+    response_action_started: bool = False
     # Issued by the authenticated user gateway, inherited by child tools.
     goal_revision: int = 0
     # Authenticated visual input. These carry no permission or identity facts.
     # manual_behavior is constructed by the server from a validated definition.
     behavior_draft: dict | None = None
     manual_behavior: dict | None = None
+    # Set by native control endpoints only, never HTTP headers/model arguments.
+    # Origin still describes authority; this distinguishes explicit controls
+    # from user-delegated language/behavior execution with the same authority.
+    direct_control: bool = False
+
+    @property
+    def uses_training(self) -> bool:
+        if not self.direct_control:
+            return True
+        selected = (self.training_ref, self.training_revision, self.training_overrides,
+                    self.training_step_index, self.training_run_id, self.trigger_ref,
+                    self.trigger_revision, self.trigger_step_index, self.trigger_event,
+                    self.manual_behavior, self.response_policy_id, self.response_policy_revision)
+        if self.origin_kind != 'user_delegated' or any(value is not None for value in selected):
+            raise ValueError('invalid_direct_control_context')
+        return False
 
 
 SYSTEM_CONTEXT = ExecutionContext("system", "admin", True, origin_kind="system")

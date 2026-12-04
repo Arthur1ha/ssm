@@ -5,6 +5,25 @@ for(const file of ['utils/agentMeta.js','utils/color.js','utils/activityView.js'
   vm.runInContext(fs.readFileSync('app/src/'+file,'utf8'),context);
 context.ssmColor=context.window.ssmColor;
 const steps=context.processSteps, merge=context.mergeProcessFact;
+const selection={agent_id:'go2',run_id:'response-run',step_id:'selection-step',
+  tool:'select_response',result_kind:'response_selection',status:'ok',
+  response_policy_id:'policy-test',response_policy_revision:3,
+  public_result:{result:'ok',choice:'select',reason:'response_fixed'}};
+assert.equal(context.processRecord(selection).response_policy_id,'policy-test');
+assert.equal(context.processRecord(selection).response_policy_revision,3);
+assert.equal(context.processFactTitle(selection),'响应选择');
+for(const [choice,label] of [['select','已选择行为'],['skip','本次不行动'],['insufficient_information','信息不足']])
+  assert.equal(context.processOutcome({...selection,public_result:{result:'ok',choice}}),label);
+assert.equal(context.processOutcome({...selection,public_result:{result:'ok'}}),'选择结果待确认');
+assert.equal(context.processOutcome({...selection,status:'cancelled'}),'已取消');
+assert.equal(context.processResultNotes(selection)[0].text,'按固定响应选择此行为。');
+assert.equal(context.processResultNotes({...selection,public_result:{...selection.public_result,
+  choice:'insufficient_information',reason:'state_unknown',delivered:true},observation:{found:true}}).length,1);
+assert(!JSON.stringify(context.processResultNotes({...selection,observation:{found:true}})).includes('已在画面'));
+// Production loads the shared response copy helper; older replay harnesses do not.
+context.ResponsePolicies={reasonText:()=> '当前需要安静，本次不行动。'};
+assert.equal(context.processResultNotes(selection)[0].text,'当前需要安静，本次不行动。');
+delete context.ResponsePolicies;
 assert.equal(context.processPendingLabel({stage:'considering'}),'正在规划下一步');
 assert.equal(context.processPendingLabel({stage:'dispatching',tool:'go2_push_cargo',arguments:{operation:'assess'}}),'正在观察货物与目的地');
 assert.equal(context.processPendingLabel({stage:'dispatching',tool:'go2_push_cargo',arguments:{operation:'approach'}}),'正在接近货物');

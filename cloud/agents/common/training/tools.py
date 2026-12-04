@@ -442,12 +442,22 @@ async def prepare_training_application(
         raise ValueError('ambiguous_overrides: multi-step parameters must be revised in a complete teaching draft')
     for index in range(len(definition['steps'])):
         step_parameters(record, catalog, index, args['overrides'])
+    response_context = {}
+    if context.get('response_policy_id') is not None:
+        if not isinstance(trusted, ExecutionContext) or trusted.origin_kind != 'agent_autonomous':
+            raise ValueError('trusted_response_context_required')
+        if args['overrides']:
+            raise ValueError('response_behavior_parameters_fixed')
+        response_context = {'response_policy_id': trusted.response_policy_id,
+                            'response_policy_revision': trusted.response_policy_revision,
+                            'trigger_event': deepcopy(trusted.trigger_event)}
     return {'unit_id': args['unit_id'], 'record': record, 'catalog': catalog,
             'steps': definition['steps'],
             'training_ref': record['teaching_id'], 'training_revision': record['revision'],
             'training_overrides': args['overrides'],
             **({'trigger_event': deepcopy(trusted.trigger_event),
-                'execution_context': execution_context} if definition['trigger'] else {})}
+                'execution_context': execution_context} if definition['trigger'] else {}),
+            **response_context}
 
 
 async def execute_training(name, arguments, context):

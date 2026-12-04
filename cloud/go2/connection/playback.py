@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 import json
 import logging
-import math
 import os
 import time
 import uuid
@@ -21,6 +20,8 @@ from aiortc.mediastreams import MediaStreamError
 from aiortc.sdp import SessionDescription
 from av import VideoFrame
 from av.video.reformatter import VideoReformatter
+
+from cloud.go2.connection.frames import DEFAULT_PLAYBACK_WIDTH
 
 logger = logging.getLogger(__name__)
 NEGOTIATION_TIMEOUT_S = 8.0
@@ -59,7 +60,7 @@ def playback_config():
                         raise ValueError
                     item[key] = server[key]
             normalized.append(item)
-        width = int(os.getenv('GO2_VIDEO_PLAYBACK_WIDTH', '640'))
+        width = int(os.getenv('GO2_VIDEO_PLAYBACK_WIDTH', str(DEFAULT_PLAYBACK_WIDTH)))
         fps = int(os.getenv('GO2_VIDEO_PLAYBACK_FPS', '24'))
         if not 320 <= width <= 1280 or not 5 <= fps <= 30:
             raise ValueError
@@ -104,15 +105,13 @@ def _output_frame(source, width, pts):
 
 
 class CameraPlaybackTrack(VideoStreamTrack):
-    def __init__(self, robot, session, *, width=640, fps=24):
+    def __init__(self, robot, session, *, width=DEFAULT_PLAYBACK_WIDTH, fps=24):
         super().__init__()
         self.robot, self.session = robot, session
         self.width, self.fps = width, fps
         self.last_id = None
         self.last_sent = None
         self.origin = None
-        self.source_origin = None
-        self.last_source_time = None
         self.last_pts = -1
         self.frames_sent = 0
 
@@ -130,15 +129,10 @@ class CameraPlaybackTrack(VideoStreamTrack):
         received = meta['received_at']
         self.origin = received if self.origin is None else self.origin
         elapsed = received - self.origin
-        source_pts, source_base = meta.get('source_pts'), meta.get('source_time_base')
-        if (type(source_pts) is int and type(source_base) in (int, float)
-                and math.isfinite(source_base) and source_base > 0):
-            source_time = source_pts * source_base
-            if math.isfinite(source_time) and (self.last_source_time is None or source_time > self.last_source_time):
-                if self.source_origin is None:
-                    self.source_origin = source_time - elapsed
-                elapsed = source_time - self.source_origin
-                self.last_source_time = source_time
+        # This is a new realtime stream of selected camera frames. Some Go2
+        # firmware advances RTP timestamps about 100x slower than its declared
+        # 90 kHz clock. Preserve those as source evidence only; using them as
+        # this sender's clock compresses a second of playback into milliseconds.
         pts = max(self.last_pts + 1, round(elapsed * 90000))
         result = await asyncio.to_thread(_output_frame, source, self.width, pts)
         if (self.readyState != 'live' or not self.robot.is_connected
@@ -222,12 +216,14 @@ class PlaybackViewers:
         viewer.watcher = asyncio.create_task(self._watch(viewer), name='go2-video-viewer-watch')
         try:
             async with asyncio.timeout(NEGOTIATION_TIMEOUT_S):
-                await peer.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
                 peer.addTrack(track)
                 for transceiver in peer.getTransceivers():
                     transceiver.direction = 'sendonly'
                     codecs = RTCRtpSender.getCapabilities('video').codecs
                     transceiver.setCodecPreferences(sorted(codecs, key=lambda codec: codec.mimeType.lower() != 'video/h264'))
+                # aiortc chooses common codecs while applying the remote
+                # offer. Preferences set afterwards do not change that list.
+                await peer.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
                 await peer.setLocalDescription(await peer.createAnswer())
             if not self._current(viewer):
                 raise PlaybackError('video_camera_session_changed')

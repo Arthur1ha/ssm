@@ -12,6 +12,47 @@ from cloud.go2.command_request_checks import device
 from cloud.go2.training_event_checks import bound_listener
 
 
+@pytest.mark.asyncio
+async def test_response_policy_uses_stable_run_and_explicit_admission_without_legacy_fallback(shared_runtime, monkeypatch):
+    from cloud.go2.shared_events import handle_shared_event
+    from cloud.agents.common.training.responses import runtime as responses, service as policies
+    from cloud.agents.common.training import policy as teaching_policy
+    env = shared_runtime
+    policy = {'policy_id': 'event-choice', 'revision': 3, 'definition': {'mode': 'fixed'}}
+    candidate = {'teaching_id': env.record['teaching_id'], 'revision': 1,
+                 'transition_id': 'hello', 'situation': ''}
+    response = {'matched': True, 'policy': policy, 'candidates': [candidate]}
+    monkeypatch.setattr(policies, 'list_policies', lambda *_a, **_k: [policy])
+    monkeypatch.setattr(responses, 'prepare_response', lambda *_a, **_k: deepcopy(response))
+    monkeypatch.setattr(teaching_policy, 'training_event_candidates', lambda *_a, **_k:
+        pytest.fail('A matched response must not also consume the legacy teaching path'))
+    result = await handle_shared_event(env.event)
+    assert result['result'] == 'ok'
+    prepared, context = env.service.run_training_behavior.call_args.args
+    assert context.response_policy_id == prepared['response_policy_id'] == 'event-choice'
+    assert context.response_policy_revision == prepared['response_policy_revision'] == 3
+    assert context.trigger_ref is None and context.trigger_event == env.event
+    assert env.service.run_training_behavior.call_args.kwargs['run_id'] == responses.response_run_id('go2', env.event['event_id'])
+
+
+@pytest.mark.asyncio
+async def test_response_skip_does_not_dispatch_behavior_or_fall_back(shared_runtime, monkeypatch):
+    from cloud.go2.shared_events import handle_shared_event
+    from cloud.agents.common.training.responses import runtime as responses, service as policies
+    from cloud.agents.common.training import policy as teaching_policy
+    env = shared_runtime
+    policy = {'policy_id': 'event-choice', 'revision': 1, 'definition': {'mode': 'fixed'}}
+    decision = {'choice': 'skip', 'teaching_id': None, 'reason': 'quiet'}
+    response = {'matched': True, 'policy': policy, 'candidates': [], 'decision': decision}
+    monkeypatch.setattr(policies, 'list_policies', lambda *_a, **_k: [policy])
+    monkeypatch.setattr(responses, 'prepare_response', lambda *_a, **_k: response)
+    monkeypatch.setattr(teaching_policy, 'training_event_candidates', lambda *_a, **_k:
+        pytest.fail('A policy skip must not invoke the old teaching matcher'))
+    env.graph.ainvoke.return_value = {'event_decision': 'decline', 'response_decision': decision}
+    result = await handle_shared_event(env.event)
+    assert result['matched'] is True and result['response_decision']['choice'] == 'skip'
+    env.service.run_training_behavior.assert_not_called()
+
 @pytest.fixture
 def shared_runtime(monkeypatch, tmp_path):
     monkeypatch.setenv('GO2_DATA_DIR', str(tmp_path / 'go2'))

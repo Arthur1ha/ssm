@@ -199,7 +199,7 @@ async def test_takeover_during_final_rule_read_discards_result_and_late_failure(
     f.add('书本')
     f.observations['书本'] = True
     entered, finish = asyncio.Event(), asyncio.Event()
-    original = events.invoke_blocking
+    original = events.asyncio.to_thread
     read_count = 0
 
     async def controlled(callback, *args, **kwargs):
@@ -216,7 +216,7 @@ async def test_takeover_during_final_rule_read_discards_result_and_late_failure(
                     raise ValueError('late_old_store_failure')
         return await original(callback, *args, **kwargs)
 
-    monkeypatch.setattr(events, 'invoke_blocking', controlled)
+    monkeypatch.setattr(events.asyncio, 'to_thread', controlled)
     sampling = asyncio.create_task(f.sample(1))
     await entered.wait()
     f.adapter.interrupt()

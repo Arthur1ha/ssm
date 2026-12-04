@@ -1,5 +1,6 @@
 """Build a deterministic training catalog from device Card declarations."""
 from copy import deepcopy
+from functools import lru_cache
 import hashlib
 import json
 
@@ -21,6 +22,28 @@ def transition_id(region, edge):
 
 
 def catalog_for(card: dict, *, source_cards=None) -> dict:
+    # Compatibility fingerprints are pure declaration work. Rebuilding all
+    # rollout predecessors on every camera/timer tick blocks the shared event
+    # loop. Include every declaration in the key; state and peer sources are
+    # projected afresh below and never cached as authorization or observation.
+    declaration = {key: card[key] for key in (
+        'unit_id', 'state_machine', 'skills', 'observations', 'training_observations_legacy') if key in card}
+    key = json.dumps(declaration, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    result = deepcopy(_declared_catalog(key))
+    state = card.get('state') or {}
+    token = state.get('localization_session_id')
+    if state.get('connected') is True and isinstance(token, str) and token:
+        result['bindings'] = {'localization_session_id': token}
+    result['event_sources'] = event_sources_for(card, source_cards)
+    return result
+
+
+@lru_cache(maxsize=4)
+def _declared_catalog(key):
+    return _build_catalog(json.loads(key))
+
+
+def _build_catalog(card: dict) -> dict:
     machine = card.get('state_machine') or {}
     regions = machine.get('regions', [])
     region_fields = {region['id']: region['state_field'] for region in regions}
@@ -161,11 +184,6 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
         for region in regions for edge in region.get('transitions', []) if edge.get('action')
     }, 'parameters': {skill['invoke']['action']: deepcopy(skill.get('parameter_labels', {}))
                       for skill in card.get('skills', [])}}
-    state = card.get('state') or {}
-    token = state.get('localization_session_id')
-    if state.get('connected') is True and isinstance(token, str) and token:
-        result['bindings'] = {'localization_session_id': token}
-    result['event_sources'] = event_sources_for(card, source_cards)
     return result
 
 

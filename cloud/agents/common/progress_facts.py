@@ -37,7 +37,8 @@ _ID_FIELDS = ("event_id", "source_event_id", "trace_id", "run_id", "parent_run_i
               "step_id", "tool_call_id", "task_id", "request_id", "agent_id",
               "target_unit_id", "trigger_message_id", "reply_to", "conversation_id",
               "observation_event_id", "observation_id", "transition_id", "device_epoch",
-              "frame_id", "teaching_id", "training_ref", "activity_id", "question_id", "game_instance_id")
+              "frame_id", "teaching_id", "training_ref", "activity_id", "question_id", "game_instance_id",
+              "response_policy_id", "response_policy_revision")
 _RESULT_FIELDS = {
     "action": {"ism_state", "confirmation", "device_connected", "execution_phase",
                "completion_basis", "dispatch_only", "skipped", "goal_state",
@@ -50,7 +51,11 @@ _RESULT_FIELDS = {
     "configuration": {"constraint_id", "expires_at", "saved", "loaded"},
     "training": {"teaching_id", "training_ref", "revision", "training_revision", "name",
                  "step_index", "step_number", "step_count", "total_steps", "training_run_finished",
-                 "saved", "loaded", "skipped", "goal_state"},
+                 "saved", "loaded", "skipped", "goal_state", "response_policy_id", "response_policy_revision"},
+    "decision": {"choice", "teaching_id", "revision", "response_policy_id", "response_policy_revision",
+                 "replayed", "simulation", "executed"},
+    "response_selection": {"choice", "teaching_id", "revision", "response_policy_id",
+                           "response_policy_revision", "replayed"},
     "training_proposal": {"teaching_id", "training_ref", "revision", "name", "saved", "loaded"},
     "search": {"found", "frame_id", "as_of", "candidate", "stop_confirmed", "verified"},
 }
