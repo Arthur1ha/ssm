@@ -889,9 +889,13 @@ async def go2_perception_diagnostics(context=Depends(require_authenticated_read)
     from cloud.go2.perception.mediapipe_motion import motion_detector
     from cloud.go2.training_events import person_teachings
     motion = vision_loop.latest_motion
+    evidence = (motion or {}).get('observation_frames') or {}
+    fresh_by_observation = {event: bool(go2.is_connected and frame_is_fresh(evidence.get(event)))
+                            for event in ('vision.hand_gesture', 'vision.body_posture')}
     return {'connected': go2.is_connected, 'motion': motion,
             'image': go2.perception_image_diagnostics(),
-            'fresh': bool(go2.is_connected and frame_is_fresh(motion)),
+            'fresh': all(fresh_by_observation.values()),
+            'fresh_by_observation': fresh_by_observation,
             'availability': motion_detector.availability(),
             'triggers': [worker.last_trigger for worker in person_teachings._motion_listeners
                          if worker.last_trigger is not None]}

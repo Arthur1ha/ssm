@@ -16,10 +16,14 @@ from cloud.go2.command_request_checks import device
 
 @pytest.fixture
 def listener(monkeypatch, tmp_path):
+    for variable in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_EFFECT_LEDGER_DIR',
+                     'SSM_CHECKPOINT_DIR', 'SSM_RUN_INDEX_DIR'):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
     f = person_greeting_fixture()
     snapshot = {'connected': True, 'epoch': 'test-connection', 'body_state': 'standing',
                 'body_telemetry_fresh': True, 'control_mode': 'normal', 'life_state': 'idle'}
     robot = SimpleNamespace(is_connected=True, _command_lock=asyncio.Lock(),
+                            capture_perception_sample=MagicMock(return_value=None),
                             state_snapshot=lambda: dict(snapshot))
     from cloud.go2 import service
     drive = SimpleNamespace(_pending_question_id=None, _user_handoff_in_progress=False,
@@ -62,6 +66,9 @@ def frame(index, detected):
 
 @pytest.fixture
 def bound_listener(device, monkeypatch, tmp_path):
+    for variable in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_EFFECT_LEDGER_DIR',
+                     'SSM_CHECKPOINT_DIR', 'SSM_RUN_INDEX_DIR'):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
     from cloud.agents.common.training import service, store
     from cloud.api import activity as activity_api
     from cloud.space import activity as activity_module

@@ -17,22 +17,23 @@ _ROOT = Path(__file__).resolve().parents[3]
 
 
 class MediaPipeMotion:
-    """One instance, one native invocation at a time, no internal camera loop.
+    """Independent native tasks, with one invocation per model at a time.
 
-    prepare/close/analyze run on a worker. reset only invalidates a generation,
-    so stopping a connection never waits for an in-flight native call on the
-    event loop. Static IMAGE tasks avoid native tracking across camera sessions;
-    all temporal evidence is explicit in MotionStabilizer.
+    Worker-only prepare/close acquire both model locks before changing tasks.
+    reset only invalidates a generation and never blocks the event loop. Each
+    branch owns its temporal evidence; posture anchors cannot reset a hand
+    observation. Static IMAGE tasks do not track across camera sessions.
     """
 
     def __init__(self):
-        self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._model_locks = {event: threading.Lock() for event in MOTION_EVENTS}
         self._generation = 0
-        self._applied_generation = -1
+        self._applied_generations = {event: -1 for event in MOTION_EVENTS}
         self._attempted = False
         self._mp = None
         self._gesture = self._pose = None
-        self._stability = MotionStabilizer()
+        self._stabilizers = {event: MotionStabilizer() for event in MOTION_EVENTS}
         self._status = {event: {'available': False, 'unavailable_reason': '识别模型尚未加载'}
                         for event in MOTION_EVENTS}
 
@@ -44,11 +45,12 @@ class MediaPipeMotion:
 
     def prepare(self):
         """Explicit, idempotent preparation; another call retries failed models."""
-        with self._lock:
+        with self._lifecycle_lock, self._model_locks[MOTION_EVENTS[0]], self._model_locks[MOTION_EVENTS[1]]:
             self._attempted = True
             if os.getenv('GO2_MEDIAPIPE_ENABLED', 'true').strip().lower() not in ('1', 'true', 'yes', 'on'):
                 for event in MOTION_EVENTS:
                     self._status_for(event, False, '手势与动作识别已关闭')
+                self.reset()
                 self._close_models()
                 return self.availability()
             try:
@@ -110,31 +112,34 @@ class MediaPipeMotion:
 
     def close(self):
         self.reset()
-        with self._lock:
+        with self._lifecycle_lock, self._model_locks[MOTION_EVENTS[0]], self._model_locks[MOTION_EVENTS[1]]:
             self._close_models()
             self._attempted = False
             for event in MOTION_EVENTS:
                 self._status_for(event, False, '识别模型尚未加载')
 
-    def analyze(self, image, frame):
-        """Return bounded semantic facts, never raw landmarks or image data."""
+    def _analyze(self, image, frame, event):
         if not self._attempted:
             self.prepare()
-        with self._lock:
-            generation = self._generation
-            if generation != self._applied_generation:
-                self._stability.reset()
-                self._applied_generation = generation
+        generation = self._generation
+        with self._model_locks[event]:
+            if generation != self._generation:
+                return {**frame, 'observations': {}, 'events': [], 'availability': self.availability()}
+            stability = self._stabilizers[event]
+            if generation != self._applied_generations[event]:
+                stability.reset()
+                self._applied_generations[event] = generation
             started = time.monotonic()
             gesture = pose = None
             timings = {}
-            if self._mp is not None and (self._gesture is not None or self._pose is not None):
+            task = self._gesture if event == MOTION_EVENTS[0] else self._pose
+            if self._mp is not None and task is not None:
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
                 mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
-                if self._gesture is not None:
-                    before = time.monotonic()
+                before = time.monotonic()
+                if event == MOTION_EVENTS[0]:
                     try:
-                        result = self._gesture.recognize(mp_image)
+                        result = task.recognize(mp_image)
                         categories = result.gestures
                         if categories and categories[0]:
                             top = max(categories[0], key=lambda value: value.score)
@@ -143,10 +148,9 @@ class MediaPipeMotion:
                     except Exception as exc:
                         logger.warning('[Go2/Motion] 手势推理失败: %s', type(exc).__name__)
                     timings['gesture_ms'] = (time.monotonic() - before) * 1000
-                if self._pose is not None:
-                    before = time.monotonic()
+                else:
                     try:
-                        result = self._pose.detect(mp_image)
+                        result = task.detect(mp_image)
                         if len(result.pose_landmarks) == 1:
                             world = getattr(result, 'pose_world_landmarks', None)
                             pose = classify_posture(result.pose_landmarks[0],
@@ -157,9 +161,36 @@ class MediaPipeMotion:
                     timings['pose_ms'] = (time.monotonic() - before) * 1000
             if generation != self._generation:
                 return {**frame, 'observations': {}, 'events': [], 'availability': self.availability()}
-            result = self._stability.observe(frame, gesture, pose)
+            result = stability.observe(frame, gesture, pose)
+            # Absence of the other branch is not negative or unknown evidence.
+            result['observations'] = {key: value for key, value in result['observations'].items() if key == event}
+            result['events'] = [value for value in result['events'] if value['event_id'] == event]
             timings['motion_ms'] = (time.monotonic() - started) * 1000
             return {**frame, **result, 'availability': self.availability(), 'timings': timings}
+
+    def analyze_gesture(self, image, frame):
+        """Analyze only the hand model, independent of posture completion."""
+        return self._analyze(image, frame, MOTION_EVENTS[0])
+
+    def analyze_posture(self, image, frame):
+        """Analyze only the body model, with its own continuity and history."""
+        return self._analyze(image, frame, MOTION_EVENTS[1])
+
+    def analyze(self, image, frame):
+        """Sequential combined helper for offline callers and benchmarks."""
+        if not self._attempted:
+            self.prepare()
+        generation = self._generation
+        started = time.monotonic()
+        hand = self.analyze_gesture(image, frame)
+        body = self.analyze_posture(image, frame)
+        if generation != self._generation:
+            return {**frame, 'observations': {}, 'events': [], 'availability': self.availability()}
+        timings = {**hand.get('timings', {}), **body.get('timings', {})}
+        timings['motion_ms'] = (time.monotonic() - started) * 1000
+        return {**frame, 'observations': {**hand['observations'], **body['observations']},
+                'events': [*hand['events'], *body['events']],
+                'availability': self.availability(), 'timings': timings}
 
 
 motion_detector = MediaPipeMotion()

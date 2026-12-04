@@ -173,13 +173,14 @@ async def test_decoded_video_sample_serves_local_detectors_without_jpeg(monkeypa
     def motion(value, frame):
         assert value is image
         seen.append(('motion', frame['frame_id']))
-        return {**frame, 'observations': {}, 'events': []}
+        return {**frame, 'observations': {'vision.hand_gesture': None}, 'events': []}
 
     monkeypatch.setattr(vision, 'detect', detect)
-    monkeypatch.setattr(vision.motion_detector, 'analyze', motion)
+    monkeypatch.setattr(vision.motion_detector, 'analyze_gesture', motion)
+    monkeypatch.setattr(vision.motion_detector, 'analyze_posture', motion)
     monkeypatch.setattr(vision, '_goal_revision', lambda: 2)
     await loop._sample(Sample())
-    assert seen == [('person', 1), ('motion', 1)]
+    assert sorted(seen) == [('motion', 1), ('motion', 1), ('person', 1)]
     assert people[0]['source_frame_id'] == motions[0]['source_frame_id'] == 7
     assert loop.latest_frame_metadata()['source_frame_id'] == 7
 
@@ -218,7 +219,7 @@ async def test_slow_local_detection_never_blocks_raw_sampling_or_queues_old_fram
         assert len(loop._frames) <= 3
         assert loop.get_frame(1) == b'1', 'The in-flight frame remains pinned while raw sampling advances'
         release.set()
-        await asyncio.wait_for(asyncio.shield(loop._inference_task), 2)
+        await asyncio.wait_for(asyncio.shield(loop._lanes['person'].task), 2)
         assert processed == [1, 20]
         assert [frame['source_frame_id'] for frame in people] == [1, 20]
         assert originals == [b'1', b'20'], 'Each result callback can obtain its exact original JPEG'
@@ -260,10 +261,10 @@ async def test_restart_reuses_one_native_worker_and_discards_retired_result(monk
                 break
             await asyncio.sleep(.001)
         assert entered.is_set()
-        worker = loop._inference_task
+        worker = loop._lanes['person'].task
         loop.stop()
         await loop._sample(source('replacement'), wait_detection=False)
-        assert loop._inference_task is worker
+        assert loop._lanes['person'].task is worker
         release.set()
         await asyncio.wait_for(asyncio.shield(worker), 2)
         assert maximum == 1 and processed == [1, 2]
@@ -301,7 +302,7 @@ async def test_failed_slow_frame_does_not_strand_latest_pending_capture(monkeypa
         assert entered.is_set()
         for number in range(2, 21):
             await loop._sample(source(number), wait_detection=False)
-        worker = loop._inference_task
+        worker = loop._lanes['person'].task
         release.set()
         with pytest.raises(RuntimeError, match='first capture failed'):
             await asyncio.wait_for(asyncio.shield(worker), 2)
@@ -309,7 +310,7 @@ async def test_failed_slow_frame_does_not_strand_latest_pending_capture(monkeypa
         assert len(raw) == 20 and len(people) == 1
         assert people[0]['source_frame_id'] == 20
         assert loop.latest_frame_pair()[1] == b'20'
-        assert loop._pending_detection is None and loop._inference_task is None
+        assert loop._lanes['person'].pending is None and loop._lanes['person'].task is None
     finally:
         release.set()
         loop.stop()

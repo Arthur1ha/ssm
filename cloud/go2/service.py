@@ -390,7 +390,7 @@ async def _on_identity_vision_frame(frame) -> None:
 
     Disk/configuration and catalog work must stay off the WebRTC/control loop,
     including the checks made before and after a provider request. The existing
-    sequential vision worker awaits this callback, so frames cannot queue tasks.
+    person/face lane awaits this callback; other perception lanes run independently.
     """
     generation = vision_loop._generation
     with use_context(_IDENTITY_VISION_CONTEXT):
@@ -437,6 +437,7 @@ async def close_motion_vision() -> None:
     """Revoke sampled results before releasing serialized model resources."""
     from cloud.agents.common.runner import invoke_blocking
     vision_loop.stop()
+    await vision_loop.wait_idle()
     await invoke_blocking(motion_detector.close)
 
 

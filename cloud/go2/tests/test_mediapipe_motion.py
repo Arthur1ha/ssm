@@ -1,6 +1,8 @@
 """Task lifecycle and failure isolation use native task doubles only."""
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
+import threading
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
@@ -152,3 +154,82 @@ def test_prepare_retries_missing_assets_and_reuses_loaded_tasks(tmp_path, monkey
     value.prepare()
     assert len(loaded) == 2
     value.close()
+
+
+def test_slow_posture_does_not_delay_hand_confirmation():
+    value = detector()
+    entered, release = threading.Event(), threading.Event()
+
+    def posture(_image):
+        entered.set()
+        assert release.wait(3)
+        return SimpleNamespace(pose_landmarks=[])
+
+    value._pose = SimpleNamespace(detect=posture)
+    value._gesture = SimpleNamespace(recognize=lambda _: SimpleNamespace(
+        gestures=[[SimpleNamespace(category_name='Thumb_Up', score=.95)]]))
+    image = np.zeros((50, 80, 3), dtype=np.uint8)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        body = workers.submit(value.analyze_posture, image, frame(1))
+        try:
+            assert entered.wait(3)
+            first = workers.submit(value.analyze_gesture, image, frame(1)).result(3)
+            second = workers.submit(value.analyze_gesture, image, frame(2)).result(3)
+            assert first['events'] == []
+            assert second['events'] == [{'event_id': 'vision.hand_gesture',
+                                         'values': {'gesture': 'Thumb_Up'}}]
+            assert set(second['observations']) == {'vision.hand_gesture'}
+            assert not body.done()
+        finally:
+            release.set()
+        assert set(body.result(3)['observations']) == {'vision.body_posture'}
+
+
+def test_branch_samples_do_not_advance_or_clear_sibling_confirmation():
+    value = detector()
+    value._gesture = SimpleNamespace(recognize=lambda _: SimpleNamespace(
+        gestures=[[SimpleNamespace(category_name='Closed_Fist', score=.95)]]))
+    value._pose = SimpleNamespace(detect=lambda _: SimpleNamespace(pose_landmarks=[]))
+    image = np.zeros((50, 80, 3), dtype=np.uint8)
+    assert value.analyze_gesture(image, frame(1))['events'] == []
+    # The slower hand branch may finish an older source than posture. Its
+    # continuity must use its own samples, not the last sibling observation.
+    value.analyze_posture(image, frame(3))
+    result = value.analyze_gesture(image, frame(2))
+    assert result['events'] == [{'event_id': 'vision.hand_gesture',
+                                 'values': {'gesture': 'Closed_Fist'}}]
+    assert value.analyze_gesture(image, frame(3))['events'] == []
+
+
+def test_close_waits_for_native_inference_and_retires_its_result(monkeypatch):
+    value = detector()
+    entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+    closed = []
+
+    def recognize(_image):
+        entered.set()
+        assert release.wait(3)
+        assert closed == []
+        return SimpleNamespace(gestures=[[SimpleNamespace(category_name='Thumb_Up', score=.95)]])
+
+    value._gesture = SimpleNamespace(recognize=recognize, close=lambda: closed.append('hand'))
+    original_reset = value.reset
+
+    def reset():
+        original_reset()
+        closing.set()
+
+    monkeypatch.setattr(value, 'reset', reset)
+    image = np.zeros((50, 80, 3), dtype=np.uint8)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        hand = workers.submit(value.analyze_gesture, image, frame(1))
+        try:
+            assert entered.wait(3)
+            close = workers.submit(value.close)
+            assert closing.wait(3)
+            assert closed == [] and not close.done()
+        finally:
+            release.set()
+        assert hand.result(3)['observations'] == {}
+        close.result(3)
+    assert closed == ['hand']

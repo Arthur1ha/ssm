@@ -32,6 +32,14 @@ def sample(index=1, *, gesture='Thumb_Up', fired=True, **overrides):
             **overrides}
 
 
+def posture_sample(index=1, *, posture='standing', fired=True, **overrides):
+    return sample(index,
+                  observations={'vision.body_posture': {
+                      'postures': [posture] if posture else [], 'body': posture, 'arms': None}},
+                  events=[{'event_id': 'vision.body_posture', 'values': {'posture': posture}}]
+                  if fired else [], **overrides)
+
+
 async def drain(adapter):
     for worker in adapter._motion_listeners:
         await flush(worker)
@@ -108,6 +116,113 @@ async def test_duplicate_source_cannot_create_another_event(motion):
     adapter.on_motion_frame(first)
     await drain(adapter)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('posture_first', [False, True])
+async def test_same_capture_reaches_both_independent_motion_graphs(motion, posture_first):
+    adapter, calls, records, _ = motion
+    body_record = deepcopy(records[0])
+    body_record['teaching_id'] = 'body-teaching'
+    body_record['definition']['trigger'] = {
+        'event_id': 'vision.body_posture', 'where': {'posture': 'standing'}}
+    records.append(body_record)
+    hand, body = sample(), posture_sample()
+    for frame in ((body, hand) if posture_first else (hand, body)):
+        adapter.on_motion_frame(frame)
+        await drain(adapter)
+    assert len(calls) == 2
+    assert {call[2].trigger_observation_id for call in calls} == {
+        'vision.hand_gesture', 'vision.body_posture'}
+
+
+def test_crossed_arrivals_deduplicate_only_their_own_observation_stream(motion, monkeypatch):
+    adapter, _, _, _ = motion
+    for worker in adapter._motion_listeners:
+        monkeypatch.setattr(worker, '_try_waiting_appearance', lambda: None)
+    hand = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'gesture': 'Thumb_Up'})
+    body = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'posture': 'standing'})
+    adapter.on_motion_frame(sample(10))
+    adapter.on_motion_frame(posture_sample(5))
+    assert hand._frame_id == 10 and body._frame_id == 5
+    hand_waiting, body_waiting = hand._waiting_appearance, body._waiting_appearance
+    adapter.on_motion_frame(sample(9, gesture='Open_Palm'))
+    adapter.on_motion_frame(posture_sample(4, posture='crouching'))
+    adapter.on_motion_frame(sample(10, gesture='Open_Palm'))
+    adapter.on_motion_frame(posture_sample(5, posture='crouching'))
+    assert hand._frame_id == 10 and body._frame_id == 5
+    assert hand._waiting_appearance == hand_waiting
+    assert body._waiting_appearance == body_waiting
+    assert hand._latched and body._latched
+
+
+def test_partial_unknown_and_rearming_leave_sibling_evidence_unchanged(motion, monkeypatch):
+    adapter, _, _, _ = motion
+    for worker in adapter._motion_listeners:
+        monkeypatch.setattr(worker, '_try_waiting_appearance', lambda: None)
+    hand = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'gesture': 'Thumb_Up'})
+    body = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'posture': 'standing'})
+    adapter.on_motion_frame(sample(1))
+    hand_waiting = hand._waiting_appearance
+    adapter.on_motion_frame(posture_sample(1))
+    body_waiting = body._waiting_appearance
+    assert hand._presence is True and hand._waiting_appearance == hand_waiting
+    adapter.on_motion_frame(sample(2, gesture=None, fired=False))
+    assert hand._presence is None and hand._waiting_appearance is None and hand._latched
+    assert body._presence is True and body._waiting_appearance == body_waiting
+    assert body._frame_id == 1
+    adapter.on_motion_frame(sample(3))
+    assert hand._waiting_appearance is None, 'Unknown cannot rearm a held gesture'
+    adapter.on_motion_frame(sample(4, gesture='Open_Palm'))
+    adapter.on_motion_frame(sample(5))
+    assert hand._waiting_appearance is not None and hand._frame_id == 5
+    assert body._waiting_appearance == body_waiting and body._frame_id == 1
+
+
+def test_camera_change_resets_both_streams_and_rejects_retired_branch(motion, monkeypatch):
+    adapter, _, _, _ = motion
+    for worker in adapter._motion_listeners:
+        monkeypatch.setattr(worker, '_try_waiting_appearance', lambda: None)
+    hand = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'gesture': 'Thumb_Up'})
+    body = next(worker for worker in adapter._motion_listeners
+                if worker.values == {'posture': 'standing'})
+    adapter.on_motion_frame(sample(10))
+    adapter.on_motion_frame(posture_sample(8))
+    events.go2._odom_session_id = 'replacement'
+    adapter.on_motion_frame(sample(1, camera_session_id='replacement'))
+    assert hand._presence is True and hand._frame_id == 1
+    assert body._presence is None and not body._latched and body._waiting_appearance is None
+    adapter.on_motion_frame(posture_sample(11))
+    assert body._presence is None
+    adapter.on_motion_frame(posture_sample(1, camera_session_id='replacement'))
+    assert body._presence is True and body._frame_id == 1
+
+
+def test_person_detection_captured_before_handoff_cannot_create_new_goal_appearance(motion, monkeypatch):
+    adapter, _, _, snapshot = motion
+    revision = {'value': 7}
+    monkeypatch.setattr(events, 'get_goal_registry', lambda: SimpleNamespace(
+        current=lambda: {'revision': revision['value']},
+        is_current=lambda value: value == revision['value']))
+    snapshot['body_telemetry_fresh'] = False
+    captured = {'frame_id': 1, 'ts': time.time() - .1,
+                'goal_revision': 7, 'persons': {'detected': True},
+                'faces': {'detected': True, 'count': 1}}
+    revision['value'] = 8
+    adapter.interrupt()
+    adapter.on_vision_frame(captured)
+    for worker in (adapter, adapter._owner_listener, adapter._stranger_listener):
+        assert worker._presence is None and worker._frame_id is None
+        assert worker._waiting_appearance is None and not worker._frame_goal_revisions
+    adapter.on_vision_frame({**captured, 'frame_id': 2, 'goal_revision': 8,
+                             'ts': time.time() - .05})
+    assert adapter._presence is True and adapter._frame_id == 2
+    assert adapter._waiting_appearance is not None and adapter._waiting_goal_revision == 8
+    assert adapter._frame_goal_revisions == {2: 8}
 
 
 async def test_motion_respects_remote_control_and_new_goal(motion):

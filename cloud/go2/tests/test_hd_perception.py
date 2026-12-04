@@ -114,30 +114,37 @@ async def test_async_sampler_delivers_same_decoded_hd_image_to_person_and_motion
     image = still()
     monkeypatch.setattr(video_probe, 'read_camera_image', AsyncMock(return_value=image))
     people_images, motion_images, facts = [], [], []
-    delivered = asyncio.Event()
+    delivered, person_delivered = asyncio.Event(), asyncio.Event()
     def detect(array, frame_id):
         people_images.append(array)
         return {'frame_id': frame_id, 'persons': {'detected': False, 'count': 0},
                 'faces': {'detected': False, 'count': 0, 'boxes': []}}
-    def analyze(array, frame):
+    def analyze(array, frame, event):
         motion_images.append(array)
-        return {**frame, 'observations': {}, 'events': []}
+        return {**frame, 'observations': {event: None}, 'events': []}
     monkeypatch.setattr(vision, 'detect', detect)
     monkeypatch.setattr(vision, '_goal_revision', lambda: 1)
-    monkeypatch.setattr(vision, 'motion_detector', SimpleNamespace(analyze=analyze, reset=lambda: None))
+    monkeypatch.setattr(vision, 'motion_detector', SimpleNamespace(
+        analyze_gesture=lambda array, frame: analyze(array, frame, 'vision.hand_gesture'),
+        analyze_posture=lambda array, frame: analyze(array, frame, 'vision.body_posture'),
+        reset=lambda: None))
     loop = vision.VisionLoop()
-    loop.add_callback(lambda _: None)
-    loop.add_motion_callback(lambda fact: (facts.append(fact), delivered.set()))
+    loop.add_callback(lambda _: person_delivered.set())
+    def on_motion(fact):
+        facts.append(fact)
+        if len(facts) == 2:
+            delivered.set()
+    loop.add_motion_callback(on_motion)
     loop.start(camera.capture_perception_sample)
     sampler = loop._task
     try:
-        await asyncio.wait_for(delivered.wait(), 3)
-        assert people_images[0] is motion_images[0]
+        await asyncio.wait_for(asyncio.gather(delivered.wait(), person_delivered.wait()), 3)
+        assert len(motion_images) == 2
+        assert all(array is people_images[0] for array in motion_images)
         assert motion_images[0].shape == (1080, 1920, 3)
         assert facts[0]['width'] == 1920 and facts[0]['height'] == 1080
         assert facts[0]['image_source'] == 'videohub'
     finally:
         loop.stop()
         await asyncio.gather(sampler, return_exceptions=True)
-        if loop._inference_task:
-            await loop._inference_task
+        await loop.wait_idle()

@@ -1,5 +1,7 @@
 import asyncio
-from asyncio import to_thread as image_work
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
+from dataclasses import dataclass
 import inspect
 import logging
 import math
@@ -12,6 +14,39 @@ import numpy as np
 from cloud.go2.perception.mediapipe_motion import motion_detector
 
 logger = logging.getLogger(__name__)
+
+# Keep native vision work out of asyncio's shared executor. Lane mailboxes
+# bound submissions; each model still has exactly one caller at a time.
+_VISION_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='go2-vision')
+
+
+async def image_work(callback, *args):
+    context = contextvars.copy_context()
+    native = _VISION_EXECUTOR.submit(context.run, callback, *args)
+    cancelled = False
+    # Completion stays on the owning event loop, as in the shared blocking
+    # adapter; a timer also works where thread-to-loop wakeups are unavailable.
+    while not native.done():
+        try:
+            await asyncio.sleep(.005)
+        except asyncio.CancelledError:
+            # Even repeated cancellation cannot stop native inference. Retain
+            # the model lane and compute slot until the call actually returns.
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return native.result()
+
+
+@dataclass
+class _DetectionLane:
+    task: asyncio.Task | None = None
+    pending: tuple | None = None
+    processing_frame_id: int | None = None
+
+
+_MOTION_LANES = {'gesture': 'vision.hand_gesture', 'posture': 'vision.body_posture'}
+
 
 # ── 结构化输出类型 ─────────────────────────────────────────────────
 
@@ -214,11 +249,10 @@ class VisionLoop:
         self._next_frame_id = 1
         self._frames: OrderedDict[int, object] = OrderedDict()
         self._last_source: tuple | None = None
-        self._inference_task: asyncio.Task | None = None
-        self._pending_detection = None
-        self._processing_frame_id: int | None = None
-        self._motion_log_state = None
-        self._motion_log_at = 0.
+        self._lanes = {name: _DetectionLane() for name in ('person', *_MOTION_LANES)}
+        self._native_slots = asyncio.Semaphore(2)
+        self._motion_log_states = {}
+        self._motion_log_times = {}
 
     def add_camera_callback(self, cb: OnCameraCallback) -> None:
         if cb not in self._camera_callbacks:
@@ -251,7 +285,8 @@ class VisionLoop:
             return
         self._generation += 1
         self._last_source = None
-        self._pending_detection = None
+        for lane in self._lanes.values():
+            lane.pending = None
         motion_detector.reset()
         self._task = asyncio.create_task(self._run(frame_provider))
         logger.info("[Vision] 检测循环已启动（间隔 %.1fs）", self.interval)
@@ -265,12 +300,18 @@ class VisionLoop:
         self.latest_motion = None
         self._last_source = None
         self._frames.clear()
-        self._pending_detection = None
-        # A cancelled to_thread await cannot stop native inference. Let the
-        # single worker finish, discard its generation, and exit or consume the
-        # next connection's one pending sample. Never overlap native detectors.
+        for lane in self._lanes.values():
+            lane.pending = None
+        # Native calls cannot be cancelled by cancelling an asyncio waiter.
+        # Keep each lane occupied until its call really returns; discard old
+        # generations and let the same worker consume a new connection's frame.
         motion_detector.reset()
         logger.info("[Vision] 检测循环已停止")
+
+    async def wait_idle(self) -> None:
+        tasks = [lane.task for lane in self._lanes.values() if lane.task is not None]
+        if tasks:
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
 
     def get_frame(self, frame_id: int | None = None) -> bytes | None:
         sample = self.get_frame_sample(frame_id)
@@ -293,14 +334,17 @@ class VisionLoop:
         return frame, self.get_frame(frame["frame_id"] if frame else None)
 
     def _trim_frames(self) -> None:
-        # The published detection and in-flight detector must keep their exact
-        # original; fill the remaining slot(s) with the newest raw captures.
-        pinned = {self._processing_frame_id}
+        # Pin exact originals for every lane and the published person result,
+        # plus one newest raw capture. The bound grows with the fixed lane count,
+        # never with the number of camera samples.
+        pinned = {lane.processing_frame_id for lane in self._lanes.values()}
+        pinned.update(lane.pending[1]['frame_id'] for lane in self._lanes.values()
+                      if lane.pending is not None)
         if self.latest is not None:
             pinned.add(self.latest['frame_id'])
         keep = {key for key in pinned if key in self._frames}
         for key in reversed(self._frames):
-            if len(keep) == 3:
+            if len(keep) >= max(3, len(pinned - {None}) + 1):
                 break
             keep.add(key)
         for key in tuple(self._frames):
@@ -336,47 +380,80 @@ class VisionLoop:
                             source_frame_id=source[1], camera_session_id=source[0])
         frame.update({key: meta[key] for key in ('image_source', 'width', 'height', 'timestamp_source')
                       if key in meta})
-        if self._motion_callbacks:
-            frame['goal_revision'] = _goal_revision()
+        frame['goal_revision'] = _goal_revision()
         self._last_source = source
+        if isinstance(sample, bytes) and self._motion_callbacks:
+            # JPEG fixtures and explicit JPEG inputs also decode just once,
+            # protected by FrameSample's representation lock.
+            from cloud.go2.connection.frames import FrameSample
+            sample = FrameSample(None, meta, jpeg=sample)
         self._frames[frame_id] = sample
         self._trim_frames()
         await self._broadcast(self._camera_callbacks, frame,
                               is_current=lambda: generation == self._generation and frame_is_fresh(frame))
         if not (self._callbacks or self._motion_callbacks) or generation != self._generation:
             return
-        self._pending_detection = (sample, frame, generation)
-        if self._inference_task is None or self._inference_task.done():
-            self._inference_task = asyncio.create_task(self._detect_pending(), name='go2-local-vision')
-            self._inference_task.add_done_callback(self._detection_done)
-        if wait_detection:
-            await asyncio.shield(self._inference_task)
+        work = (sample, frame, generation)
+        active = []
+        for name, lane in self._lanes.items():
+            if not (self._callbacks if name == 'person' else self._motion_callbacks):
+                continue
+            lane.pending = work
+            if lane.task is None or lane.task.done():
+                lane.task = asyncio.create_task(self._detect_pending(name), name='go2-vision:' + name)
+                lane.task.add_done_callback(self._detection_done)
+            active.append(lane.task)
+        self._trim_frames()
+        if wait_detection and active:
+            # Explicit test/tool waits may join lanes; the live sampler never
+            # waits for inference and each lane publishes immediately.
+            outcomes = await asyncio.gather(*(asyncio.shield(task) for task in active),
+                                            return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
-    async def _detect_pending(self) -> None:
+    async def _detect_pending(self, name: str) -> None:
+        lane = self._lanes[name]
         failure = None
         try:
-            while self._pending_detection is not None:
-                sample, frame, generation = self._pending_detection
-                self._pending_detection = None
-                if generation != self._generation or not frame_is_fresh(frame):
-                    continue
-                self._processing_frame_id = frame['frame_id']
+            while lane.pending is not None:
+                # Wait for compute capacity before taking the mailbox: a lane
+                # waiting for a slot must still consume its newest capture.
+                async with self._native_slots:
+                    work, lane.pending = lane.pending, None
+                    if work is None:
+                        continue
+                    sample, frame, generation = work
+                    if not self._lane_current(name, frame, generation):
+                        continue
+                    lane.processing_frame_id = frame['frame_id']
+                    try:
+                        result = await image_work(self._detect_sample, name, sample, frame, generation)
+                    except Exception as exc:
+                        result = exc
                 try:
-                    await self._detect_sample(sample, frame, generation)
-                except Exception as exc:
-                    # A failed frame must not strand a newer sample already
-                    # accepted by the raw sampler, even if the camera then
-                    # stops producing frames. Keep the first error for an
-                    # explicit awaiting sampler, after draining newer work.
-                    if failure is None:
-                        failure = exc
+                    if not self._lane_current(name, frame, generation):
+                        continue
+                    if isinstance(result, Exception):
+                        if name == 'person':
+                            if failure is None:
+                                failure = result
+                            continue
+                        logger.warning('[Vision] %s 识别失败: %s', name, type(result).__name__)
+                        result = {**frame, 'observations': {_MOTION_LANES[name]: None},
+                                  'events': [], 'availability': motion_detector.availability()}
+                    if result is not None:
+                        await self._publish_lane(name, result, frame, generation)
                 finally:
-                    self._processing_frame_id = None
+                    lane.processing_frame_id = None
                     self._trim_frames()
             if failure is not None:
                 raise failure
         finally:
-            self._inference_task = None
+            lane.processing_frame_id = None
+            lane.task = None
+            self._trim_frames()
 
     @staticmethod
     def _detection_done(task) -> None:
@@ -390,49 +467,55 @@ class VisionLoop:
                 and frame['camera_session_id'] == self._last_source[0]
                 and frame_is_fresh(frame))
 
-    async def _detect_sample(self, sample, frame, generation) -> None:
-        # Decoded video samples share their BGR conversion; old JPEG fixtures
-        # and explicit JPEG inputs retain the same evidence contract.
-        if isinstance(sample, bytes):
-            image = await image_work(decode_frame, sample) if self._motion_callbacks else None
-        else:
-            image = await image_work(sample.image)
-        detection_error = None
-        if self._callbacks:
-            try:
-                result: VisionFrame = await image_work(detect, image if image is not None else sample, frame['frame_id'])
-                # Inference completion never renews a captured observation.
-                result.update(frame)
-                if not self._sample_current(frame, generation):
-                    return
-                self.latest = result
-                await self._broadcast(self._callbacks, result,
-                                      is_current=lambda: self._sample_current(frame, generation))
-            except Exception as exc:
-                detection_error = exc
-        if (self._sample_current(frame, generation) and self._motion_callbacks
-                and frame.get('goal_revision') == _goal_revision()):
-            try:
-                result = await image_work(motion_detector.analyze, image, frame)
-                if (self._sample_current(frame, generation) and frame.get('goal_revision') == _goal_revision()):
-                    self.latest_motion = result
-                    self._log_motion(result)
-                    await self._broadcast(self._motion_callbacks, result,
-                                          is_current=lambda: self._sample_current(frame, generation)
-                                          and frame.get('goal_revision') == _goal_revision())
-                else:
-                    motion_detector.reset()
-            except Exception as exc:
-                logger.warning('[Vision] 手势/动作识别失败: %s', type(exc).__name__)
-                unknown = {**frame, 'observations': {}, 'events': [],
-                           'availability': motion_detector.availability()}
-                if (self._sample_current(frame, generation)
-                        and frame.get('goal_revision') == _goal_revision()):
-                    await self._broadcast(self._motion_callbacks, unknown,
-                                          is_current=lambda: self._sample_current(frame, generation)
-                                          and frame.get('goal_revision') == _goal_revision())
-        if detection_error is not None:
-            raise detection_error
+    def _lane_current(self, name, frame, generation):
+        return (self._sample_current(frame, generation)
+                and bool(self._callbacks if name == 'person' else self._motion_callbacks)
+                and frame.get('goal_revision') == _goal_revision())
+
+    def _detect_sample(self, name, sample, frame, generation):
+        # A queued executor job may outlive stop/reconnect. Never let it reopen
+        # a retired model or consume an old sample after its lane was revoked.
+        if not self._lane_current(name, frame, generation):
+            return None
+        image = sample if isinstance(sample, bytes) else sample.image()
+        if not self._lane_current(name, frame, generation):
+            return None
+        if name == 'person':
+            result = detect(image, frame['frame_id'])
+            return {**result, **frame}
+        analyze = (motion_detector.analyze_gesture if name == 'gesture'
+                   else motion_detector.analyze_posture)
+        return analyze(image, frame)
+
+    async def _publish_lane(self, name, result, frame, generation):
+        if name == 'person':
+            self.latest = result
+            await self._broadcast(self._callbacks, result,
+                                  is_current=lambda: self._lane_current(name, frame, generation))
+            return
+        # Callbacks receive only this branch's original observation. The
+        # diagnostics projection merges values with their individual evidence;
+        # a new posture must never renew an older hand observation.
+        if not result.get('observations'):
+            return
+        self._merge_motion(result)
+        self._log_motion(result)
+        await self._broadcast(self._motion_callbacks, result,
+                              is_current=lambda: self._lane_current(name, frame, generation))
+
+    def _merge_motion(self, result):
+        previous = self.latest_motion or {}
+        if (previous.get('camera_session_id') != result.get('camera_session_id')
+                or previous.get('goal_revision') != result.get('goal_revision')):
+            previous = {}
+        observations = dict(previous.get('observations') or {})
+        evidence = dict(previous.get('observation_frames') or {})
+        metadata = {key: result[key] for key in CameraFrame.__annotations__ if key in result}
+        for event_id, value in result['observations'].items():
+            observations[event_id] = value
+            evidence[event_id] = dict(metadata)
+        self.latest_motion = {**result, 'observations': observations,
+                              'observation_frames': evidence}
 
     def _log_motion(self, result):
         from cloud.observability import emit_agent_event
@@ -440,9 +523,11 @@ class VisionLoop:
         hand = observations.get('vision.hand_gesture') or {}
         signature = (result.get('camera_session_id'), result.get('goal_revision'),
                      hand.get('gesture'), observations.get('vision.body_posture'), result.get('availability'))
+        branch = tuple(observations)
         now = time.monotonic()
-        if signature != self._motion_log_state or result.get('events') or now - self._motion_log_at >= 10:
-            self._motion_log_state, self._motion_log_at = signature, now
+        if (signature != self._motion_log_states.get(branch) or result.get('events')
+                or now - self._motion_log_times.get(branch, 0.) >= 10):
+            self._motion_log_states[branch], self._motion_log_times[branch] = signature, now
             emit_agent_event('vision.motion', agent_id='go2', session_id='go2-teachings',
                 phase='perception', source_frame_id=result.get('source_frame_id'),
                 camera_session_id=result.get('camera_session_id'), frame_id=result.get('frame_id'),
@@ -469,12 +554,11 @@ class VisionLoop:
         while True:
             try:
                 generation = self._generation
-                goal_revision = _goal_revision() if self._motion_callbacks else None
+                goal_revision = _goal_revision()
                 captured = frame_provider()
                 if inspect.isawaitable(captured):
                     captured = await captured
-                if (generation == self._generation
-                        and (not self._motion_callbacks or goal_revision == _goal_revision())):
+                if generation == self._generation and goal_revision == _goal_revision():
                     await self._sample(captured, wait_detection=False)
             except Exception as exc:
                 logger.warning("[Vision] 检测失败: %s", exc)

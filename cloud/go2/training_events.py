@@ -203,15 +203,18 @@ class _ObservationTeachingListener:
             # evidence that the recognized owner is still the visible person.
             detected = frame[field].get('count') == 1
         now = time.time()
+        goals = get_goal_registry()
+        goal_revision = frame.get('goal_revision', goals.current()['revision'])
         if (not self._enabled or type(detected) is not bool
                 or type(ts) not in (int, float) or not math.isfinite(ts)
                 or not self._frame_ts < ts <= now + 1 or now - ts > 5
-                or frame.get('frame_id') is None):
+                or frame.get('frame_id') is None
+                or type(goal_revision) is not int or not goals.is_current(goal_revision)):
             return
         previous = self._presence
         self._presence, self._frame_ts = detected, ts
         self._frame_id = frame['frame_id']
-        self._frame_goal_revision = get_goal_registry().current()['revision']
+        self._frame_goal_revision = goal_revision
         self._frame_goal_revisions[frame['frame_id']] = self._frame_goal_revision
         while len(self._frame_goal_revisions) > 8:
             self._frame_goal_revisions.pop(next(iter(self._frame_goal_revisions)))
@@ -658,7 +661,8 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._stranger_listener = _ObservationTeachingListener('vision.stranger_recognized')
         self._motion_listeners = [_MotionTeachingListener(key, values)
                                   for key, entries in _MOTION_VALUES.items() for values in entries]
-        self._last_motion_source = None
+        self._motion_session = None
+        self._last_motion_sources: dict[str, int] = {}
         self._target_listeners: dict[str, _TargetTeachingListener] = {}
         self._target_signatures: dict[str, tuple] = {}
         self._target_sample_task: asyncio.Task | None = None
@@ -681,7 +685,8 @@ class PersonTeachingListener(_ObservationTeachingListener):
         super().configure(**kwargs)
         if not self._enabled or previous_epoch != self._device_epoch:
             self._last_target_frame = None
-            self._last_motion_source = None
+            self._motion_session = None
+            self._last_motion_sources.clear()
         for worker in self._motion_listeners:
             worker.configure(**kwargs)
         self._owner_listener.configure(**kwargs)
@@ -741,7 +746,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._stranger_listener.on_vision_frame(frame)
 
     def on_motion_frame(self, frame: dict) -> None:
-        """Consume stable detector events; retain original source and goal ownership."""
+        """Consume independent streams without treating absent siblings as unknown."""
         ts = frame.get('ts')
         session, sequence = frame.get('camera_session_id'), frame.get('source_frame_id')
         if (not self._enabled or not go2.is_connected
@@ -753,17 +758,24 @@ class PersonTeachingListener(_ObservationTeachingListener):
                 or type(frame.get('goal_revision')) is not int
                 or not get_goal_registry().is_current(frame['goal_revision'])):
             return
-        previous = self._last_motion_source
-        if previous is not None and session == previous[0] and sequence <= previous[1]:
+        observations = frame.get('observations') or {}
+        observed_ids = _MOTION_VALUES.keys() & observations.keys()
+        if not observed_ids:
             return
-        if previous is not None and session != previous[0]:
+        if self._motion_session is not None and session != self._motion_session:
             for worker in self._motion_listeners:
                 worker.interrupt()
                 worker._presence = None
                 worker._latched = False
-        self._last_motion_source = (session, sequence)
-        observations = frame.get('observations') or {}
+            self._last_motion_sources.clear()
+        self._motion_session = session
+        accepted_ids = {key for key in observed_ids
+                        if sequence > self._last_motion_sources.get(key, -1)}
+        for key in accepted_ids:
+            self._last_motion_sources[key] = sequence
         for worker in self._motion_listeners:
+            if worker._observation_id not in accepted_ids:
+                continue
             fired = any(event.get('event_id') == worker._observation_id
                         and event.get('values') == worker.values for event in frame.get('events', []))
             worker.observe(frame, observations.get(worker._observation_id), fired)
