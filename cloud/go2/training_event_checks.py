@@ -131,10 +131,13 @@ async def test_vision_registration_and_hello_do_not_require_free_exploration(lis
     from cloud.go2 import service
     callbacks = []
     camera_callbacks = []
+    motion_callbacks = []
     loop = SimpleNamespace(add_callback=lambda callback: callbacks.append(callback),
                            remove_callback=lambda callback: callbacks.remove(callback) if callback in callbacks else None,
                            add_camera_callback=lambda callback: camera_callbacks.append(callback),
                            remove_camera_callback=lambda callback: camera_callbacks.remove(callback) if callback in camera_callbacks else None,
+                           add_motion_callback=lambda callback: motion_callbacks.append(callback),
+                           remove_motion_callback=lambda callback: motion_callbacks.remove(callback) if callback in motion_callbacks else None,
                            start=MagicMock(), stop=MagicMock())
     monkeypatch.setattr(service, 'go2', robot)
     monkeypatch.setattr(service, 'runtime_for', lambda _: None)
@@ -146,6 +149,7 @@ async def test_vision_registration_and_hello_do_not_require_free_exploration(lis
     service._configure_vision_consumers(mode)
     assert callbacks.count(adapter.on_vision_frame) == 1
     assert camera_callbacks == [adapter.on_camera_frame]
+    assert motion_callbacks == [adapter.on_motion_frame]
     assert (drive.on_vision_frame in callbacks) == (mode == 'free_explore')
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)
@@ -455,7 +459,7 @@ async def test_user_takeover_discards_appearance_waiting_for_telemetry(listener)
 
 
 @pytest.mark.asyncio
-async def test_bound_event_reuses_command_ledger_and_manual_hello_stays_available(bound_listener):
+async def test_bound_event_reuses_command_ledger_and_manual_hello_stays_available(bound_listener, monkeypatch):
     from cloud.go2.tools.executor import execute_tool
     from cloud.agents.common.training import store
     adapter, robot, _, f = bound_listener
@@ -466,6 +470,8 @@ async def test_bound_event_reuses_command_ledger_and_manual_hello_stays_availabl
     now = time.time()
     context = replace(adapter._context, trigger_mode_epoch=adapter._generation,
                       expires_at=int(now + 5))
+    # This case tests ledger replay, not CPU-dependent freshness expiry.
+    monkeypatch.setattr(events.time, 'time', lambda: now)
     event = {'event_id': 'frame:deduplicated', 'kind': 'training_event',
              'ts': now, 'deadline': now + 5}
     await adapter.handle_event(event, context)
@@ -508,12 +514,11 @@ async def test_completed_automatic_hello_does_not_hold_a_visitors_control_lease(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('initial', ['timeout'])
-@pytest.mark.parametrize('newer_lease', [False, True])
-async def test_late_completion_releases_only_the_automatic_actions_own_lease(bound_listener, initial, newer_lease):
+async def test_late_completion_cannot_bypass_stop_confirmation_or_release_a_new_lease(bound_listener):
     from cloud.go2.tasks import observe_command_results
+    from cloud.go2.control import LeaseConflict
     adapter, robot, lease, _ = bound_listener
-    robot.send_command.return_value = {'result': initial, 'request_id': 'late-physical',
+    robot.send_command.return_value = {'result': 'timeout', 'request_id': 'late-physical',
                                        'confirmation_scope': 'request'}
     now = time.time()
     context = replace(adapter._context, trigger_mode_epoch=adapter._generation,
@@ -522,16 +527,18 @@ async def test_late_completion_releases_only_the_automatic_actions_own_lease(bou
                                 'ts': now, 'deadline': now + 30}, context)
     held = lease.snapshot()
     assert held is not None and held.owner_session_id == 'go2-teachings'
-    if newer_lease:
-        newer = lease.acquire(adapter._context)
-        assert newer.generation > held.generation
+    # A fresh action receipt cannot substitute for the missing stop evidence.
+    with pytest.raises(LeaseConflict):
+        lease.acquire(adapter._context)
     robot.runtime.commit('real_completion', last_action={
         'request_id': 'late-physical', 'result': 'ok', 'confirmation': 'joint_posture'})
     observe_command_results(robot)
-    if newer_lease:
-        assert lease.snapshot().generation == newer.generation
-    else:
-        assert lease.snapshot() is None
+    assert lease.snapshot().generation == held.generation
+    assert lease.release(held.owner_session_id, generation=held.generation, stop_confirmed=True)
+    newer = lease.acquire(adapter._context)
+    assert newer.generation > held.generation
+    observe_command_results(robot)
+    assert lease.snapshot().generation == newer.generation
 
 
 def owner_event(*, status='recognized', role='owner', person_id='owner-1', ts=None):

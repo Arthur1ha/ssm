@@ -14,11 +14,12 @@ dependencies = [
     "uvicorn[standard]>=0.46.0",
     "unitree-webrtc-connect>=2.1.2",
     "pillow>=12.2.0",
-    "opencv-python-headless>=4.10.0",
+    "opencv-contrib-python-headless>=4.10.0,<5",
     "tencentcloud-sdk-python>=3.1.188",
     "structlog>=25.0.0",
     "langchain>=1,<2",
     "langgraph>=1,<2",
+    "mediapipe==1.2.3",
 ]
 
 [dependency-groups]
@@ -30,3 +31,8 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+
+[tool.uv]
+# MediaPipe requests GUI OpenCV; the headless contrib wheel above provides
+# the same cv2 modules without duplicate files or a server libGL dependency.
+exclude-dependencies = ["opencv-contrib-python"]

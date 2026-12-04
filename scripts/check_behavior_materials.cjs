@@ -71,6 +71,39 @@ disabledCard.props.onClick({target:{closest:()=>null}});
 disabledCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefault(){}});
 assert.equal(chosen,0,'A read-only material cannot change a teaching through pointer or keyboard gestures.');
 context.BehaviorDraft=require('../app/src/utils/behaviorDraft.js');
+vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorBoardVisuals.jsx','utf8'),
+  {transforms:['jsx'],production:true}).code,context);
+const gestureEvent={id:'vision.hand_gesture',kind:'event',schema:{type:'object',required:['gesture'],properties:{
+  gesture:{type:'string',enum:['Closed_Fist','Thumb_Up'],'x-enum-labels':{Closed_Fist:'握拳',Thumb_Up:'点赞'}}}},
+  available:false,availabilityReason:'手势模型未加载'};
+const gestureMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:gestureEvent,
+  value:{params:{gesture:'Thumb_Up'}}}));
+assert.match(gestureMarkup,/手势识别/);assert.match(gestureMarkup,/aria-label="手势"/);
+assert.match(gestureMarkup,/<option value="Thumb_Up" selected="">点赞<\/option>/);
+assert.match(gestureMarkup,/手势模型未加载/);
+let gestureChosen;
+const gestureCard=BehaviorCapabilityCard({item:gestureEvent,value:{params:{gesture:'Thumb_Up'}},onChoose:value=>{gestureChosen=value;}});
+gestureCard.props.onClick({target:{closest:()=>null}});
+assert.equal(gestureChosen.id,'vision.hand_gesture');
+assert.equal(gestureChosen.params.gesture,'Thumb_Up','Choosing material preserves the selected gesture, even while unavailable.');
+const postureEvent={id:'vision.body_posture',kind:'event',schema:{required:['posture'],properties:{
+  posture:{type:'string',enum:['standing','both_hands_raised','crouch_to_stand']}}}};
+let bodySelection;
+const bodyCard=BehaviorCapabilityCard({item:postureEvent,
+  value:{params:{posture:'both_hands_raised'}},onChange:value=>{bodySelection=value;}});
+React.Children.toArray(bodyCard.props.children).find(child=>child.type===BehaviorParameterFields)
+  .props.onChange('posture','crouch_to_stand');
+assert.deepEqual(JSON.parse(JSON.stringify(bodySelection)),{variant:postureEvent.id,params:{posture:'crouch_to_stand'}},
+  'Crouch-to-stand is one action value in the same observation.');
+const bodyMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:postureEvent,
+  value:{params:{posture:'crouch_to_stand'}}}));
+assert.match(bodyMarkup,/aria-label="动作"/);
+assert.match(bodyMarkup,/<option value="crouch_to_stand" selected="">蹲后站起<\/option>/);
+assert.doesNotMatch(bodyMarkup,/behavior-material__variant|data-field="from"|data-field="to"|原动作|新动作|原姿态/);
+const eventLabel=(event,where)=>context.window.behaviorTransitionEventLabel(event,{trigger:{event_id:event.id,where}},{});
+assert.equal(eventLabel(gestureEvent,{gesture:'Thumb_Up'}),'点赞');
+assert.equal(eventLabel(postureEvent,{posture:'both_hands_raised'}),'双手举起');
+assert.equal(eventLabel(postureEvent,{posture:'crouch_to_stand'}),'蹲后站起');
 const timerMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:{
   id:'system.timer',kind:'event',schema:{properties:{}}},value:{params:{kind:'once',
   timezone:'Asia/Shanghai',at:'2026-12-02T09:30'}}}));

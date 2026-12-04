@@ -12,6 +12,7 @@ from cloud.go2.state import runtime_for
 from cloud.go2.connection import go2
 from cloud.go2.mode.free_explore import drive
 from cloud.go2.perception.vision import vision_loop
+from cloud.go2.perception.mediapipe_motion import motion_detector
 from cloud.go2.perception.identity import IdentityEvent, identity_skill
 from cloud.agents.go2.memory.episode import EventType, episode_memory
 from cloud.go2.control import control_lease
@@ -23,6 +24,7 @@ _active_rule_cb = None
 _active_drive_cb = None
 _active_identity_cb = None
 _active_camera_cb = None
+_active_motion_cb = None
 _activity_mode_owner: str | None = None
 _training_behaviors: dict[str, dict] = {}
 
@@ -408,10 +410,27 @@ async def _initialize_identity_vision() -> None:
     _configure_vision_consumers(get_autonomy_mode())
 
 
+async def initialize_motion_vision() -> None:
+    """Load local perception models off the shared network/motion event loop."""
+    from cloud.agents.common.runner import invoke_blocking
+    try:
+        await invoke_blocking(motion_detector.prepare)
+    except Exception:
+        logging.exception('[Go2/Vision] local motion models failed to initialize')
+    _publish_go2_card()
+
+
+async def close_motion_vision() -> None:
+    """Revoke sampled results before releasing serialized model resources."""
+    from cloud.agents.common.runner import invoke_blocking
+    vision_loop.stop()
+    await invoke_blocking(motion_detector.close)
+
+
 def _configure_vision_consumers(mode: str, owner_session_id: str = "system", context: ExecutionContext | None = None,
                                 *, activity_request: dict | None = None) -> None:
     """教学与身份独立于巡游模式，只有 Drive 消费者跟随自由探索。"""
-    global _active_rule_cb, _active_drive_cb, _active_identity_cb, _active_camera_cb
+    global _active_rule_cb, _active_drive_cb, _active_identity_cb, _active_camera_cb, _active_motion_cb
     drive.stop()
     runtime = runtime_for(go2)
     if runtime is not None:
@@ -423,6 +442,9 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
     if _active_camera_cb is not None:
         vision_loop.remove_camera_callback(_active_camera_cb)
     _active_camera_cb = None
+    if _active_motion_cb is not None:
+        vision_loop.remove_motion_callback(_active_motion_cb)
+    _active_motion_cb = None
     person_teachings.configure(connected=go2.is_connected, owner_session_id=owner_session_id)
 
     if not go2.is_connected:
@@ -433,6 +455,8 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
     vision_loop.add_callback(_active_rule_cb)
     _active_camera_cb = person_teachings.on_camera_frame
     vision_loop.add_camera_callback(_active_camera_cb)
+    _active_motion_cb = person_teachings.on_motion_frame
+    vision_loop.add_motion_callback(_active_motion_cb)
     if identity_skill.enabled:
         _active_identity_cb = _on_identity_vision_frame
         vision_loop.add_callback(_active_identity_cb)

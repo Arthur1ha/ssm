@@ -35,7 +35,7 @@
     return {action:edge?.action,label:catalog.presentation.actions[edge?.action] || edge?.action || '能力已变化'};
   });
   function saveRule(draft){
-    if(!draft.phrase?.trim())throw Error('请填写用户指令。');
+    if(!draft.phrase?.trim())throw Error('请填写用户请求。');
     if(!['exact','semantic'].includes(draft.mode))throw Error('请选择理解方式。');
     if(!activeRecords().some(row=>row.teaching_id===draft.teaching_id && row.desired_status==='enabled'))throw Error('请选择可用的已有教导。');
     const previous=rules.find(row=>row.id===draft.id);

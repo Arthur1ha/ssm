@@ -3305,7 +3305,7 @@ Object.assign(window, { stateMachineRegions, primaryStateRegion, stateRegionActi
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
-    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户指令',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
+    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户请求',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
     const visualOrder=['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'];
     const family=visualOrder.map(id=>events.find(event=>event.id===id)).filter(Boolean);
     family.forEach(event=>used.add(event.id));
@@ -12377,7 +12377,7 @@ window.instructionPrototypeFixture = {"card":{"card_schema_version":1,"version":
     return {action:edge?.action,label:catalog.presentation.actions[edge?.action] || edge?.action || '能力已变化'};
   });
   function saveRule(draft){
-    if(!draft.phrase?.trim())throw Error('请填写用户指令。');
+    if(!draft.phrase?.trim())throw Error('请填写用户请求。');
     if(!['exact','semantic'].includes(draft.mode))throw Error('请选择理解方式。');
     if(!activeRecords().some(row=>row.teaching_id===draft.teaching_id && row.desired_status==='enabled'))throw Error('请选择可用的已有教导。');
     const previous=rules.find(row=>row.id===draft.id);
@@ -21592,7 +21592,7 @@ function BehaviorTransitionLabel({
 }
 function behaviorTransitionEventLabel(event, definition, catalog) {
   const trigger = definition?.trigger;
-  if (!trigger) return '用户指令';
+  if (!trigger) return '用户请求';
   const declared = event?.id === trigger.event_id ? event : (catalog?.events || []).find(item => item.id === trigger.event_id);
   if (!declared) return '原事件已不可用';
   const where = trigger.where || {};

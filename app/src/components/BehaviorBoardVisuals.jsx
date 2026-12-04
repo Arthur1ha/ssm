@@ -36,10 +36,15 @@ function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0}) {
 
 function behaviorTransitionEventLabel(event,definition,catalog) {
   const trigger=definition?.trigger;
-  if(!trigger)return '用户指令';
+  if(!trigger)return '用户请求';
   const declared=event?.id===trigger.event_id?event:(catalog?.events || []).find(item=>item.id===trigger.event_id);
   if(!declared)return '原事件已不可用';
   const where=trigger.where || {};
+  if(['vision.hand_gesture','vision.body_posture'].includes(declared.id)) {
+    const field=declared.id==='vision.hand_gesture'?'gesture':'posture';
+    const spec=(declared.schema || declared.params_schema)?.properties?.[field];
+    if(spec?.enum?.includes(where[field]))return BehaviorMaterials.valueLabel(where[field],spec);
+  }
   if(declared.id==='device.parameter_changed' && where.parameter==='color') {
     const source=(declared.sources || catalog?.event_sources || []).find(item=>item.unit_id===where.source_unit_id);
     const colors={'255,0,0':'红','0,255,0':'绿','0,0,255':'蓝','255,255,0':'黄',

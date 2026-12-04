@@ -161,7 +161,27 @@ assert(!items.eventCards.some(item=>item.id==='vision.face_presence' || item.lab
 assert(!items.events.some(item=>item.id==='vision.face_presence'),'Retired face events are absent from the current catalog.');
 assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.owner_recognized')),{recognized:true});
 assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.person_presence')),{detected:true});
-assert(items.eventCards.some(item=>item.manual && item.label==='用户指令'));
+assert(items.eventCards.some(item=>item.manual && item.label==='用户请求'));
+const handGesture=items.eventCards.find(item=>item.id==='vision.hand_gesture');
+assert(handGesture,'The Card-derived event shelf exposes gesture recognition.');
+assert.deepEqual(handGesture.schema.properties.gesture.enum,
+  ['Closed_Fist','Open_Palm','Pointing_Up','Thumb_Up','Thumb_Down','Victory','ILoveYou']);
+const bodyRecognition=items.eventCards.find(item=>item.id==='vision.body_posture');
+assert.equal(bodyRecognition.label,'动作识别');
+assert.equal(bodyRecognition.variants,undefined,'All body actions use a single condition selector.');
+assert.deepEqual(bodyRecognition.schema.properties.posture.enum,
+  ['standing','crouching','one_hand_raised','both_hands_raised','arms_extended','crouch_to_stand']);
+assert.deepEqual(Object.keys(bodyRecognition.schema.properties),['posture']);
+assert(B.eventGroups(items.eventCards).find(group=>group.id==='local').items.includes(bodyRecognition));
+for(const [event,where] of [[handGesture,{gesture:'Thumb_Up'}],
+  [bodyRecognition,{posture:'both_hands_raised'}],
+  [bodyRecognition,{posture:'crouch_to_stand'}]]) {
+  const triggered=B.setTrigger(B.definitionFor([B.stepFor(body)]),event,where,catalog);
+  assert.deepEqual(triggered.trigger,{event_id:event.id,where});
+  const restored=B.graphFromRecord(card,catalog,{name:'感知教导',definition:triggered});
+  assert.deepEqual(restored.edges[0].definition.trigger,triggered.trigger,
+    'Restoring recognition material preserves exact observation ID and selected condition.');
+}
 for(const event of items.events)for(const [key,spec] of Object.entries(event.schema.properties || {}))
   if(['recognized','detected'].includes(key))assert.equal(spec.readOnly,true,'Evidence predicates are not editable controls.');
 const definition=B.definitionFor([B.stepFor(body),B.stepFor(dance)],

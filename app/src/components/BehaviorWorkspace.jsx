@@ -942,13 +942,13 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         if(ignoreCardClick.current)return;
         if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
       onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
-      {!expanded && <BehaviorTransitionLabel eventLabel="用户指令"
+      {!expanded && <BehaviorTransitionLabel eventLabel="用户请求"
         actionLabel={native && params.direction?BehaviorMaterials.valueLabel(params.direction,spec?.params_schema?.properties?.direction)
           :BehaviorMaterials.label({action:selected.controlTransition.action,label:selected.label})}/>}
       <div className="behavior-transition__fields" hidden={!expanded}>
       <div className="behavior-trigger"><BehaviorKindIcon kind="event"/>
         <select aria-label="触发事件" data-field="event" value="manual" disabled={!canEdit || !definition} onChange={selectTeachingEvent}>
-          <option value="manual">用户指令</option>{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
+          <option value="manual">用户请求</option>{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
         </select>
       </div>
       <div className="behavior-sequence" aria-label="直接控制动作"><div className={`behavior-step${spec?.skill_id?' behavior-step--skill':''}`} data-behavior-step={0} data-step-index={0}>
@@ -1021,7 +1021,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         <BehaviorKindIcon kind="event"/>
         <select aria-label="触发事件" data-field="event" value={selectedEventId} disabled={!canEdit}
           onChange={event=>{const group=eventCards.find(row=>row.id===event.target.value);try{updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));}catch(e){setError(e.message);}}}>
-          <option value="manual">用户指令</option>{selectedEventId==='unavailable' && <option value="unavailable">原事件已不可用</option>}{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
+          <option value="manual">用户请求</option>{selectedEventId==='unavailable' && <option value="unavailable">原事件已不可用</option>}{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
         </select>
         {selectedEventGroup?.variants && <select aria-label="事件目标" data-field="event_target" value={event?.id} disabled={!canEdit}
           onChange={event=>{try{updateDefinition(item.id,B.setTrigger(definition,eventOptions.find(row=>row.id===event.target.value),undefined,catalog));}catch(e){setError(e.message);}}}>

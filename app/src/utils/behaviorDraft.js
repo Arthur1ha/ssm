@@ -123,7 +123,7 @@
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
-    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户指令',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
+    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户请求',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
     const visualOrder=['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'];
     const family=visualOrder.map(id=>events.find(event=>event.id===id)).filter(Boolean);
     family.forEach(event=>used.add(event.id));
@@ -131,6 +131,10 @@
       available:family.some(event=>event.available!==false),
       availabilityReason:family.every(event=>event.available===false)?family[0].availabilityReason:'',
       variants:family.map(event=>({...event,variantLabel:event.label.replace(/^看到/,'')}))});
+    const handEvent=events.find(event=>event.id==='vision.hand_gesture');
+    if(handEvent){used.add(handEvent.id);eventCards.push(handEvent);}
+    const bodyEvent=events.find(event=>event.id==='vision.body_posture');
+    if(bodyEvent){used.add(bodyEvent.id);eventCards.push(bodyEvent);}
     eventCards.push(...events.filter(event=>!used.has(event.id)));
     return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
   }

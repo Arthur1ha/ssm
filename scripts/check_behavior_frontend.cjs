@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--authoring','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--authoring','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--chat-context','--library-chat-context','--surfaces','--preview'];
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -275,6 +275,39 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.evaluate(()=>__writes.some(row=>row.body?.action && row.body.action!=='chat')),false);
       assert.deepEqual(errors,[]);
       console.log('PASS: base control focus leaves new chat goals unrestricted; real base edits preserve exact definition and single-relationship layout.');
+      return;
+    }
+    if(process.argv.includes('--recognition-events')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.click('[data-capability-tab="events"]');
+      const hand='.behavior-shelf [data-behavior-capability="vision.hand_gesture"]';
+      const body='.behavior-shelf [data-behavior-capability="vision.body_posture"]';
+      await page.waitForSelector(hand);
+      await page.waitForSelector(body);
+      assert.equal(await page.$eval(`${hand} .behavior-capability__label`,node=>node.textContent),'手势识别');
+      assert.equal(await page.$eval(`${body} .behavior-capability__label`,node=>node.textContent),'动作识别');
+      for(const selector of [hand,body])
+        assert.equal(await page.$eval(selector,node=>node.closest('.behavior-event-group').getAttribute('aria-label')),'本机感知');
+      assert.deepEqual(await page.$$eval(`${hand} [data-field="gesture"] option`,nodes=>nodes.map(node=>node.textContent)),
+        ['握拳','张掌','食指朝上','点赞','拇指朝下','V 手势','我爱你手势']);
+      await page.select(`${hand} [data-field="gesture"]`,'Thumb_Up');
+      assert.equal(await page.$eval(`${hand} [data-field="gesture"]`,node=>node.value),'Thumb_Up');
+      await page.select(`${body} [data-field="posture"]`,'both_hands_raised');
+      assert.equal(await page.$eval(`${body} [data-field="posture"]`,node=>node.value),'both_hands_raised');
+      assert.equal(await page.$(`${body} .behavior-material__variant`),null);
+      assert.deepEqual(await page.$$eval(`${body} [data-field="posture"] option`,nodes=>nodes.map(node=>node.textContent)),
+        ['站立','下蹲','单手举起','双手举起','双臂平举','蹲后站起']);
+      await page.select(`${body} [data-field="posture"]`,'crouch_to_stand');
+      assert.equal(await page.$eval(`${body} [data-field="posture"]`,node=>node.value),'crouch_to_stand');
+      assert.equal(await page.$(`${body} [data-field="from"], ${body} [data-field="to"]`),null);
+      assert.doesNotMatch(await page.$eval(body,node=>node.textContent),/原动作|新动作|原姿态/);
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'recognition-events.png')});
+        await (await page.$('.behavior-event-group[aria-label="本机感知"]'))
+          .screenshot({path:path.join(process.env.SCREENSHOT_DIR,'recognition-materials.png')});}
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Recognition condition editing cannot save or dispatch a behavior.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: Card-derived gesture/action materials, Chinese conditions, exact variants and no edit side effects.');
       return;
     }
     if(process.argv.includes('--visual-events')) {

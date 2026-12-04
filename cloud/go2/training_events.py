@@ -8,10 +8,12 @@ training service and the original Go2 command boundary.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from hashlib import sha256
 import logging
 import math
+from itertools import count
 import time
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
@@ -30,6 +32,7 @@ from cloud.go2.control import control_lease
 from cloud.go2.models import get_text_llm
 from cloud.go2.perception.observation_schedule import TargetObservationSchedule
 from cloud.go2.perception.scene_change import SceneChangeGate
+from cloud.go2.perception.human_motion import BODY_ACTIONS
 from cloud.go2.space_context import prompt_space_context
 from cloud.go2.state import runtime_for
 from cloud.go2.tools.executor import execute_tool
@@ -269,7 +272,8 @@ class _ObservationTeachingListener:
         self._generation += 1
         event_id = '%s:%s:%s' % (self._observation_id, ts, source_id)
         event = {'event_id': event_id, 'kind': 'training_event', 'ts': ts,
-                 'deadline': time.time() + TEACHING_JUDGMENT_TIMEOUT_S}
+                 'deadline': time.time() + TEACHING_JUDGMENT_TIMEOUT_S,
+                 **self._event_evidence()}
         context = replace(self._context, trigger_mode_epoch=self._generation,
                           goal_revision=goal_revision,
                           trigger_person_id=(self._recognized_person.person_id or None
@@ -320,7 +324,8 @@ class _ObservationTeachingListener:
             now=time.time())
         if not candidates:
             return
-        observation = {'event': self._observation_id, **values}
+        observation = {'event': self._observation_id, **values,
+                       **event.get('source_evidence', {})}
         if self._recognized_person:
             observation.update(person_id=self._recognized_person.person_id,
                                role=self._recognized_person.role,
@@ -360,12 +365,7 @@ class _ObservationTeachingListener:
                            and row['revision'] == intent['revision']), None)
             if record is None:
                 return
-            if self._coordinator is not None:
-                # A single observed appearance never queues physical work
-                # behind another source's action. Keep its real receipt alive.
-                for worker in self._coordinator._workers():
-                    if worker is not self:
-                        _ObservationTeachingListener.interrupt(worker)
+            self._interrupt_other_observers()
             self._dispatching_task = asyncio.current_task()
             try:
                 from cloud.go2.service import run_training_behavior
@@ -401,6 +401,20 @@ class _ObservationTeachingListener:
               training_run_id=result.get('training_run_id'),
               step_index=result.get('step_index'), step_count=result.get('step_count'),
               total_steps=result.get('total_steps'))
+
+    def _interrupt_other_observers(self) -> None:
+        # Revoke sibling judgments without recursively interrupting this
+        # coordinator. Motion predicates allocate distinct execution epochs.
+        if self._coordinator is not None:
+            for worker in self._coordinator._workers():
+                if worker is not self:
+                    if isinstance(worker, _MotionTeachingListener):
+                        worker.interrupt()
+                    else:
+                        _ObservationTeachingListener.interrupt(worker)
+
+    def _event_evidence(self) -> dict:
+        return {}
 
     def _observation_values(self) -> dict:
         return {'recognized': True} if self._recognized_person else {'detected': True}
@@ -491,6 +505,87 @@ class _TargetTeachingListener(_ObservationTeachingListener):
                 'values': self._observation_values()}
 
 
+_MOTION_GENERATIONS = count(1)
+_MOTION_VALUES = {
+    'vision.hand_gesture': [{'gesture': value} for value in
+        ('Closed_Fist', 'Open_Palm', 'Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'Victory', 'ILoveYou')],
+    'vision.body_posture': [{'posture': value} for value in BODY_ACTIONS],
+}
+
+
+class _MotionTeachingListener(_ObservationTeachingListener):
+    """One exact perception predicate, through the existing behavior boundary."""
+
+    def __init__(self, observation_id, values):
+        super().__init__(observation_id)
+        self.values = values
+        self._firing_evidence = {}
+        self._latched = False
+
+    def configure(self, **kwargs):
+        previous = self._device_epoch
+        super().configure(**kwargs)
+        if not self._enabled or previous != self._device_epoch:
+            self._latched = False
+
+    def interrupt(self):
+        super().interrupt()
+        # Different predicates of the same observation must never share an
+        # execution epoch, including after independent interruptions.
+        self._generation = next(_MOTION_GENERATIONS) * 2
+
+    def _submit(self, ts, source_id, *, goal_revision):
+        if self._dispatching_task is not None:
+            return
+        self._generation = next(_MOTION_GENERATIONS) * 2
+        # A sample may confirm several body actions. Preserve each exact
+        # predicate's task/receipt identity even though they share one event ID.
+        predicate = sha256(json.dumps(self.values, sort_keys=True).encode()).hexdigest()[:16]
+        super()._submit(ts, f'{source_id}:{predicate}', goal_revision=goal_revision)
+
+    def _event_evidence(self):
+        return {'source_evidence': dict(self._firing_evidence)}
+
+    def _observation_values(self):
+        return dict(self.values)
+
+    @staticmethod
+    def _posture_dimension(observation, dimension):
+        return observation.get(dimension) if observation is not None else None
+
+    def observe(self, frame, observation, fired):
+        changed = (self._observation_id == 'vision.body_posture'
+                   and self.values['posture'] == 'crouch_to_stand')
+        if changed:
+            value = self._posture_dimension(observation, 'body')
+            detected = None if value is None else value == 'standing'
+            if not fired and detected is True:
+                self._try_waiting_appearance()
+                return  # A transition retains its original evidence timestamp.
+        elif self._observation_id == 'vision.hand_gesture':
+            value = observation.get('gesture') if observation is not None else None
+            detected = None if value is None else value == self.values['gesture']
+        else:
+            dimension = 'body' if self.values['posture'] in ('standing', 'crouching') else 'arms'
+            value = self._posture_dimension(observation, dimension)
+            detected = None if value is None else value == self.values['posture']
+        self._presence = detected
+        self._frame_ts, self._frame_id = frame['ts'], frame['frame_id']
+        if detected is not True:
+            if detected is False:
+                self._latched = False
+            self._observation_lost()
+            return
+        if fired and not self._latched:
+            self._latched = True
+            self._firing_evidence = {key: frame[key] for key in
+                                     ('camera_session_id', 'source_frame_id', 'frame_id', 'ts')}
+            self._waiting_appearance = (frame['ts'], '%s:%s' %
+                                       (frame['camera_session_id'], frame['source_frame_id']))
+            self._waiting_goal_revision = frame['goal_revision']
+        self._try_waiting_appearance()
+
+
 class PersonTeachingListener(_ObservationTeachingListener):
     """Route identity and rule-selected object facts to the same teaching Graph."""
 
@@ -498,6 +593,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
         super().__init__()
         self._owner_listener = _ObservationTeachingListener('vision.owner_recognized')
         self._stranger_listener = _ObservationTeachingListener('vision.stranger_recognized')
+        self._motion_listeners = [_MotionTeachingListener(key, values)
+                                  for key, entries in _MOTION_VALUES.items() for values in entries]
+        self._last_motion_source = None
         self._target_listeners: dict[str, _TargetTeachingListener] = {}
         self._target_signatures: dict[str, tuple] = {}
         self._target_sample_task: asyncio.Task | None = None
@@ -513,13 +611,16 @@ class PersonTeachingListener(_ObservationTeachingListener):
 
     def _workers(self):
         return (self, self._owner_listener,
-                self._stranger_listener, *self._target_listeners.values())
+                self._stranger_listener, *self._motion_listeners, *self._target_listeners.values())
 
     def configure(self, **kwargs) -> None:
         previous_epoch = self._device_epoch
         super().configure(**kwargs)
         if not self._enabled or previous_epoch != self._device_epoch:
             self._last_target_frame = None
+            self._last_motion_source = None
+        for worker in self._motion_listeners:
+            worker.configure(**kwargs)
         self._owner_listener.configure(**kwargs)
         self._stranger_listener.configure(**kwargs)
         for worker in self._target_listeners.values():
@@ -529,6 +630,8 @@ class PersonTeachingListener(_ObservationTeachingListener):
         super().interrupt()
         self._owner_listener.interrupt()
         self._stranger_listener.interrupt()
+        for worker in self._motion_listeners:
+            worker.interrupt()
         self._target_generation += 1
         if self._target_sample_task is not None and self._target_sample_task is not asyncio.current_task():
             self._target_sample_task.cancel()
@@ -541,6 +644,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
             worker.interrupt()
 
     def allows(self, context: ExecutionContext) -> bool:
+        if context.trigger_observation_id in _MOTION_VALUES:
+            return any(worker._observation_id == context.trigger_observation_id and worker.allows(context)
+                       for worker in self._motion_listeners)
         if context.trigger_observation_id == 'vision.owner_recognized':
             return self._owner_listener.allows(context)
         if context.trigger_observation_id == 'vision.stranger_recognized':
@@ -556,6 +662,10 @@ class PersonTeachingListener(_ObservationTeachingListener):
         sources = {'vision.owner_recognized': self._owner_listener,
                    'vision.stranger_recognized': self._stranger_listener}
         worker = sources.get(context.trigger_observation_id)
+        if context.trigger_observation_id in _MOTION_VALUES:
+            worker = next((item for item in self._motion_listeners
+                           if item._observation_id == context.trigger_observation_id
+                           and item._generation == context.trigger_mode_epoch), None)
         if context.trigger_observation_id == 'vision.target_presence':
             worker = next((item for item in self._target_listeners.values()
                            if context.trigger_ref in item.references), None)
@@ -566,6 +676,34 @@ class PersonTeachingListener(_ObservationTeachingListener):
         super().on_vision_frame(frame)
         self._owner_listener.on_vision_frame(frame)
         self._stranger_listener.on_vision_frame(frame)
+
+    def on_motion_frame(self, frame: dict) -> None:
+        """Consume stable detector events; retain original source and goal ownership."""
+        ts = frame.get('ts')
+        session, sequence = frame.get('camera_session_id'), frame.get('source_frame_id')
+        if (not self._enabled or not go2.is_connected
+                or type(ts) not in (int, float) or not math.isfinite(ts)
+                or not 0 <= time.time() - ts <= 5
+                or not isinstance(session, str) or not session
+                or session != getattr(go2, '_odom_session_id', None)
+                or type(sequence) is not int or frame.get('frame_id') is None
+                or type(frame.get('goal_revision')) is not int
+                or not get_goal_registry().is_current(frame['goal_revision'])):
+            return
+        previous = self._last_motion_source
+        if previous is not None and session == previous[0] and sequence <= previous[1]:
+            return
+        if previous is not None and session != previous[0]:
+            for worker in self._motion_listeners:
+                worker.interrupt()
+                worker._presence = None
+                worker._latched = False
+        self._last_motion_source = (session, sequence)
+        observations = frame.get('observations') or {}
+        for worker in self._motion_listeners:
+            fired = any(event.get('event_id') == worker._observation_id
+                        and event.get('values') == worker.values for event in frame.get('events', []))
+            worker.observe(frame, observations.get(worker._observation_id), fired)
 
     def on_camera_frame(self, frame: dict) -> None:
         """Observe demanded objects directly from the shared raw-frame sampler."""

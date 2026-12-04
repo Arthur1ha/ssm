@@ -1,0 +1,209 @@
+"""Fresh motion observations use the original teaching Graph and permissions."""
+import asyncio
+from copy import deepcopy
+from types import SimpleNamespace
+from itertools import count
+import time
+
+import pytest
+
+from cloud.go2 import training_events as events
+from cloud.go2.training_event_checks import listener, flush
+from cloud.agents.common.training.catalog import catalog_for, capability_matches
+from cloud.agents.common.training.policy import validate_definition
+
+
+@pytest.fixture
+def motion(listener, monkeypatch):
+    adapter, robot, snapshot, drive, calls = listener
+    robot._odom_session_id = 'camera'
+    goals = SimpleNamespace(current=lambda: {'revision': 7}, is_current=lambda value: value == 7)
+    monkeypatch.setattr(events, 'get_goal_registry', lambda: goals)
+    records = events.list_records('go2')
+    records[0]['definition']['trigger'] = {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Thumb_Up'}}
+    return adapter, calls, records, snapshot
+
+
+def sample(index=1, *, gesture='Thumb_Up', fired=True, **overrides):
+    return {'frame_id': index, 'source_frame_id': index, 'camera_session_id': 'camera',
+            'goal_revision': 7, 'ts': time.time() - .05,
+            'observations': {'vision.hand_gesture': None if gesture is None else {'gesture': gesture}},
+            'events': [{'event_id': 'vision.hand_gesture', 'values': {'gesture': gesture}}] if fired else [],
+            **overrides}
+
+
+async def drain(adapter):
+    for worker in adapter._motion_listeners:
+        await flush(worker)
+
+
+async def test_motion_uses_original_graph_and_exact_predicate(motion):
+    adapter, calls, _, _ = motion
+    adapter.on_motion_frame(sample())
+    await drain(adapter)
+    assert len(calls) == 1
+    context = calls[0][2]
+    assert context.goal_revision == 7 and context.actor == 'visitor'
+    assert context.trigger_observation_id == 'vision.hand_gesture'
+    adapter.on_motion_frame(sample(2, fired=False))
+    await drain(adapter)
+    assert len(calls) == 1
+    other = next(worker for worker in adapter._motion_listeners
+                 if worker.values == {'gesture': 'Closed_Fist'})
+    assert not other.allows(context)
+
+
+def test_sibling_coordination_cannot_reuse_a_revoked_predicates_epoch(motion, monkeypatch):
+    adapter, _, _, _ = motion
+    standing, raised = [next(worker for worker in adapter._motion_listeners
+                              if worker.values == {'posture': value})
+                         for value in ('standing', 'both_hands_raised')]
+    adapter._motion_listeners = [standing, raised]
+    monkeypatch.setattr(events, '_MOTION_GENERATIONS', count(1))
+    standing.interrupt()
+    raised.interrupt()
+    for worker in (standing, raised):
+        worker._presence = True
+        worker._frame_ts = time.time()
+    # Repeated person/identity teachings revoke both simultaneous body facts.
+    for _ in range(5):
+        adapter._interrupt_other_observers()
+    captured = []
+    monkeypatch.setattr(raised, '_start', lambda event, context: captured.append(context))
+    raised._submit(time.time(), 'source', goal_revision=7)
+    old_context = captured[0]
+    raised.interrupt()
+    assert not raised.allows(old_context)
+    assert not standing.allows(old_context)
+    assert not adapter.allows(old_context)
+
+
+def test_same_frame_body_actions_have_distinct_task_identities(motion, monkeypatch):
+    adapter, _, _, _ = motion
+    captured = []
+    now = time.time()
+    for value in ('standing', 'crouch_to_stand'):
+        worker = next(item for item in adapter._motion_listeners if item.values == {'posture': value})
+        monkeypatch.setattr(worker, '_start', lambda event, context: captured.append(event['event_id']))
+        worker._submit(now, 'camera:1', goal_revision=7)
+    assert len(captured) == len(set(captured)) == 2
+
+
+@pytest.mark.parametrize('overrides', [
+    {'goal_revision': 6}, {'camera_session_id': 'retired'}, {'ts': time.time() - 10},
+    {'ts': float('nan')}, {'source_frame_id': None},
+])
+async def test_retired_and_invalid_sources_do_not_dispatch(motion, overrides):
+    adapter, calls, _, _ = motion
+    adapter.on_motion_frame(sample(**overrides))
+    await drain(adapter)
+    assert calls == []
+
+
+async def test_duplicate_source_cannot_create_another_event(motion):
+    adapter, calls, _, _ = motion
+    first = sample()
+    adapter.on_motion_frame(first)
+    await drain(adapter)
+    adapter.on_motion_frame(first)
+    await drain(adapter)
+    assert len(calls) == 1
+
+
+async def test_motion_respects_remote_control_and_new_goal(motion):
+    adapter, calls, _, snapshot = motion
+    snapshot['control_mode'] = 'remote'
+    adapter.on_motion_frame(sample())
+    await drain(adapter)
+    assert calls == []
+    snapshot['control_mode'] = 'normal'
+    adapter.on_motion_frame(sample(2, fired=False))
+    await drain(adapter)
+    assert calls == []  # No replay of the event dropped while blocked.
+
+
+def test_motion_card_schema_and_legacy_catalog_are_exact():
+    from cloud.go2.card import _build_go2_card
+    card = _build_go2_card()
+    current = catalog_for(card)
+    old_card = deepcopy(card)
+    old_ids = {'vision.hand_gesture', 'vision.body_posture'}
+    old_card['observations'] = [event for event in old_card['observations'] if event['id'] not in old_ids]
+    old_card.pop('training_observations_legacy', None)
+    for region in old_card['state_machine']['regions']:
+        for edge in region['transitions']:
+            edge['training_events'] = [key for key in edge.get('training_events', []) if key not in old_ids]
+    previous = catalog_for(old_card)
+    assert previous['hash'] in current['compatible_hashes']
+    edge = next(edge for edge in current['transitions'] if edge['action'] == 'Hello' and edge['src'] == 'standing')
+    definition = {'steps': [{'transition_ids': [edge['id']], 'conditions': [], 'defaults': {}}],
+                  'origins': ['agent_autonomous'], 'cooldown_s': None,
+                  'trigger': {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Thumb_Up'}}}
+    validate_definition(definition, current)
+    record = {'capability_hash': previous['hash'], 'definition': definition}
+    assert not capability_matches(record, current)
+    record['definition']['trigger'] = {'event_id': 'vision.person_presence', 'where': {'detected': True}}
+    assert capability_matches(record, current)
+    for values in ({}, {'gesture': 'wave'}, {'gesture': 'Thumb_Up', 'extra': True}):
+        definition['trigger'] = {'event_id': 'vision.hand_gesture', 'where': values}
+        with pytest.raises(ValueError):
+            validate_definition(definition, current)
+    body = next(event for event in current['events'] if event['id'] == 'vision.body_posture')
+    assert list(body['params_schema']['properties']) == ['posture']
+    assert 'crouch_to_stand' in body['params_schema']['properties']['posture']['enum']
+    assert not any(event['id'] == 'vision.body_posture_changed' for event in current['events'])
+    definition['trigger'] = {'event_id': 'vision.body_posture', 'where': {'posture': 'crouch_to_stand'}}
+    validate_definition(definition, current)
+    definition['trigger']['where'] = {'from': 'crouching', 'to': 'standing'}
+    with pytest.raises(ValueError):
+        validate_definition(definition, current)
+
+
+def test_provider_health_does_not_change_capability_hash():
+    from cloud.go2.card import _build_go2_card
+    card = _build_go2_card()
+    first = catalog_for(card)
+    for event in card['observations']:
+        event['available'] = not event.get('available', True)
+        event['unavailable_reason'] = 'provider_temporarily_unavailable'
+    second = catalog_for(card)
+    assert first['hash'] == second['hash']
+
+
+async def test_held_gesture_and_unknown_do_not_rearm(motion):
+    adapter, calls, _, _ = motion
+    adapter.on_motion_frame(sample())
+    await drain(adapter)
+    adapter.on_motion_frame(sample(2, gesture=None, fired=False))
+    adapter.on_motion_frame(sample(3))
+    await drain(adapter)
+    assert len(calls) == 1
+    adapter.on_motion_frame(sample(4, gesture='Closed_Fist'))
+    adapter.on_motion_frame(sample(5))
+    await drain(adapter)
+    assert len(calls) == 2
+
+
+async def test_complete_body_action_requires_event_and_keeps_unknown_separate(motion):
+    adapter, calls, records, _ = motion
+    records[0]['definition']['trigger'] = {
+        'event_id': 'vision.body_posture', 'where': {'posture': 'crouch_to_stand'}}
+    def body(index, value, fired=False):
+        return sample(index, observations={'vision.body_posture': {'postures': [value] if value else [],
+                                                                      'body': value, 'arms': None}},
+                      events=[{'event_id': 'vision.body_posture',
+                               'values': {'posture': 'crouch_to_stand'}}] if fired else [])
+    adapter.on_motion_frame(body(1, 'standing'))
+    await drain(adapter)
+    assert calls == []  # Standing alone never proves a squat-to-stand transition.
+    adapter.on_motion_frame(body(2, 'standing', True))
+    await drain(adapter)
+    assert len(calls) == 1
+    adapter.on_motion_frame(body(3, None))
+    adapter.on_motion_frame(body(4, 'standing', True))
+    await drain(adapter)
+    assert len(calls) == 1
+    adapter.on_motion_frame(body(5, 'crouching'))
+    adapter.on_motion_frame(body(6, 'standing', True))
+    await drain(adapter)
+    assert len(calls) == 2

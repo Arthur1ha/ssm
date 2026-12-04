@@ -18,7 +18,30 @@ _last_status_online: bool | None = None
 TRAINING_OBSERVATIONS = (
     "vision.person_presence", "vision.owner_recognized",
     "vision.stranger_recognized", "vision.target_presence",
+    "vision.hand_gesture", "vision.body_posture",
 )
+
+
+def _motion_observations() -> list[dict]:
+    from cloud.go2.perception.mediapipe_motion import motion_detector
+    health = motion_detector.availability()
+    gestures = {'Closed_Fist': '握拳', 'Open_Palm': '张掌', 'Pointing_Up': '食指朝上',
+                'Thumb_Up': '点赞', 'Thumb_Down': '拇指朝下', 'Victory': 'V 手势', 'ILoveYou': '我爱你手势'}
+    postures = {'standing': '站立', 'crouching': '下蹲', 'one_hand_raised': '单手举起',
+                'both_hands_raised': '双手举起', 'arms_extended': '双臂平举',
+                'crouch_to_stand': '蹲后站起'}
+    def field(title, labels):
+        return {'type': 'string', 'title': title, 'enum': list(labels), 'x-enum-labels': labels}
+    definitions = [
+        ('vision.hand_gesture', '手势识别', {'gesture': field('手势', gestures)}),
+        ('vision.body_posture', '动作识别', {'posture': field('动作', postures)}),
+    ]
+    return [{'id': event_id, 'name': name,
+             'description': '从自身摄像头的新鲜连续帧确认人体手势或动作；不证明人物身份或授予运动权限。',
+             'fields': {key: 'string' for key in fields},
+             'params_schema': {'type': 'object', 'properties': fields, 'required': list(fields),
+                               'additionalProperties': False},
+             **health[event_id]} for event_id, name, fields in definitions]
 
 from cloud.go2.tools.registry import card_skills
 
@@ -284,6 +307,8 @@ def _build_go2_card() -> dict:
         ],
     }
     from cloud.agents.common.training.catalog import declare_transition_ids
+    card["training_observations_legacy"] = deepcopy(card["observations"])
+    card["observations"].extend(_motion_observations())
     return declare_transition_ids(normalize_card(card))
 
 

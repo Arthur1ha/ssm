@@ -413,10 +413,21 @@ async def lifespan(app):
     from cloud.space.timers import TimerRuntime
     teaching_timers = TimerRuntime(emit=_deliver_shared_event)
     teaching_timers.start()
+    from cloud.go2.service import initialize_motion_vision, close_motion_vision
+    motion_models = asyncio.create_task(initialize_motion_vision(), name='go2-motion-models')
 
     try:
         yield
     finally:
+        # A cancelled async waiter does not terminate native model loading;
+        # close() serializes behind it before freeing the resources.
+        if not motion_models.done():
+            motion_models.cancel()
+        await asyncio.gather(motion_models, return_exceptions=True)
+        try:
+            await close_motion_vision()
+        except Exception:
+            logger.exception('Go2 local perception cleanup failed')
         await teaching_timers.stop()
         _shared_event_loop = None
         shared_tasks = tuple(_shared_event_tasks)

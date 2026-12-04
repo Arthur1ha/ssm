@@ -57,6 +57,8 @@ htmlcov/
 /cloud/data/
 /cloud/esp32/data/
 /cloud/go2/data/
+# Reproducible downloaded model bundles, prepared by the explicit asset script.
+/cloud/go2/models/*.task
 /cloud/orchestrator/data/
 /cloud/space/data/
 /cloud/space/audit.jsonl

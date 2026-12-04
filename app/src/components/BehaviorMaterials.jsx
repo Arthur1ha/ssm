@@ -10,12 +10,16 @@ const BehaviorMaterials = (() => {
     count:'次数',r:'红色',g:'绿色',b:'蓝色',brightness:'亮度',color:'颜色',duration:'时长（秒）',
     duration_s:'时长（秒）',interval:'间隔（秒）',interval_ms:'间隔（毫秒）',state:'灯光',enabled:'启用',
     timeout_s:'最长等待（秒）',confidence:'识别置信度',volume:'音量',mode:'模式',source_unit_id:'来源',
-    state_field:'状态类型',value:'变为',parameter:'参数',action:'动作',level:'光线'};
+    state_field:'状态类型',value:'变为',parameter:'参数',action:'动作',level:'光线',
+    gesture:'手势',posture:'动作'};
   const values = {forward:'前进',backward:'后退',left:'左移',right:'右移',turn_left:'左转',turn_right:'右转',
     ON:'常亮',OFF:'熄灭',BLINKING:'闪烁',standing:'站立',lying:'趴卧',sitting:'坐下',moving:'移动',
     white:'白色',red:'红色',yellow:'黄色',blue:'蓝色',green:'绿色',cyan:'青色',purple:'紫色',
     manual:'手动',reactive:'自主',normal:'普通',remote:'遥控',idle:'待命',play:'互动',explore:'探索',rest:'休息',
-    BRIGHT:'明亮',NORMAL:'正常',DIM:'昏暗',DARK:'黑暗',color:'颜色',brightness:'亮度'};
+    BRIGHT:'明亮',NORMAL:'正常',DIM:'昏暗',DARK:'黑暗',color:'颜色',brightness:'亮度',
+    Closed_Fist:'握拳',Open_Palm:'张掌',Pointing_Up:'食指朝上',Thumb_Up:'点赞',Thumb_Down:'拇指朝下',
+    Victory:'V 手势',ILoveYou:'我爱你手势',crouching:'下蹲',one_hand_raised:'单手举起',
+    both_hands_raised:'双手举起',arms_extended:'双臂平举',crouch_to_stand:'蹲后站起'};
   const names = {NAVIGATE:'导航',NAVIGATE_COORDINATE:'导航',VISUAL_NAVIGATE:'视觉导航',FIND_OBJECT:'找物',
     MOVE:'按距离移动',SET_STEADY:'常亮',TURN_OFF:'关灯',BLINK:'闪烁',SET_LED:'机身灯',OBSERVE:'观察'};
   // Labels are presentation only. Renaming observations in the capability
@@ -23,6 +27,7 @@ const BehaviorMaterials = (() => {
   const eventNames = {'sensor.sound_detected':'检测到声音','sensor.light_changed':'光线变化',
     'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
     'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品',
+    'vision.hand_gesture':'手势识别','vision.body_posture':'动作识别',
     'device.state_changed':'状态变化','device.parameter_changed':'参数变化',
     'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {

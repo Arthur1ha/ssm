@@ -88,7 +88,32 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
             if edge['trainable']:
                 edge['events'].append('system.timer')
     predecessors.append(deepcopy(result))
-    result['hash'] = _fingerprint(result)
+    if 'training_observations_legacy' in card:
+        # Preserve deployed catalogs at every shared-event/timer rollout stage.
+        # Their fingerprints authorize only the observation IDs they contained.
+        current_ids = {event['id'] for event in card.get('observations', [])}
+        old_events = card['training_observations_legacy']
+        removed_events = current_ids - {event['id'] for event in old_events}
+        for predecessor in list(predecessors):
+            legacy = deepcopy(predecessor)
+            legacy['events'] = deepcopy(old_events) + [event for event in legacy['events']
+                                                        if event['id'] not in current_ids]
+            for edge in legacy['transitions']:
+                edge['events'] = [key for key in edge['events'] if key not in removed_events]
+            predecessors.append(legacy)
+    # Provider health controls runtime admission, not execution capability.
+    # Keep raw predecessors below for already confirmed deployed fingerprints.
+    capability = deepcopy(result)
+    for event in capability['events']:
+        event.pop('available', None)
+        event.pop('unavailable_reason', None)
+    result['hash'] = _fingerprint(capability)
+    for predecessor in list(predecessors):
+        stable = deepcopy(predecessor)
+        for event in stable['events']:
+            event.pop('available', None)
+            event.pop('unavailable_reason', None)
+        predecessors.append(stable)
     if predecessors:
         # A strictly additive rollout preserves the exact old fingerprint.
         # It grants compatibility only to definitions using the unchanged

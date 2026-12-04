@@ -8,6 +8,7 @@ from typing import Callable, NotRequired, TypedDict
 import cv2
 import numpy as np
 from cloud.agents.common.runner import invoke_blocking
+from cloud.go2.perception.mediapipe_motion import motion_detector
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class CameraFrame(TypedDict):
     ts: float
     source_frame_id: NotRequired[int]
     camera_session_id: NotRequired[str]
+    goal_revision: NotRequired[int]
 
 
 class VisionFrame(CameraFrame):
@@ -88,12 +90,17 @@ def _get_face_cascade() -> cv2.CascadeClassifier:
 
 # ── 纯检测函数 ────────────────────────────────────────────────────
 
-def detect(frame_bytes: bytes, frame_id: int = 0) -> VisionFrame:
-    """纯函数：分析一帧 JPEG，返回结构化检测结果，无副作用。"""
+def decode_frame(frame_bytes: bytes):
     arr = np.frombuffer(frame_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         raise VisionFaceRejected("invalid_jpeg", "视频帧不是有效 JPEG")
+    return img
+
+
+def detect(frame_bytes: bytes | np.ndarray, frame_id: int = 0) -> VisionFrame:
+    """Analyze JPEG or the sampler's shared decoded image."""
+    img = frame_bytes if isinstance(frame_bytes, np.ndarray) else decode_frame(frame_bytes)
     original_h, original_w = img.shape[:2]
     body_img = _resize_for_detection(img, _BODY_DETECT_WIDTH)
     face_img = _resize_for_detection(img, _FACE_DETECT_WIDTH)
@@ -174,6 +181,12 @@ def select_enrollment_face(frame: VisionFrame, frame_bytes: bytes) -> bytes:
 
 OnFrameCallback = Callable[[VisionFrame], None]
 OnCameraCallback = Callable[[CameraFrame], None]
+OnMotionCallback = Callable[[dict], None]
+
+
+def _goal_revision():
+    from cloud.space.user_goals import get_goal_registry
+    return get_goal_registry().current()['revision']
 
 
 class VisionLoop:
@@ -189,6 +202,8 @@ class VisionLoop:
         self.latest: VisionFrame | None = None
         self._callbacks: list[OnFrameCallback] = []
         self._camera_callbacks: list[OnCameraCallback] = []
+        self._motion_callbacks: list[OnMotionCallback] = []
+        self.latest_motion: dict | None = None
         self._task: asyncio.Task | None = None
         self._generation = 0
         self._next_frame_id = 1
@@ -207,6 +222,14 @@ class VisionLoop:
         if cb not in self._callbacks:
             self._callbacks.append(cb)
 
+    def add_motion_callback(self, cb: OnMotionCallback) -> None:
+        if cb not in self._motion_callbacks:
+            self._motion_callbacks.append(cb)
+
+    def remove_motion_callback(self, cb: OnMotionCallback) -> None:
+        if cb in self._motion_callbacks:
+            self._motion_callbacks.remove(cb)
+
     def remove_callback(self, cb: OnFrameCallback) -> None:
         try:
             self._callbacks.remove(cb)
@@ -218,6 +241,7 @@ class VisionLoop:
             return
         self._generation += 1
         self._last_source = None
+        motion_detector.reset()
         self._task = asyncio.create_task(self._run(frame_provider))
         logger.info("[Vision] 检测循环已启动（间隔 %.1fs）", self.interval)
 
@@ -227,8 +251,10 @@ class VisionLoop:
             self._task.cancel()
             self._task = None
         self.latest = None
+        self.latest_motion = None
         self._last_source = None
         self._frames.clear()
+        motion_detector.reset()
         logger.info("[Vision] 检测循环已停止")
 
     def get_frame(self, frame_id: int | None = None) -> bytes | None:
@@ -258,12 +284,16 @@ class VisionLoop:
             return
         if self._last_source is not None and source[0] != self._last_source[0]:
             self.latest = None
+            self.latest_motion = None
             self._frames.clear()
+            motion_detector.reset()
         generation = self._generation
         frame_id = self._next_frame_id
         self._next_frame_id += 1
         frame = CameraFrame(frame_id=frame_id, ts=observed['ts'],
                             source_frame_id=source[1], camera_session_id=source[0])
+        if self._motion_callbacks:
+            frame['goal_revision'] = _goal_revision()
         self._last_source = source
         self._frames[frame_id] = frame_bytes
         # Keep two recent raw frames plus the original of the current detection.
@@ -272,17 +302,44 @@ class VisionLoop:
             if old != pinned:
                 del self._frames[old]
         self._broadcast(self._camera_callbacks, frame)
-        if not self._callbacks or generation != self._generation:
+        if not (self._callbacks or self._motion_callbacks) or generation != self._generation:
             return
-        result: VisionFrame = await invoke_blocking(detect, frame_bytes, frame_id)
-        # Detection time must never renew a captured observation. A late result
-        # cannot cross stop/restart, camera sessions or a newer sampled frame.
-        result.update(frame)
-        if (generation != self._generation or self._last_source != source
-                or not frame_is_fresh(result)):
-            return
-        self.latest = result
-        self._broadcast(self._callbacks, result)
+        # One decode serves all local detectors. Raw observers already received
+        # their source frame; each semantic detector publishes independently.
+        image = await invoke_blocking(decode_frame, frame_bytes) if self._motion_callbacks else None
+        detection_error = None
+        if self._callbacks:
+            try:
+                result: VisionFrame = await invoke_blocking(detect, image if image is not None else frame_bytes, frame_id)
+                # Inference completion never renews a captured observation.
+                result.update(frame)
+                if (generation != self._generation or self._last_source != source
+                        or not frame_is_fresh(result)):
+                    return
+                self.latest = result
+                self._broadcast(self._callbacks, result)
+            except Exception as exc:
+                detection_error = exc
+        if (generation == self._generation and self._last_source == source
+                and frame_is_fresh(frame) and self._motion_callbacks
+                and frame.get('goal_revision') == _goal_revision()):
+            try:
+                result = await invoke_blocking(motion_detector.analyze, image, frame)
+                if (generation == self._generation and self._last_source == source
+                        and frame_is_fresh(frame) and frame.get('goal_revision') == _goal_revision()):
+                    self.latest_motion = result
+                    self._broadcast(self._motion_callbacks, result)
+                else:
+                    motion_detector.reset()
+            except Exception as exc:
+                logger.warning('[Vision] 手势/动作识别失败: %s', type(exc).__name__)
+                unknown = {**frame, 'observations': {}, 'events': [],
+                           'availability': motion_detector.availability()}
+                if (generation == self._generation and self._last_source == source and frame_is_fresh(frame)
+                        and frame.get('goal_revision') == _goal_revision()):
+                    self._broadcast(self._motion_callbacks, unknown)
+        if detection_error is not None:
+            raise detection_error
 
     @staticmethod
     def _broadcast(callbacks, result) -> None:

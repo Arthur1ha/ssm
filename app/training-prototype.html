@@ -1853,7 +1853,7 @@ const visibleEdges=()=>(deviceId==='go2'&&greetingExampleViews()||graphData().ed
 function notify(message){$('toast').textContent=message;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),3500);}
 function snapshot(){histories[deviceId].push(copy(graphData()));if(histories[deviceId].length>30)histories[deviceId].shift();}
 function changed(){graphData().dirty=true;render();}
-function eventLabel(edge){const spec=native(edge.native);if(edge.event.startsWith('vision.'))return (visionStage(edge.event)==='identity'?'识别到':'看到')+visualTargetName(edge.event,edge.where);if(edge.event==='native')return spec?.label||'设备反馈';if(edge.event==='manual')return '用户指令';if(edge.event==='after')return '上一步成功后';return catalog().events.find(e=>e.id===edge.event)?.label||'事件不可用';}
+function eventLabel(edge){const spec=native(edge.native);if(edge.event.startsWith('vision.'))return (visionStage(edge.event)==='identity'?'识别到':'看到')+visualTargetName(edge.event,edge.where);if(edge.event==='native')return spec?.label||'设备反馈';if(edge.event==='manual')return '用户请求';if(edge.event==='after')return '上一步成功后';return catalog().events.find(e=>e.id===edge.event)?.label||'事件不可用';}
 
 function actionLabel(edge){return ruleSteps(edge).filter(s=>native(s.native)?.action).map(stepLabel).join(' → ');}
 
@@ -1884,7 +1884,7 @@ function graphIssues(data=graphData()){
  return [...new Set(issues)];
 }
 
-function systemEvents(){return [{id:'manual',label:'用户指令'}];}
+function systemEvents(){return [{id:'manual',label:'用户请求'}];}
 
 const GUARD_FIELDS={body_state:{label:'身体',values:['standing','lying','sitting','moving'],group:'body'},life_state:{label:'任务活动',values:['idle','play','explore'],group:'life'},activity_state:{label:'活动许可',values:['active','rest'],group:'activity'},ism:{label:'灯光',values:['OFF','ON','BLINKING'],group:'device'}};
 function guardLabel(condition){const field=GUARD_FIELDS[condition.field];return field?field.label+'为'+(stateSpec(field.group+':'+condition.value)?.label||condition.value):'条件不可用';}
@@ -1912,7 +1912,7 @@ function eventCardContent(id,where={},attributes=()=>'',allowed=null){
  const group=eventGroup(id),options=(group==='detect'?['vision.person_presence','vision.face_presence','vision.target_presence']:group==='identity'?['vision.owner_recognized','vision.stranger_recognized']:[]).filter(key=>!allowed||allowed.includes(key));
  const labels={'vision.person_presence':'人','vision.face_presence':'人脸','vision.target_presence':'物体','vision.owner_recognized':'主人','vision.stranger_recognized':'陌生人'};
  const icon=functionalIcon(group==='identity'?'identity':'event');
- if(!options.length)return `<span class="event-card-content">${icon}<span>${esc(id==='manual'?'用户指令':catalog().events.find(e=>e.id===id)?.label||'事件不可用')}</span></span>`;
+ if(!options.length)return `<span class="event-card-content">${icon}<span>${esc(id==='manual'?'用户请求':catalog().events.find(e=>e.id===id)?.label||'事件不可用')}</span></span>`;
  return `<span class="event-card-content">${icon}<span>${group==='identity'?'识别到':'看到'}</span><select ${attributes('event')} aria-label="${group==='identity'?'识别身份':'观察类型'}">${options.map(key=>`<option value="${key}" ${id===key?'selected':''}>${labels[key]}</option>`).join('')}</select>${id==='vision.target_presence'?`<input class="inline-event-target" ${attributes('target-observation')} aria-label="观察目标" maxlength="200" required value="${esc(where.target||'')}" placeholder="填写物体">`:''}</span>`;
 }
 function parameterFieldHTML(key,spec,value,attributes,required=false){
@@ -2176,7 +2176,7 @@ function renderEdgeFields(){
  if(!edgeEditor)return;let first=native(edgeEditor.steps[0]?.native||edgeEditor.native);if(!edgeEditor.steps.length){const options=editorOptions(edgeEditor.source,edgeEditor.target);first=options.find(n=>n.id===edgeEditor.native)||options[0];if(!first){$('edge-fields').innerHTML='<p class="effect-note">这两个状态之间没有已声明的直接转换。请选择同一维度的状态，或添加必要的准备动作。</p>';$('edge-apply').disabled=true;return;}edgeEditor.steps=[{...defaultStep(first),params:{...first.params,...edgeEditor.params}}];}
  $('edge-apply').disabled=false;edgeEditor.native=edgeEditor.steps[0].native;edgeEditor.params=copy(edgeEditor.steps[0].params);
  const previous=incomingFor(edgeEditor.source).filter(e=>e.id!==edgeEditor.id&&!native(e.native)?.feedback);
- const allEvents=first.feedback?[{id:'native',label:first.label}]:[{id:'manual',label:'用户指令'},...first.events.map(id=>catalog().events.find(e=>e.id===id)).filter(Boolean),...(previous.length?[{id:'after',label:'上一步成功后'}]:[])];
+ const allEvents=first.feedback?[{id:'native',label:first.label}]:[{id:'manual',label:'用户请求'},...first.events.map(id=>catalog().events.find(e=>e.id===id)).filter(Boolean),...(previous.length?[{id:'after',label:'上一步成功后'}]:[])];
  if(!allEvents.some(e=>e.id===edgeEditor.event))edgeEditor.event=allEvents[0].id;
  const events=allEvents.filter(e=>!e.id.startsWith('vision.'));
  for(const stage of ['detect','identity']){const subset=allEvents.filter(e=>visionStage(e.id)===stage),choice=subset.find(e=>e.id===edgeEditor.event)||subset[0];if(choice)events.splice(1,0,{id:choice.id,label:stage==='identity'?'识别身份':'看到目标'});}
@@ -2472,7 +2472,7 @@ function closeBlockEditor(){const b=blockEditor;blockEditor=null;if($('block-dia
 function compactField(id,label,input){return `<div class="field"><label for="${id}">${esc(label)}</label>${input}</div>`;}
 function blockEventFields(){
  const b=blockEditor,d=b.draft,n=d.steps[0]?native(d.steps[0].native):null,allowed=b.part==='template'?CATALOG.go2.events.map(e=>e.id):n?.events||[],previous=b.id?graphData().edges.filter(e=>e.target===d.source&&e.id!==b.id&&!native(e.native)?.feedback):[];
- const events=n?.feedback?[['native',n.label]]:[...(b.part==='template'?[]:[['manual','用户指令']]),...(allowed.some(e=>visionStage(e)==='detect')?[['detect','目标检测']]:[]),...(allowed.some(e=>visionStage(e)==='identity')?[['identity','身份识别']]:[]),...allowed.filter(e=>!e.startsWith('vision.')).map(id=>[id,catalog().events.find(e=>e.id===id)?.label||id]),...(previous.length?[['after','上一步成功后']]:[])];
+ const events=n?.feedback?[['native',n.label]]:[...(b.part==='template'?[]:[['manual','用户请求']]),...(allowed.some(e=>visionStage(e)==='detect')?[['detect','目标检测']]:[]),...(allowed.some(e=>visionStage(e)==='identity')?[['identity','身份识别']]:[]),...allowed.filter(e=>!e.startsWith('vision.')).map(id=>[id,catalog().events.find(e=>e.id===id)?.label||id]),...(previous.length?[['after','上一步成功后']]:[])];
  const stage=visionStage(d.event),type=stage||d.event;let html=b.part!=='template'?compactField('block-event-type','触发',`<select id="block-event-type">${events.map(([key,label])=>`<option value="${key}" ${key===type?'selected':''}>${esc(label)}</option>`).join('')}</select>`):'';
  if(stage){const choices=[['vision.person_presence','人'],['vision.face_presence','人脸'],['vision.target_presence','其他物体…'],['vision.owner_recognized','主人'],['vision.stranger_recognized','陌生人']].filter(([key])=>allowed.includes(key)&&visionStage(key)===stage);html+=compactField('block-target-kind',stage==='identity'?'身份':'目标',`<select id="block-target-kind">${choices.map(([key,label])=>`<option value="${key}" ${key===d.event?'selected':''}>${label}</option>`).join('')}</select>`);if(d.event==='vision.target_presence')html+=compactField('block-target-text','目标名称',`<input id="block-target-text" maxlength="200" required value="${esc(d.where?.target||'')}" placeholder="例如：纸盒">`);}
  if(type==='after')html+=compactField('block-after','接续',`<select id="block-after">${previous.map(e=>`<option value="${esc(e.id)}" ${e.id===d.after?'selected':''}>${esc(describeEdge(e))}</option>`).join('')}</select>`);return html;
@@ -3138,7 +3138,7 @@ function applyMaterialToEdge(material,edge){
  if(material.kind==='event'){
   const ev=materialEvent(material),spec=native(edge.native);
   if(ev.id==='manual'){
-   if(!spec.action)return '反馈转换由设备触发，不能改为用户指令。';
+   if(!spec.action)return '反馈转换由设备触发，不能改为用户请求。';
   }else if(systemEvents().some(e=>e.id===ev.id)){
    if(!spec.feedback||spec.trigger!==ev.id)return '此反馈只连接它声明的状态变化，不能触发主动动作。';
   }else if(!spec.events?.includes(ev.id))return '此事件不能触发当前执行。';
