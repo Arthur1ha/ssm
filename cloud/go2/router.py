@@ -14,11 +14,13 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from cloud.go2.connection import go2
+from cloud.go2.connection.playback import PlaybackError, playback_config, playback_viewers
+from cloud.api.auth import require_csrf, session_is_active
 from cloud.go2.mode.free_explore import drive
 from cloud.go2.perception.vision import vision_loop
 from cloud.go2.perception.identity import identity_skill
@@ -308,6 +310,68 @@ async def navigation_recording(req: NavigationRecordingRequest,
         _navigation_recording_active = False
 
 
+class VideoOffer(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    sdp: str = Field(min_length=1, max_length=128000)
+    type: str = Field(pattern='^offer$')
+
+
+@router.get('/video/config')
+async def go2_video_config(context=Depends(require_authenticated_read)):
+    try:
+        config = playback_config()
+    except PlaybackError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return JSONResponse({'enabled': config['enabled'], 'ice_servers': config['ice_servers']},
+                        headers={'Cache-Control': 'private, no-store'})
+
+
+@router.post('/video/offer')
+async def go2_video_offer(offer: VideoOffer, request: Request, session: dict = Depends(require_csrf)):
+    """Allocate video reception only; this does not issue a robot user goal."""
+    async def disconnected():
+        while not await request.is_disconnected():
+            await asyncio.sleep(.2)
+
+    negotiation = asyncio.create_task(playback_viewers.create_answer(go2, session, offer.sdp))
+    gone = asyncio.create_task(disconnected())
+    answer = None
+    try:
+        done, _ = await asyncio.wait({negotiation, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if gone in done:
+            raise HTTPException(status_code=499, detail='video_request_closed')
+        answer = negotiation.result()
+        if not session_is_active(session) or await request.is_disconnected():
+            await playback_viewers.close(answer['viewer_id'], owner=session['session_id'])
+            raise HTTPException(status_code=401, detail='video_session_expired')
+        return JSONResponse(answer, headers={'Cache-Control': 'private, no-store'})
+    except PlaybackError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail='video_negotiation_timeout') from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail='video_offer_invalid') from None
+    finally:
+        gone.cancel()
+        if not negotiation.done():
+            negotiation.cancel()
+        results = await asyncio.gather(gone, negotiation, return_exceptions=True)
+        # A cancelled/disconnected requester can lose an already-built answer.
+        # Never leave that viewer waiting for an ICE connection that cannot come.
+        result = results[1]
+        if answer is None and isinstance(result, dict) and result.get('viewer_id'):
+            await playback_viewers.close(result['viewer_id'], owner=session['session_id'])
+
+
+@router.delete('/video/viewers/{viewer_id}')
+async def go2_video_close(viewer_id: str, session: dict = Depends(require_csrf)):
+    try:
+        await playback_viewers.close(viewer_id, owner=session['session_id'])
+    except PlaybackError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return Response(status_code=204)
+
+
 @router.get("/video")
 async def go2_video(context=Depends(require_authenticated_read)):
     if not go2.is_connected:
@@ -324,7 +388,7 @@ async def go2_video_snapshot(preview: bool = False, context=Depends(require_auth
     """Fresh JPEG fallback; preview uses the shared, smaller display image."""
     if not go2.is_connected:
         raise HTTPException(status_code=503, detail="Go2 未连接")
-    snapshot = go2.live_frame_snapshot(preview=preview)
+    snapshot = await go2.frame_snapshot(preview=preview)
     if snapshot is None:
         raise HTTPException(status_code=503, detail="暂无新鲜画面")
     frame, metadata = snapshot
@@ -796,7 +860,7 @@ async def go2_mind_last_decision(context=Depends(require_authenticated_read)):
 @router.get("/vision")
 async def go2_vision_latest(context=Depends(require_authenticated_read)):
     """返回最近一次 OpenCV 检测的结构化结果。"""
-    frame, _ = vision_loop.latest_frame_pair()
+    frame = vision_loop.latest_frame_metadata()
     if frame is None:
         raise HTTPException(status_code=503, detail="暂无检测数据，请确认 Go2 已连接")
     return frame
@@ -1128,6 +1192,7 @@ async def cleanup_go2_session(
 def cleanup_session_resources(session_id: str) -> dict:
     """Idempotently release only resources owned by one trusted session."""
     from cloud.go2.navigation.navigator import navigator
+    playback_viewers.close_owner_soon(session_id)
 
     lease = control_lease.snapshot()
     owns_motion = lease is not None and lease.owner_session_id == session_id
@@ -1240,7 +1305,7 @@ async def capture_rgb_lidar_target(target: str, context=Depends(require_admin_re
         raise HTTPException(status_code=400, detail="请提供画面中的目标描述")
     if not go2.is_connected:
         raise HTTPException(status_code=503, detail="Go2 未连接")
-    captured = go2.latest_frame_snapshot()
+    captured = await go2.frame_snapshot()
     voxel = go2.voxel_raw
     voxel_received_at = go2.voxel_received_at
     if captured is None or voxel is None:

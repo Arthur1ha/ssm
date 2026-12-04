@@ -97,7 +97,9 @@ assert.deepEqual(JSON.parse(JSON.stringify(bodySelection)),{variant:postureEvent
   'Crouch-to-stand is one action value in the same observation.');
 const bodyMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:postureEvent,
   value:{params:{posture:'crouch_to_stand'}}}));
-assert.match(bodyMarkup,/aria-label="动作"/);
+assert.match(bodyMarkup,/姿态识别/);
+assert.match(bodyMarkup,/aria-label="姿态"/);
+assert.doesNotMatch(bodyMarkup,/动作识别/);
 assert.match(bodyMarkup,/<option value="crouch_to_stand" selected="">蹲后站起<\/option>/);
 assert.doesNotMatch(bodyMarkup,/behavior-material__variant|data-field="from"|data-field="to"|原动作|新动作|原姿态/);
 const eventLabel=(event,where)=>context.window.behaviorTransitionEventLabel(event,{trigger:{event_id:event.id,where}},{});
@@ -126,6 +128,28 @@ const sharedCard=BehaviorCapabilityCard({item:sharedEvent,value:sourceValue,onCh
 React.Children.toArray(sharedCard.props.children).find(child=>child.type===BehaviorParameterFields).props.onChange('params.b',128);
 assert.equal(sharedUpdate.params.params.b,128);
 assert.equal(sharedUpdate.params.source_unit_id,'lamp');
+const colorMatching={version:1,colors:[{id:'red',label:'红色',swatch:'#ff0000'},
+  {id:'blue',label:'蓝色',swatch:'#0000ff'}]};
+const categoryEvent={...sharedEvent,colorMatching};
+const categoryMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:categoryEvent,
+  value:{params:{source_unit_id:'lamp',action:'BLINK',color:'red'}}}));
+assert.match(categoryMarkup,/aria-label="颜色"/);
+assert.match(categoryMarkup,/<option value="red" selected="">红色<\/option>/);
+assert.match(categoryMarkup,/behavior-event-color/);
+assert.doesNotMatch(categoryMarkup,/data-field="params\.[rgb]"/,'New action conditions use named colors instead of RGB inputs.');
+const legacyMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:categoryEvent,value:sourceValue}));
+assert.match(legacyMarkup,/原精确颜色/);
+assert.doesNotMatch(legacyMarkup,/data-field="params\.[rgb]"/,'Legacy RGB is preserved without requiring numeric editing.');
+const categoryCard=BehaviorCapabilityCard({item:categoryEvent,value:sourceValue,onChange:value=>{sharedUpdate=value;}});
+React.Children.toArray(categoryCard.props.children).find(child=>child.type===BehaviorParameterFields).props.onChange('color','blue');
+assert.deepEqual(sharedUpdate.params,{source_unit_id:'lamp',action:'BLINK',color:'blue'});
+const parameterColorEvent={...categoryEvent,id:'device.parameter_changed',sources:[{
+  unit_id:'lamp',name:'智能灯',parameters:{color:{channels:['r','g','b'],minimum:0,maximum:255}}}]};
+const parameterMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:parameterColorEvent,
+  value:{params:{source_unit_id:'lamp',parameter:'color',color:'blue'}}}));
+assert.match(parameterMarkup,/<option value="blue" selected="">蓝色<\/option>/);
+assert.doesNotMatch(parameterMarkup,/data-field="[rgb]"/);
+assert.equal(eventLabel(parameterColorEvent,{source_unit_id:'lamp',parameter:'color',color:'red'}),'智能灯变红');
 const messageItem={...sharedEvent,id:'peer.message',label:'收到消息'};
 const messageMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:messageItem,
   value:{params:{source_unit_id:'lamp'},situation:'希望我提醒'}}));

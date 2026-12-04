@@ -51,9 +51,11 @@ Go2 的 `states` 仅声明实际姿态和动作，不声明 `unknown` 或“姿�
 
 ## Go2 视觉入口与观察通路
 
-Go2 相机采集层的 `latest_frame_snapshot()` 是原帧入口，提供原始 JPEG、`frame_id`、`captured_at`、连接会话及采集时定位元数据。视频预览使用独立缩小图，不替代观察和定位的原帧。后台观察与主动工具共用这个来源，不新增采集循环或模型决策运行时。
+Go2 相机采集层只有一个 WebRTC 轨道接收器，`latest_frame_sample()` 返回同一 `FrameSample` 原视频帧及元数据，最多缓存三帧。`latest_video_snapshot()`／`wait_for_video_frame()` 供连续播放使用，不经过 JPEG；`FrameSample.image()` 惰性共享原分辨率只读 BGR，`jpeg(preview=...)` 按输出规格缓存图片，异步业务统一通过 `frame_snapshot()` 或线程适配取得 JPEG。`latest_frame_snapshot()`／`live_frame_snapshot()` 保留同步图片适配，未缓存时须在线程调用。图像转换任务有界、同帧同规格合并，取消一个消费者不取消其他消费者的转换；退役连接迟到结果不能覆盖新会话。帧身份包括 `frame_id`、连接会话、原始尺寸和定位元数据；兼容字段 `captured_at` 标记接收时刻，`timestamp_source=receiver` 明确其来源，可取得时保留 `source_pts/source_time_base`，不能把本地帧年龄当作相机到屏幕端到端延迟。后台观察与主动工具共用这个来源，不新增采集循环或模型决策运行时。
 
-后台 `VisionLoop` 约每秒采样一次新鲜原帧，先按连接会话和原始帧号去重，再直接分发给物体观察消费者，以及人／人脸检测分支。物体观察不依赖人物检测结果，人物检测失败不阻断该原帧的物体观察。所有消费者保留实际分析帧的身份与采集时间，失败、停流、断连或迟到结果不能刷新已有事实。
+浏览器通过 `GET /api/go2/video/config` 取得播放 ICE 配置，再以 Cookie＋CSRF `POST /api/go2/video/offer` 提交单个 `recvonly` 视频 offer；返回 `{sdp,type:"answer",viewer_id}`，离开时同样认证 `DELETE /api/go2/video/viewers/{viewer_id}`。服务端拒绝上传媒体、音频或 data channel，信令不创建用户目标、不调用物理执行器。每会话最多两个、全局最多四个播放器，协商、未连接等待和关闭均有界；断流、源连接代次变化、会话失效及请求取消释放对应 peer，旧会话清理不影响新连接。默认连续播放上限 640 像素宽／24 帧每秒，播放时间轴优先沿源视频 PTS，缺失时沿接收时刻；每个编码器使用独立输出帧和重整上下文，不能修改共享原帧。此播放分支由 aiortc 编码传输，不承诺编码流透传或真机帧率。浏览器首帧超时、播放停滞或媒体网络不可达时降级原 MJPEG／快照并定期重试；隐藏、卸载和断连清理本地与服务端资源。公网媒体需可达 ICE 地址或专用 TURN，HTTP Tunnel 只承载同源信令。
+
+后台 `VisionLoop` 以 0.2 秒软件目标间隔采样新鲜原帧，先按连接会话和原始帧号去重，物体观察分发独立于本地推理。人／人脸和手势／姿态共用一个串行检测任务与一个最新待处理槽；检测忙时淘汰旧待处理样本，不把等待和推理耗时叠加到原帧采样周期，不并发使用非线程安全检测器。物体观察不依赖人物检测结果，人物检测失败不阻断该原帧的物体观察。所有消费者保留实际分析帧的身份与原时间，失败、停流、断连或迟到结果不能刷新已有事实；停止或重连使旧结果失效，但不假定取消等待已经结束原生推理。
 
 人／人脸分支对每个准入的新采样运行 OpenCV，静态画面同样检测，不经过画面变化门控。人物身份与物体观察从同一批已确认、启用、允许自主触发且匹配当前能力的视觉教导提取需求；物体分支以画面差分和请求预算减少后台视觉模型调用，没有重新分析的原帧不刷新物体事实。仅存在有效“看到主人／陌生人”教导时，人物检测才按人脸条件、复核间隔及可用性继续请求专用身份服务；仅有“看到人”或物品教导时不请求后台身份比对。主动身份工具不依赖已保存教导，检测到人脸不表示身份或互动意图。
 
@@ -136,7 +138,7 @@ Card 固定声明通用 `vision.target_presence`，教导使用 `trigger:{event_
 | 类型 | 必填字段 | 派发 |
 | --- | --- | --- |
 | `connection` | `status_endpoint`、`connect_action`、`disconnect_action` | 状态读取同源端点，动作走命令 API |
-| `video` | 同源 `endpoint` | 优先读取同源 MJPEG 流，失败时回退到 `endpoint/snapshot?preview=true` 轻量快照；隐藏、断连或卸载时取消读取 |
+| `video` | 同源 `endpoint` | 优先通过同源信令建立只读 WebRTC，用原生 video 播放；失败时降级 MJPEG／`endpoint/snapshot?preview=true`，定期重试；隐藏、断连或卸载时释放播放器与服务端会话 |
 | `map` | 同源 `endpoint` | 同源地图图像 |
 
 灯光颜色与亮度在白板转换参数中编辑，持续移动由原生 `velocity_control` 转换提供；不再声明旧调色板或摇杆 widget。`connection` 即使声明 `visible=false` 仍挂载自动连接逻辑，隐藏不等于停用。
@@ -165,13 +167,15 @@ Go2 使用原生 `StopMove(1003)` 停止实际运动，云端任务通过原任�
 
 灯的 `sensor.sound_detected` 与 `sensor.light_changed` 均可启动常亮、关灯、闪烁及其有序教导。光线条件为 `where:{level:"BRIGHT|NORMAL|DIM|DARK"}` 中的一个真实分档，来自边缘已消抖的光线变化事件；声音为 `where:{detected:true}`。状态心跳、重连基线和进入自主模式本身不产生新的感知触发。已消费的光线教导不再因同次变化的自主平滑延迟而追加一次普通调光。
 
-Go2 的 MediaPipe 感知由自身摄像头的原采样入口提供，PWA 在「本机感知」展示「手势识别」与「动作识别」。`vision.hand_gesture` 要求 `where:{gesture}`，枚举为 `Closed_Fist`、`Open_Palm`、`Pointing_Up`、`Thumb_Up`、`Thumb_Down`、`Victory`、`ILoveYou`。`vision.body_posture` 要求 `where:{posture}`，枚举为 `standing`、`crouching`、`one_hand_raised`、`both_hands_raised`、`arms_extended`、`crouch_to_stand`，界面统一通过一个「动作」选择器编辑。「蹲后站起」是 `posture:"crouch_to_stand"` 这一完整动作，不拆成原动作／新动作或独立事件类型。身体与手臂维度独立，可在同一帧分别成立；蹲后站起仍要求连续下蹲、站起证据，单独观测到站立不证明完成该动作。参数必须与 Card 的确切 schema 一致，不支持额外字段或未声明动作。
+Go2 的 MediaPipe 感知由自身摄像头的原采样入口提供，PWA 在「本机感知」展示「手势识别」与「姿态识别」。`vision.hand_gesture` 要求 `where:{gesture}`，枚举为 `Closed_Fist`、`Open_Palm`、`Pointing_Up`、`Thumb_Up`、`Thumb_Down`、`Victory`、`ILoveYou`。`vision.body_posture` 要求 `where:{posture}`，枚举为 `standing`、`crouching`、`one_hand_raised`、`both_hands_raised`、`arms_extended`、`crouch_to_stand`，界面直接通过一个「姿态」选择器编辑具体姿态或完整动作，不另设「姿态」类别下拉框。「蹲后站起」是 `posture:"crouch_to_stand"` 这一完整动作，不拆成原动作／新动作或独立事件类型。身体与手臂维度独立，可在同一帧分别成立；蹲后站起仍要求连续下蹲、站起证据，单独观测到站立不证明完成该动作。参数必须与 Card 的确切 schema 一致，不支持额外字段或未声明动作。
 
 新增观察至少由两个不同的新鲜采样帧确认，持续动作只产生一次触发，明确不同手形或对应维度的不同姿态才能重新触发。低置信度、未检出、关节不可见和推理失败为未知，不合成站立、身份或动作解除；连续性失效不推断蹲起。事件保留原采集时间、`camera_session_id`、`source_frame_id` 和当前目标代次，重复源帧、旧连接、过期或跨目标迟到结果不能启动教导。人体动作不写入机器狗 `body_state`，人体关键点不作为机器人导航坐标，手势不授予身份或权限。执行仍由原 Go2 教导 Graph 复核确切教导版本、身体反馈、目标代次和租约。
 
 Card 的新增观察按本地模型实际加载情况投影 `available` / `unavailable_reason`，未就绪时不得宣称识别可用。这些健康字段不进入执行能力指纹；事件 ID、参数 schema、枚举及转换许可仍进入指纹。兼容旧指纹仅授权其原有事件和转换，不授权新手势/动作条件，也不批量改写已有教导。
 
-跨设备教导复用已有空间 Card、共享状态与上下文，不维护第二套设备状态。目录增加 `event_sources`，只投影同空间来源的身份、状态字段及枚举、输出参数范围和有真实反馈入口的动作阶段；名称、在线状态与来源选项不进入执行能力哈希。事件仍使用原 `trigger:{event_id,where}`，其中 `where.source_unit_id` 明确绑定来源。支持 `device.state_changed`（`state_field/value`）、`device.parameter_changed`（`parameter=color` 与完整 `r/g/b`，或 `parameter=brightness` 与 `brightness`）、`device.action_started` / `device.action_completed`（`action` 及可选 `params` 业务参数过滤）、`peer.message`（原始普通消息，开放情境保存在 `situation`）。不同颜色、次数等参数分别匹配；来源、状态及动作须经当前来源 Card 校验。原转换权限的可证明增量扩展保留旧指纹兼容，旧指纹不能授权后来新增的事件条件，已有记录不批量改写或自动重新确认。
+跨设备教导复用已有空间 Card、共享状态与上下文，不维护第二套设备状态。目录增加 `event_sources`，只投影同空间来源的身份、状态字段及枚举、输出参数范围和有真实反馈入口的动作阶段；名称、在线状态与来源选项不进入执行能力哈希。事件仍使用原 `trigger:{event_id,where}`，其中 `where.source_unit_id` 明确绑定来源。支持 `device.state_changed`（`state_field/value`）、`device.parameter_changed`（`parameter=color` 与颜色类别 `color`，或 `parameter=brightness` 与 `brightness`）、`device.action_started` / `device.action_completed`（`action`、可选颜色类别 `color` 及可选 `params` 业务参数过滤）、`peer.message`（原始普通消息，开放情境保存在 `situation`）。不同颜色、次数等参数分别匹配；来源、状态及动作须经当前来源 Card 校验。原转换权限的可证明增量扩展保留旧指纹兼容，旧指纹不能授权后来新增的事件条件，已有记录不批量改写或自动重新确认。
+
+同伴颜色条件示例：`where:{source_unit_id:"lamp",parameter:"color",color:"red"}`；动作事件使用 `where:{source_unit_id:"lamp",action:"BLINK",color:"red",params:{count:3}}`。目录 `color_matching` 统一声明版本、色块、中文名称和 HSV 范围，并进入执行能力哈希。v1 提供红、橙、黄、绿、青、蓝、紫、白：饱和度低于 20% 归为白；其余色相采用左闭右开区间，红为 `[345,360)∪[0,15)`，橙 `[15,45)`，黄 `[45,75)`，绿 `[75,165)`，青 `[165,195)`，蓝 `[195,255)`，紫 `[255,345)`。全黑、缺失、越界或非整数 RGB 不证明任何颜色，匹配不限制 V 或独立亮度。颜色只能从原参数事件的真实 RGB，或原动作事件 `values.params` 的有效 RGB 派生，事件自称的 `color` 不能替代证据；动作必须在当前来源 Card 声明完整 RGB 能力。`where.color` 不与同一条件的精确 RGB 混用，次数和亮度过滤仍逐项匹配。设备协议、控制动作、画板和独立 `brightness` 保持 RGB 链路；类别不是物理控制参数。存量完整 RGB 参数条件及动作 `params` 精确过滤继续按原值匹配，不自动分类、不改写记录；PWA 显示“原精确颜色”，主动选择类别后才在草案中移除原 RGB。旧能力指纹可继续授权原精确规则，不能授权新增的类别条件。
 
 状态／参数事件仅从注册表已接受的实时前后快照派生；retained、首次同步、新连接基线、等版本心跳与退役连接的迟到状态不启动教导。动作事件绑定原请求及其真实反馈，受理与发送成功不表示已经开始或完成；未提供阶段反馈的技能不作为该阶段来源。灯状态以原 `task_id` 关联已有物理任务账本，旧固件缺少该关联时只显示状态，不据此启动状态／参数联动；带原任务 ID 的已验证动作回执仍可作为动作事件来源。
 
@@ -179,7 +183,7 @@ Card 的新增观察按本地模型实际加载情况投影 `available` / `unava
 
 每份教导仍归执行设备所有，并进入其既有 Graph／有序教导工作流。灯保留自主模式、用户让位与游戏占用门禁；Go2 保留连接、真实身体反馈、任务占用、目标代次和租约门禁，不为联动启动探索或改变模式。同伴消息只在原会话 Graph 内选择适用教导，不另投递一次感知教导；回复、游戏协议和传输回执不成为新的普通消息触发。原事件在准入时绑定，准入后的步骤不要求触发状态持续成立；每步仍复核原教导版本及来源契约。
 
-事件保留来源时间、原请求、目标代次及因果关联。同一自动联动链再次要求同一设备执行相同动作和相同有效业务参数时，阻止重复派发，保留已发生结果；不同参数不视为相同效果，教导内用户明确编排的重复步骤不因此合并。独立的新用户请求或新感知形成新的触发。事件栏沿用原紧凑卡片、配色和内联参数控件，用小标题和间距区分用户触发、本机感知、同伴事件、系统事件；本机反馈连线仍只作状态展示，不变成可派发的控制动作。
+事件保留来源时间、原请求、目标代次及因果关联。同一自动联动链再次要求同一设备执行相同动作和相同有效业务参数时，阻止重复派发，保留已发生结果；不同参数不视为相同效果，教导内用户明确编排的重复步骤不因此合并。独立的新用户请求或新感知形成新的触发。事件栏沿用原紧凑卡片、配色和内联参数控件，用小标题和间距区分用户触发、本机感知、同伴事件、系统事件；本机反馈连线仍只作状态展示，不变成可派发的控制动作。设备能力栏的状态、事件、动作和技能仅显示名称、参数控件及必要的简短可用状态，不常驻展示“动作需要填写”“参数需要填写”或定时器操作说明；实际不可用原因保留在状态提示中，保存和执行仍按原定义校验。
 
 ### 服务端定时事件
 

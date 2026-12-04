@@ -10,6 +10,19 @@ import pytest
 from cloud.go2.perception.scene_change import SceneChangeGate
 
 
+def test_decoded_read_only_image_uses_the_same_change_gate_without_jpeg():
+    image = np.zeros((120, 160, 3), dtype=np.uint8)
+    image.setflags(write=False)
+    gate = SceneChangeGate()
+    initial = gate.observe(image, frame_id=1)
+    assert initial.changed and gate.mark_analyzed(initial.token)
+    assert not gate.observe(image, frame_id=2).changed
+    changed = image.copy()
+    changed[30:70, 40:80] = 255
+    gate.observe(changed, frame_id=3)
+    assert gate.observe(changed, frame_id=4).changed
+
+
 def jpeg(image):
     ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 95])
     assert ok

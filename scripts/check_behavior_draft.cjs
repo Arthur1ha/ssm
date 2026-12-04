@@ -38,6 +38,8 @@ const sourceWhere={source_unit_id:lampSource.unit_id,action:'BLINK',params:{r:0,
 const sourceFields=B.eventSpec(sharedAction,sourceWhere);
 assert.equal(sourceFields.schema.properties.action['x-enum-labels'].BLINK,'闪烁');
 assert.equal(sourceFields.schema.properties['params.r'].maximum,255);
+assert.equal(sourceFields.schema.properties['params.r'].readOnly,true,'Legacy RGB is retained without exposing numeric color inputs.');
+assert.equal(sourceFields.schema.properties.color.emptyLabel,'原精确颜色');
 assert.equal(B.eventValues(sharedAction,sourceWhere)['params.b'],255);
 assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'params.b',128),
   {...sourceWhere,params:{r:0,g:0,b:128,count:3}},'Editing event parameters preserves the nested saved condition.');
@@ -45,6 +47,29 @@ assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'source_unit_id','
   {source_unit_id:'replacement'},'Changing source clears obsolete source-specific conditions.');
 assert.deepEqual(B.updateEventParams(sharedAction,sourceWhere,'action','TURN_OFF'),
   {source_unit_id:lampSource.unit_id,action:'TURN_OFF'},'Changing action clears obsolete RGB/count conditions.');
+const categoryWhere=B.updateEventParams(sharedAction,sourceWhere,'color','red');
+assert.deepEqual(categoryWhere,{source_unit_id:lampSource.unit_id,action:'BLINK',color:'red',params:{count:3}},
+  'Choosing a category replaces exact RGB atomically and keeps unrelated filters.');
+assert.deepEqual(sourceWhere.params,{r:0,g:0,b:255,count:3},'Opening or editing never mutates a saved legacy rule.');
+assert.deepEqual(B.eventSpec(sharedAction,categoryWhere).schema.properties.color.enum,
+  catalog.color_matching.colors.map(item=>item.id),'Color choices come from the server matching contract.');
+assert.deepEqual(B.updateEventParams(sharedAction,categoryWhere,'action','TURN_OFF'),
+  {source_unit_id:lampSource.unit_id,action:'TURN_OFF'});
+assert(!B.eventSpec(sharedAction,{source_unit_id:lampSource.unit_id,action:'TURN_OFF'}).schema.properties.color,
+  'Only actions with actual RGB parameters offer color filtering.');
+const parameterEvent=items.events.find(item=>item.id==='device.parameter_changed');
+const parameterWhere=B.eventDefaults(parameterEvent);
+assert.deepEqual(parameterWhere,{source_unit_id:lampSource.unit_id,parameter:'color',color:'red'});
+const legacyParameter={source_unit_id:lampSource.unit_id,parameter:'color',r:0,g:0,b:255};
+assert.deepEqual(B.eventSelection(parameterEvent,legacyParameter),legacyParameter,'Legacy exact RGB is not silently categorized.');
+assert.deepEqual(B.updateEventParams(parameterEvent,legacyParameter,'color','blue'),
+  {source_unit_id:lampSource.unit_id,parameter:'color',color:'blue'});
+assert.deepEqual(B.updateEventParams(parameterEvent,parameterWhere,'parameter','brightness'),
+  {source_unit_id:lampSource.unit_id,parameter:'brightness'});
+const coloredAction=B.setTrigger(B.definitionFor([B.stepFor(catalog.transitions.find(edge=>edge.action==='Hello'))]),sharedAction,categoryWhere,catalog);
+assert.deepEqual(B.definitionIssues(coloredAction,catalog),[]);
+const coloredGraph=B.graphFromRecord(card,catalog,{name:'红灯问候',definition:coloredAction});
+assert.deepEqual(coloredGraph.edges[0].definition.trigger,coloredAction.trigger,'Save/reload retains category and action filters.');
 assert.equal(B.eventSpec(items.events.find(item=>item.id==='device.state_changed'),
   {source_unit_id:lampSource.unit_id,state_field:'ism'}).schema.properties.value['x-enum-labels'].OFF,'熄灭');
 const groups=[...items.actions,...items.skills].flatMap(group=>group.variants || [group]);
@@ -167,7 +192,7 @@ assert(handGesture,'The Card-derived event shelf exposes gesture recognition.');
 assert.deepEqual(handGesture.schema.properties.gesture.enum,
   ['Closed_Fist','Open_Palm','Pointing_Up','Thumb_Up','Thumb_Down','Victory','ILoveYou']);
 const bodyRecognition=items.eventCards.find(item=>item.id==='vision.body_posture');
-assert.equal(bodyRecognition.label,'动作识别');
+assert.equal(bodyRecognition.label,'姿态识别');
 assert.equal(bodyRecognition.variants,undefined,'All body actions use a single condition selector.');
 assert.deepEqual(bodyRecognition.schema.properties.posture.enum,
   ['standing','crouching','one_hand_raised','both_hands_raised','arms_extended','crouch_to_stand']);

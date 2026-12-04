@@ -88,10 +88,17 @@ class SceneChangeGate:
             self._recent.clear()
             self._consecutive = 0
 
-    def _prepare(self, jpeg: bytes) -> np.ndarray:
-        if not isinstance(jpeg, bytes) or not jpeg:
+    def _prepare(self, source: bytes | np.ndarray) -> np.ndarray:
+        if isinstance(source, np.ndarray):
+            if (source.dtype != np.uint8 or source.size == 0
+                    or source.ndim not in (2, 3)
+                    or source.ndim == 3 and source.shape[2] != 3):
+                raise ValueError('invalid_scene_image')
+            image = source if source.ndim == 2 else cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+        elif isinstance(source, bytes) and source:
+            image = cv2.imdecode(np.frombuffer(source, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        else:
             raise ValueError('invalid_scene_image')
-        image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
         if image is None:
             raise ValueError('invalid_scene_image')
         image = cv2.resize(image, self._size, interpolation=cv2.INTER_AREA)
@@ -112,7 +119,7 @@ class SceneChangeGate:
                                     normalize=True, borderType=cv2.BORDER_CONSTANT).max())
         return fraction >= self._global_threshold or local >= self._local_threshold, fraction, local
 
-    def observe(self, jpeg: bytes, *, frame_id: Hashable | None = None) -> SceneChangeObservation:
+    def observe(self, jpeg: bytes | np.ndarray, *, frame_id: Hashable | None = None) -> SceneChangeObservation:
         """Inspect one sample; duplicate provided identities cannot confirm twice.
 
         Local sequence numbers record admission order only. Camera frame IDs

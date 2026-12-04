@@ -126,7 +126,7 @@ async def record_navigation(robot, duration_s: float, *, root: Path | None = Non
                 break
             now = time.monotonic()
             enqueue('odom', robot._odom_count, {'received_at': robot.odom_received_at, 'pose': robot.odom})
-            captured = robot.latest_frame_snapshot()
+            captured = await asyncio.to_thread(robot.latest_frame_snapshot)
             if captured:
                 jpeg, frame = captured
                 enqueue('video', frame['frame_id'], {'frame': frame}, jpeg)

@@ -117,9 +117,10 @@
         const schema=copy(event.params_schema || {type:'object',properties:Object.fromEntries(Object.entries(event.fields || {}).map(([key,type])=>[key,{type}])),required:Object.keys(event.fields || {})});
         for(const [key,field] of Object.entries(schema.properties || {}))if(field.type==='boolean' && ['detected','recognized'].includes(key))field.readOnly=true;
         const visualLabels={'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
-          'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品'};
+          'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品',
+          'vision.body_posture':'姿态识别'};
         return {...copy(event),kind:'event',label:visualLabels[event.id] || event.name || event.id,schema,
-          sources:copy(catalog?.event_sources || []),
+          sources:copy(catalog?.event_sources || []),colorMatching:copy(catalog?.color_matching || null),
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
@@ -187,6 +188,11 @@
         (typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:item.unit_id,name:item.name}):item.name || item.unit_id)
           +(item.online===false?'（离线）':'')]))}};
     const required=['source_unit_id'],dependentRequired={};
+    const colors=event.colorMatching?.colors || [];
+    const colorSpec=legacy=>({type:'string',title:'颜色',format:'color-category',enum:colors.map(item=>item.id),
+      'x-enum-labels':Object.fromEntries(colors.map(item=>[item.id,item.label])),
+      'x-enum-colors':Object.fromEntries(colors.map(item=>[item.id,item.swatch])),
+      emptyLabel:legacy?'原精确颜色':'不限颜色'});
     if(source && event.id==='device.state_changed') {
       const fields=source.state_fields || {};
       properties.state_field={type:'string',title:'状态类型',enum:Object.keys(fields),
@@ -199,8 +205,15 @@
       properties.parameter={type:'string',title:'参数',enum:Object.keys(parameters),
         'x-enum-labels':{color:'颜色',brightness:'亮度'}};
       required.push('parameter');
-      if(where.parameter==='color' && parameters.color)for(const key of ['r','g','b']) {
-        properties[key]={type:'integer',title:({r:'红色',g:'绿色',b:'蓝色'})[key],minimum:0,maximum:255};required.push(key);
+      if(where.parameter==='color' && parameters.color) {
+        const legacy=['r','g','b'].some(key=>where[key]!==undefined);
+        if(colors.length) {
+          properties.color=colorSpec(legacy);
+          if(!legacy)required.push('color');
+        }
+        if(legacy || !colors.length)for(const key of ['r','g','b']) {
+          properties[key]={type:'integer',title:({r:'红色',g:'绿色',b:'蓝色'})[key],minimum:0,maximum:255,readOnly:!!colors.length};required.push(key);
+        }
       }
       if(where.parameter==='brightness' && parameters.brightness) {
         properties.brightness={type:'integer',title:'亮度',...copy(parameters.brightness)};required.push('brightness');
@@ -211,8 +224,12 @@
         'x-enum-labels':Object.fromEntries(actions.map(item=>[item.action,item.label || item.action]))};
       required.push('action');
       const action=actions.find(item=>item.action===where.action),schema=action?.params_schema || {};
+      const lighting=colors.length && ['r','g','b'].every(key=>key in (schema.properties || {}));
+      const legacy=['r','g','b'].some(key=>where.params?.[key]!==undefined);
+      if(lighting)properties.color=colorSpec(legacy);
       for(const [key,spec] of Object.entries(schema.properties || {}))if(!spec.readOnly && spec.const===undefined)
-        properties['params.'+key]={...copy(spec),title:spec.title || ({r:'红色',g:'绿色',b:'蓝色',count:'次数',brightness:'亮度'})[key] || key};
+        properties['params.'+key]={...copy(spec),readOnly:!!lighting && ['r','g','b'].includes(key),
+          title:spec.title || ({r:'红色',g:'绿色',b:'蓝色',count:'次数',brightness:'亮度'})[key] || key};
       for(const [key,values] of Object.entries(schema.dependentRequired || {}))dependentRequired['params.'+key]=values.map(value=>'params.'+value);
     }
     return {...event,schema:{type:'object',properties,required,dependentRequired,additionalProperties:false},
@@ -228,8 +245,12 @@
     if(event?.id==='system.timer' && key==='kind')updated={timezone:updated.timezone || 'Asia/Shanghai'};
     if(key==='source_unit_id')updated={};
     if(key==='state_field')delete updated.value;
-    if(key==='action')delete updated.params;
-    if(key==='parameter')for(const field of ['r','g','b','brightness'])delete updated[field];
+    if(key==='action'){delete updated.params;delete updated.color;}
+    if(key==='parameter')for(const field of ['r','g','b','brightness','color'])delete updated[field];
+    if(key==='color' && value!==undefined) {
+      for(const field of ['r','g','b']){delete updated[field];if(updated.params)delete updated.params[field];}
+      if(updated.params && !Object.keys(updated.params).length)delete updated.params;
+    }
     if(key.startsWith('params.')) {
       updated.params ||= {};
       if(value===undefined)delete updated.params[key.slice(7)];else updated.params[key.slice(7)]=value;
@@ -483,7 +504,7 @@
       if (!event) issues.push('触发事件已变化，请重新选择。');
       else {
         const declaredSchema = event.params_schema || {properties: Object.fromEntries(Object.entries(event.fields || {}).map(([key, type]) => [key, {type}])), required: Object.keys(event.fields || {})};
-        const projected=eventSpec({...event,schema:declaredSchema,sources:catalog?.event_sources || []},definition.trigger.where);
+        const projected=eventSpec({...event,schema:declaredSchema,sources:catalog?.event_sources || [],colorMatching:catalog?.color_matching},definition.trigger.where);
         issues.push(...parameterIssues(projected.schema,eventValues(event,definition.trigger.where || {}),{},'事件：'));
       }
     }

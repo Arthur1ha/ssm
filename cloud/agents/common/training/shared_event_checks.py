@@ -7,6 +7,7 @@ import time
 import pytest
 
 from cloud.agents.common.training.catalog import catalog_for, capability_matches
+from cloud.agents.common.training.colors import COLOR_MATCHING, color_category
 from cloud.agents.common.training.events import (
     SHARED_EVENT_IDS, current_training_event, effective_action_params,
     event_cause, event_matches, repeated_event_effect, training_event_scope,
@@ -124,6 +125,121 @@ def test_actual_source_state_and_whole_color_filters(contract):
     ]:
         definition['trigger'] = trigger
         assert validate_definition(definition, catalog)['trigger'] == trigger
+
+
+@pytest.mark.parametrize('rgb,expected', [
+    ((255, 0, 0), 'red'), ((255, 30, 20), 'red'), ((120, 10, 5), 'red'),
+    ((255, 0, 30), 'red'), ((255, 100, 0), 'orange'), ((255, 255, 0), 'yellow'),
+    ((0, 255, 0), 'green'), ((0, 255, 255), 'cyan'), ((0, 0, 255), 'blue'),
+    ((255, 0, 255), 'purple'), ((255, 240, 240), 'white'), ((1, 1, 1), 'white'),
+    ((0, 0, 0), None), ((True, 0, 0), None), ((256, 0, 0), None), ((1.0, 0, 0), None),
+    ((-1, 0, 0), None),
+])
+def test_color_categories_ignore_value_but_require_valid_rgb(rgb, expected):
+    assert color_category(dict(zip(('r', 'g', 'b'), rgb))) == expected
+
+
+def test_color_boundaries_are_unambiguous_and_wrap_red():
+    from colorsys import hsv_to_rgb
+    # All boundaries in this contract are exactly representable in 8-bit RGB.
+    for hue, expected in [(0, 'red'), (15, 'orange'), (45, 'yellow'), (75, 'green'),
+                          (165, 'cyan'), (195, 'blue'), (255, 'purple'), (345, 'red')]:
+        rgb = dict(zip(('r', 'g', 'b'), (round(value * 252) for value in hsv_to_rgb(hue / 360, 1, 1))))
+        assert color_category(rgb) == expected
+    assert color_category({'r': 255, 'g': 204, 'b': 204}) == 'red'
+    assert color_category({'r': 255, 'g': 205, 'b': 205}) == 'white'
+    assert color_category({'r': 255, 'g': 0}) is None
+
+
+@pytest.mark.parametrize('event_id', ['device.parameter_changed', 'device.action_started', 'device.action_completed'])
+def test_color_category_filters_use_original_rgb_with_other_filters(contract, event_id):
+    _, _, catalog, definition = contract
+    where = {'source_unit_id': 'other_lamp', 'color': 'red'}
+    rgb = {'r': 120, 'g': 10, 'b': 5}
+    if event_id == 'device.parameter_changed':
+        where['parameter'] = 'color'
+        values = {'parameter': 'color', **rgb}
+    else:
+        where.update(action='BLINK', params={'count': 3})
+        values = {'action': 'BLINK', 'params': {**rgb, 'count': 3}}
+    definition['trigger'] = {'event_id': event_id, 'where': where}
+    checked = validate_definition(definition, catalog)
+    record = {'teaching_id': 'red-rule', 'revision': 1, 'loaded_revision': 1,
+              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': checked}
+    event = {'id': event_id, 'event_id': 'color-observed', 'source_unit_id': 'other_lamp',
+             'ts': 100, 'deadline': 105, 'values': values}
+    facts = {'state': {'ism': 'OFF'}, 'state_fresh': True}
+    assert len(training_event_candidates(event, [record], catalog, facts, now=101)) == 1
+    validate_trigger_event(checked['trigger'], event, catalog, now=101)
+    actual_rgb = values if event_id == 'device.parameter_changed' else values['params']
+    actual_rgb.update(r=255, g=30, b=20, brightness=1)
+    assert event_matches(checked['trigger'], event)
+    actual_rgb.update(r=255, g=100, b=0)
+    assert not event_matches(checked['trigger'], event)
+    actual_rgb.update(r=0, g=0, b=0, color='red')
+    assert not event_matches(checked['trigger'], event), 'A claimed category cannot replace RGB evidence'
+    actual_rgb.pop('b')
+    assert not event_matches(checked['trigger'], event)
+    if event_id != 'device.parameter_changed':
+        actual_rgb.update(r=255, g=0, b=0, count=4)
+        assert not event_matches(checked['trigger'], event), 'Other action filters still apply'
+
+
+@pytest.mark.parametrize('event_id,changes', [
+    ('device.parameter_changed', {'color': 'pink'}),
+    ('device.parameter_changed', {'color': ['red']}),
+    ('device.parameter_changed', {'r': 255, 'g': 0, 'b': 0}),
+    ('device.parameter_changed', {'brightness': 50}),
+    ('device.action_started', {'params': {'r': 255, 'g': 0, 'b': 0}}),
+    ('device.action_started', {'action': 'TURN_OFF'}),
+    ('device.action_started', {'color': 'unknown'}),
+])
+def test_category_filters_reject_ambiguous_or_unsupported_conditions(contract, event_id, changes):
+    _, _, catalog, definition = contract
+    where = {'source_unit_id': 'other_lamp', 'color': 'red',
+             **({'parameter': 'color'} if event_id == 'device.parameter_changed' else {'action': 'BLINK'}),
+             **changes}
+    definition['trigger'] = {'event_id': event_id, 'where': where}
+    with pytest.raises(ValueError):
+        validate_definition(definition, catalog)
+
+
+def test_exact_rgb_predecessor_keeps_semantics_but_cannot_grant_category_filters(contract):
+    from cloud.agents.common.training.events import LEGACY_SHARED_EVENTS
+    _, _, catalog, definition = contract
+    predecessor = {key: deepcopy(catalog[key]) for key in ('unit_id', 'transitions', 'state_fields', 'events', 'limits')}
+    old_events = {item['id']: item for item in LEGACY_SHARED_EVENTS}
+    predecessor['events'] = [deepcopy(old_events.get(item['id'], item)) for item in predecessor['events']]
+    old_hash = hashlib.sha256(json.dumps(predecessor, sort_keys=True, ensure_ascii=False,
+                                        separators=(',', ':')).encode()).hexdigest()
+    record = {'capability_hash': old_hash, 'definition': deepcopy(definition)}
+    assert old_hash in catalog['compatible_hashes']
+    assert capability_matches(record, catalog)
+    record['definition']['trigger']['where'] = {'source_unit_id': 'other_lamp', 'action': 'BLINK', 'color': 'blue'}
+    assert not capability_matches(record, catalog)
+    record['capability_hash'] = catalog['hash']
+    assert capability_matches(record, catalog)
+    assert catalog['color_matching'] == COLOR_MATCHING
+
+
+@pytest.mark.parametrize('event_id', ['device.parameter_changed', 'device.action_started'])
+@pytest.mark.parametrize('rgb,overlap', [({'r': 250, 'g': 10, 'b': 5}, True),
+                                        ({'r': 0, 'g': 0, 'b': 255}, False), ({'r': 250}, True)])
+def test_category_and_legacy_exact_rule_conflicts_are_color_sensitive(contract, event_id, rgb, overlap):
+    _, _, _, definition = contract
+    category = {'source_unit_id': 'other_lamp', 'color': 'red'}
+    exact = {'source_unit_id': 'other_lamp'}
+    if event_id == 'device.parameter_changed':
+        category['parameter'] = exact['parameter'] = 'color'
+        exact.update(rgb)
+    else:
+        category['action'] = exact['action'] = 'BLINK'
+        exact['params'] = rgb
+    definition['trigger'] = {'event_id': event_id, 'where': category}
+    old = deepcopy(definition)
+    old['trigger']['where'] = exact
+    assert bool(conflicts(definition, [{'teaching_id': 'old', 'desired_status': 'enabled', 'definition': old}])) == overlap
+    assert bool(conflicts(old, [{'teaching_id': 'category', 'desired_status': 'enabled', 'definition': definition}])) == overlap
 
 
 def test_external_event_uses_original_deadline_not_sensor_five_seconds(contract):

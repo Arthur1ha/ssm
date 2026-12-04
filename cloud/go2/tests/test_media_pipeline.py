@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import numpy as np
 from fastapi import HTTPException
 from PIL import Image
 
@@ -32,49 +33,59 @@ def install_frame(robot, *, age=0, session='camera-a', number=1):
 
 
 @pytest.mark.asyncio
-async def test_slow_encoding_drains_camera_and_keeps_only_latest_pending_frame(monkeypatch):
+async def test_slow_image_conversion_does_not_slow_raw_camera_or_encode_unused_frames():
     robot = camera()
     incoming = asyncio.Queue()
     started = threading.Event()
     release = threading.Event()
     encoded = []
-    def encode(frame):
-        encoded.append(frame)
-        if frame == 1:
-            started.set()
-            assert release.wait(2)
-        return str(frame).encode(), b'preview', 1280, 720
-    monkeypatch.setattr(video, '_encode_frame', encode)
+    def frame(number):
+        def image(*, format):
+            assert format == 'bgr24'
+            encoded.append(number)
+            if number == 1:
+                started.set()
+                assert release.wait(2)
+            return np.full((36, 64, 3), number, dtype=np.uint8)
+        return SimpleNamespace(width=64, height=36, to_ndarray=image)
     robot._video_task = asyncio.create_task(robot._consume_video(SimpleNamespace(recv=incoming.get)))
+    first = None
     try:
-        await incoming.put(1)
+        await incoming.put(frame(1))
+        while robot.latest_frame_sample() is None:
+            await asyncio.sleep(.001)
+        assert encoded == [], 'Receiving a frame alone cannot generate an image'
+        first = asyncio.create_task(robot.frame_snapshot())
         while not started.is_set():
             await asyncio.sleep(.001)
-        for frame in range(2, 61):
-            incoming.put_nowait(frame)
+        for number in range(2, 61):
+            incoming.put_nowait(frame(number))
         for _ in range(500):
             if incoming.empty():
                 break
             await asyncio.sleep(.001)
         assert incoming.empty(), 'camera receive must continue while JPEG encoding is blocked'
-        assert robot._video_dropped_frames >= 58
+        assert robot._latest_frame_meta['frame_id'] == 60
+        assert len(robot._frame_samples) == video.FRAME_CACHE_SIZE
+        assert robot.latest_video_snapshot()[0].width == 64
         release.set()
-        for _ in range(500):
-            if robot._latest_frame == b'60':
-                break
-            await asyncio.sleep(.001)
+        old = await first
+        newest = await robot.frame_snapshot()
+        assert old[1]['frame_id'] == 1 and newest[1]['frame_id'] == 60
         assert encoded == [1, 60]
-        assert robot._latest_frame == b'60'
         assert robot._latest_frame_meta['pose_at_capture'] == {'x': 1, 'y': 2}
     finally:
         release.set()
         await robot._stop_video()
+        if first is not None:
+            await asyncio.gather(first, return_exceptions=True)
 
 
 def test_native_evidence_and_smaller_shared_preview_keep_separate_dimensions():
-    image = Image.new('RGB', (1280, 720), (10, 90, 120))
-    original, preview, width, height = video._encode_frame(SimpleNamespace(to_image=lambda: image))
-    assert (width, height) == (1280, 720)
+    image = np.full((720, 1280, 3), (10, 90, 120), dtype=np.uint8)
+    sample = video.FrameSample(SimpleNamespace(to_ndarray=lambda **_kwargs: image),
+                               {'frame_id': 1, 'width': 1280, 'height': 720})
+    original, preview = sample.jpeg(), sample.jpeg(preview=True)
     assert Image.open(io.BytesIO(original)).size == (1280, 720)
     assert Image.open(io.BytesIO(preview)).size == (640, 360)
     assert len(preview) < len(original)
@@ -331,18 +342,21 @@ async def test_cancelled_connect_while_previous_peer_closes_returns_offline(monk
 
 
 @pytest.mark.asyncio
-async def test_retired_encoder_error_cannot_replace_new_session_diagnostics(monkeypatch):
+async def test_retired_encoder_error_cannot_replace_new_session_diagnostics():
     robot = camera()
     incoming = asyncio.Queue()
     entered, release = threading.Event(), threading.Event()
-    def encode(frame):
+    def image(**_kwargs):
         entered.set()
         assert release.wait(2)
         raise ValueError('retired frame')
-    monkeypatch.setattr(video, '_encode_frame', encode)
     consuming = asyncio.create_task(robot._consume_video(SimpleNamespace(recv=incoming.get)))
+    converting = None
     try:
-        incoming.put_nowait(1)
+        incoming.put_nowait(SimpleNamespace(width=64, height=36, to_ndarray=image))
+        while robot.latest_frame_sample() is None:
+            await asyncio.sleep(.001)
+        converting = asyncio.create_task(robot.frame_snapshot())
         for _ in range(500):
             if entered.is_set():
                 break
@@ -352,6 +366,9 @@ async def test_retired_encoder_error_cannot_replace_new_session_diagnostics(monk
         install_frame(robot, session='camera-b')
         robot._video_error = 'new-session-diagnostic'
         release.set()
+        incoming.put_nowait(SimpleNamespace(width=64, height=36))
+        with pytest.raises(ValueError, match='retired frame'):
+            await converting
         await asyncio.wait_for(consuming, 1)
         assert robot._video_error == 'new-session-diagnostic'
         assert not robot._video_track_ended
@@ -360,6 +377,8 @@ async def test_retired_encoder_error_cannot_replace_new_session_diagnostics(monk
         release.set()
         consuming.cancel()
         await asyncio.gather(consuming, return_exceptions=True)
+        if converting is not None:
+            await asyncio.gather(converting, return_exceptions=True)
 
 
 @pytest.mark.asyncio

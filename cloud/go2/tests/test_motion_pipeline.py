@@ -39,7 +39,7 @@ async def test_optional_motion_reuses_one_decode_and_original_sample(motion, mon
     assert f.facts[0]['source_frame_id'] == f.people[0]['source_frame_id'] == 1
     assert f.facts[0]['goal_revision'] == 4
     assert f.inputs[0][0].shape == (120, 160, 3)
-    assert f.loop.interval == 1.
+    assert f.loop.interval == .2
 
 
 async def test_motion_failure_preserves_raw_people_and_sends_unknown(motion):
@@ -83,7 +83,7 @@ async def test_stop_during_optional_inference_retires_result(motion, monkeypatch
             entered.set()
             await finish.wait()
         return callback(*args)
-    monkeypatch.setattr(vision, 'invoke_blocking', work)
+    monkeypatch.setattr(vision, 'image_work', work)
     task = asyncio.create_task(f.sample())
     await entered.wait()
     f.loop.stop()

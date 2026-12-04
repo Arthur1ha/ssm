@@ -193,7 +193,7 @@ def capture_robot(monkeypatch, *, cached=False, changing=False):
 
     monkeypatch.setattr(vision, 'time', SimpleNamespace(monotonic=lambda: tick[0], time=time.time))
     monkeypatch.setattr(vision, 'asyncio', SimpleNamespace(sleep=sleep))
-    monkeypatch.setattr(vision, 'invoke_blocking', AsyncMock(return_value=1.))
+    monkeypatch.setattr(vision, 'image_quality', lambda _jpeg: 1.)
     monkeypatch.setattr(vision, 'go2', Robot())
     return tick
 

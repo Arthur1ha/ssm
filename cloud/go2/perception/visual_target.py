@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from asyncio import to_thread as image_work
 from cloud.agents.common.runner import invoke_blocking
 import hashlib
 import logging
@@ -478,7 +479,7 @@ async def _capture_still(*, after_frame_id=None, after_received_at=None):
         stamp = go2.odom_received_at
         if stamp > first_at and stamp - first_at >= 0.15 and settled_at is None:
             settled_at = time.monotonic()
-        captured = go2.latest_frame_snapshot()
+        captured = await image_work(go2.latest_frame_snapshot)
         if captured is None or settled_at is None:
             continue
         jpeg, frame = captured
@@ -491,9 +492,12 @@ async def _capture_still(*, after_frame_id=None, after_received_at=None):
         validate_samples(frame, frame_pose, frame.get('pose_received_at'), received_at,
                          go2.odom_frame_id, 'odom', session_id)
         _ensure_stable(frame_pose, current)
-        quality = await invoke_blocking(image_quality, jpeg)
+        quality = await image_work(image_quality, jpeg)
         if quality < 0.5:
             raise TargetUnlocalized('image_quality_insufficient')
+        _ensure_stable(frame_pose, _live_pose(session_id))
+        validate_samples(frame, frame_pose, frame.get('pose_received_at'), received_at,
+                         go2.odom_frame_id, 'odom', session_id)
         return jpeg, frame, quality
     raise TargetUnlocalized('fresh_still_frame_unavailable')
 
@@ -530,7 +534,7 @@ async def _capture_view(*, after_frame_id=None, after_received_at=None):
             raise TargetUnlocalized('odom_session_mismatch')
         if getattr(go2, '_velocity_command_active', False):
             raise TargetUnlocalized('observation_requires_stop')
-        captured = go2.latest_frame_snapshot()
+        captured = await image_work(go2.latest_frame_snapshot)
         if captured is not None:
             jpeg, frame = captured
             stamp = frame.get('received_at')
@@ -539,9 +543,18 @@ async def _capture_view(*, after_frame_id=None, after_received_at=None):
                     and 0 <= time.monotonic() - stamp <= MAX_FRAME_AGE
                     and stamp > (after_received_at or 0)
                     and frame.get('odom_session_id') == session):
-                quality = await invoke_blocking(image_quality, jpeg)
+                quality = await image_work(image_quality, jpeg)
                 if quality < .5:
                     raise TargetUnlocalized('image_quality_insufficient')
+                _check_authorization()
+                if not go2.is_connected:
+                    raise TargetUnlocalized('disconnected')
+                if getattr(go2, '_odom_session_id', None) != session:
+                    raise TargetUnlocalized('odom_session_mismatch')
+                if getattr(go2, '_velocity_command_active', False):
+                    raise TargetUnlocalized('observation_requires_stop')
+                if not 0 <= time.monotonic() - stamp <= MAX_FRAME_AGE:
+                    raise TargetUnlocalized('frame_stale')
                 return jpeg, frame, quality
         await asyncio.sleep(.05)
     raise TargetUnlocalized('fresh_frame_unavailable')

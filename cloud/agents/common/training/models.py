@@ -17,7 +17,7 @@ class Condition(StrictModel):
 
 class Trigger(StrictModel):
     event_id: StrictStr
-    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params。action 必须是 event_sources 声明的单个精确字符串，例如 Hello；不支持动作数组或 OR，不得把多动作要求静默缩减为其中一个。消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
+    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params。颜色条件用color_matching声明的color类别，例如red；参数变化同时指定parameter=color，动作事件的次数与亮度等仍放params，color不可与精确r/g/b混用。action 必须是 event_sources 声明的单个精确字符串，例如 Hello；不支持动作数组或 OR，不得把多动作要求静默缩减为其中一个。消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
 
 
 class Step(StrictModel):

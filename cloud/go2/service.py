@@ -467,7 +467,7 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
                     activity_request=activity_request)
 
     if any((_active_identity_cb, _active_rule_cb, _active_drive_cb)):
-        vision_loop.start(lambda: go2.latest_frame_snapshot())
+        vision_loop.start(lambda: go2.latest_frame_sample())
     else:
         vision_loop.stop()
 

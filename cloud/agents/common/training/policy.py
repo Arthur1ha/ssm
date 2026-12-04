@@ -4,6 +4,7 @@ import math
 
 from cloud.agents.common.training.models import Definition
 from cloud.agents.common.training.catalog import capability_matches
+from cloud.agents.common.training.colors import color_category
 from cloud.peers.gateway import _validate_schema
 from cloud.agents.common.training.events import (
     SHARED_EVENT_IDS, event_matches, validate_shared_trigger, validate_trigger_event,
@@ -166,8 +167,12 @@ def conflicts(definition: dict, records: list[dict]) -> list[dict]:
             continue
         overlap = False
         if a and b and a['event_id'] == b['event_id']:
-            if a['event_id'] in {'device.action_started', 'device.action_completed'}:
+            if a['event_id'] in {'device.action_started', 'device.action_completed', 'device.parameter_changed'}:
                 overlap = predicates_overlap(a['where'], b['where'])
+                for category, exact in ((a['where'], b['where']), (b['where'], a['where'])):
+                    rgb = exact if a['event_id'] == 'device.parameter_changed' else exact.get('params', {})
+                    if 'color' in category and all(key in rgb for key in ('r', 'g', 'b')):
+                        overlap = overlap and color_category(rgb) == category['color']
             else:
                 overlap = all(a['where'][key] == b['where'][key]
                               for key in a['where'].keys() & b['where'].keys())

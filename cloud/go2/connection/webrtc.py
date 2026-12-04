@@ -55,6 +55,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
     # ── 生命周期 ──────────────────────────────────────────────────────────
 
     async def connect(self, email: str, password: str, serial: str, region: str = "cn") -> None:
+        retiring_camera_session = self._odom_session_id
         self._stop_manual_velocity()
         self.is_connected = False
         self._classic_walk_connection = None
@@ -86,6 +87,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         session_id = self._odom_session_id
         connection = None
         try:
+            from cloud.go2.connection.playback import playback_viewers
+            await playback_viewers.close_robot(self, session=retiring_camera_session)
             await self._stop_video()
             if previous is not None:
                 await self._close_connection(previous)
@@ -196,6 +199,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
 
 
     async def disconnect(self) -> None:
+        retiring_camera_session = self._odom_session_id
         self._stop_manual_velocity()
         connection, self._conn = self._conn, None
         self._classic_walk_connection = None
@@ -231,6 +235,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             self._status_task = None
         # Capture the connection before awaiting: a later connect owns its own
         # peer and must never be closed by this retiring coroutine.
+        from cloud.go2.connection.playback import playback_viewers
+        await playback_viewers.close_robot(self, session=retiring_camera_session)
         await self._stop_video()
         if connection is not None:
             await self._close_connection(connection)

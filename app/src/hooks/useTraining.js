@@ -98,8 +98,9 @@ function trainingSharedEventText(trigger,catalog) {
     return `${name}${field?.label || '状态'}变为${field?.labels?.[where.value] || '所选状态'}`;
   }
   const params=trigger.event_id==='device.parameter_changed'?where:where.params || {};
-  const colors=['r','g','b'].every(key=>params[key]!==undefined)?`颜色（${params.r}，${params.g}，${params.b}）`:'';
-  if(trigger.event_id==='device.parameter_changed')return `${name}${where.parameter==='color'?colors:`亮度变为${where.brightness}`}`;
+  const category=catalog?.color_matching?.colors?.find(item=>item.id===where.color);
+  const colors=category?category.label:['r','g','b'].every(key=>params[key]!==undefined)?'原精确颜色':'';
+  if(trigger.event_id==='device.parameter_changed')return `${name}${where.parameter==='color'?`颜色变为${colors || '所选颜色'}`:`亮度变为${where.brightness}`}`;
   const action=source?.actions?.find(item=>item.action===where.action);
   const values=[colors,params.count!==undefined?(params.count===0?'持续':`${params.count}次`):''].filter(Boolean).join('、');
   return `${name}${trigger.event_id==='device.action_started'?'开始执行':'完成'}${action?.label || '所选动作'}${values?`（${values}）`:''}`;

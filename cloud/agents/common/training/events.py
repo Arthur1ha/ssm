@@ -8,14 +8,17 @@ from contextvars import ContextVar
 from copy import deepcopy
 import math
 
+from cloud.agents.common.training.colors import COLOR_IDS, color_category
+
 
 DEVICE_EVENT_IDS = frozenset({
     'device.state_changed', 'device.parameter_changed',
     'device.action_started', 'device.action_completed', 'peer.message',
 })
 SHARED_EVENT_IDS = DEVICE_EVENT_IDS | {'system.timer'}
+COLOR_EVENT_IDS = frozenset({'device.parameter_changed', 'device.action_started', 'device.action_completed'})
 
-SHARED_EVENTS = [
+LEGACY_SHARED_EVENTS = [
     {'id': 'device.state_changed', 'name': '状态变化',
      'fields': {'source_unit_id': 'string', 'state_field': 'string', 'value': 'string'}},
     {'id': 'device.parameter_changed', 'name': '参数变化',
@@ -27,6 +30,11 @@ SHARED_EVENTS = [
      'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object'}},
     {'id': 'peer.message', 'name': '收到消息', 'fields': {'source_unit_id': 'string'}},
 ]
+
+SHARED_EVENTS = deepcopy(LEGACY_SHARED_EVENTS)
+for _declaration in SHARED_EVENTS:
+    if _declaration['id'] in COLOR_EVENT_IDS:
+        _declaration['fields']['color'] = 'string'
 
 _cause = ContextVar('ssm_training_event_cause', default=None)
 _OCCURRENCE_KEYS = ('id', 'event_id', 'source_unit_id', 'ts', 'deadline', 'values',
@@ -191,6 +199,11 @@ def validate_shared_trigger(trigger, catalog):
         parameter = where.get('parameter')
         if parameter not in source['parameters']:
             raise ValueError('unknown_source_parameter')
+        if parameter == 'color' and 'color' in where:
+            if (set(where) != {'source_unit_id', 'parameter', 'color'}
+                    or not isinstance(where['color'], str) or where['color'] not in COLOR_IDS):
+                raise ValueError('invalid_source_color_condition')
+            return
         expected = {'r', 'g', 'b'} if parameter == 'color' else {'brightness'}
         if set(where) != {'source_unit_id', 'parameter'} | expected:
             raise ValueError('invalid_source_parameter_condition')
@@ -208,6 +221,13 @@ def validate_shared_trigger(trigger, catalog):
         params = where.get('params') or {}
         if not isinstance(params, dict):
             raise ValueError('invalid_source_action_parameters')
+        if set(where) - {'source_unit_id', 'action', 'params', 'color'}:
+            raise ValueError('invalid_source_action_condition')
+        if 'color' in where:
+            if (not isinstance(where['color'], str) or where['color'] not in COLOR_IDS
+                    or not {'r', 'g', 'b'} <= set(action['params_schema'].get('properties', {}))
+                    or {'r', 'g', 'b'} & set(params)):
+                raise ValueError('invalid_source_color_condition')
         from cloud.peers.gateway import _validate_schema
         schema = deepcopy(action['params_schema'])
         schema['required'] = []
@@ -222,7 +242,17 @@ def event_matches(trigger, event):
     values = event.get('values') or {}
     for key, value in (trigger.get('where') or {}).items():
         actual = event.get('source_unit_id') if key == 'source_unit_id' else values.get(key)
-        if key == 'params':
+        if key == 'color' and event['id'] in COLOR_EVENT_IDS:
+            if event['id'] == 'device.parameter_changed' and values.get('parameter') == 'color':
+                rgb = values
+            elif event['id'] in {'device.action_started', 'device.action_completed'}:
+                rgb = values.get('params')
+            else:
+                return False
+            # A claimed category is never evidence; derive it from original RGB.
+            if color_category(rgb) != value:
+                return False
+        elif key == 'params':
             if not isinstance(actual, dict) or any(actual.get(name) != item for name, item in value.items()):
                 return False
         elif type(actual) is not type(value) or actual != value:

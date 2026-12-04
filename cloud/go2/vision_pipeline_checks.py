@@ -1,6 +1,7 @@
 """Raw-frame fan-out, continuous person detection and demand-driven analysis."""
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -135,7 +136,7 @@ async def test_stop_during_detection_discards_the_late_result(pipeline, monkeypa
         await finish.wait()
         return detect(*args)
 
-    monkeypatch.setattr(vision, 'invoke_blocking', slow)
+    monkeypatch.setattr(vision, 'image_work', slow)
     task = asyncio.create_task(f.sample())
     await entered.wait()
     f.loop.stop()
@@ -143,6 +144,175 @@ async def test_stop_during_detection_discards_the_late_result(pipeline, monkeypa
     await task
     assert f.people == [] and f.loop.latest_frame_pair() == (None, None)
     assert f.loop.get_frame(1) is None
+
+
+async def test_decoded_video_sample_serves_local_detectors_without_jpeg(monkeypatch):
+    loop = vision.VisionLoop()
+    people, motions = [], []
+    loop.add_callback(people.append)
+    loop.add_motion_callback(motions.append)
+    image = np.zeros((120, 160, 3), dtype=np.uint8)
+    image.setflags(write=False)
+    seen = []
+
+    class Sample:
+        metadata = {'frame_id': 7, 'odom_session_id': 'camera', 'captured_at': time.time()}
+
+        def image(self):
+            return image
+
+        def jpeg(self):
+            raise AssertionError('Local detection must not encode JPEG')
+
+    def detect(value, frame_id):
+        assert value is image
+        seen.append(('person', frame_id))
+        return {'frame_id': frame_id, 'persons': {'detected': False, 'count': 0},
+                'faces': {'detected': False, 'count': 0, 'boxes': []}}
+
+    def motion(value, frame):
+        assert value is image
+        seen.append(('motion', frame['frame_id']))
+        return {**frame, 'observations': {}, 'events': []}
+
+    monkeypatch.setattr(vision, 'detect', detect)
+    monkeypatch.setattr(vision.motion_detector, 'analyze', motion)
+    monkeypatch.setattr(vision, '_goal_revision', lambda: 2)
+    await loop._sample(Sample())
+    assert seen == [('person', 1), ('motion', 1)]
+    assert people[0]['source_frame_id'] == motions[0]['source_frame_id'] == 7
+    assert loop.latest_frame_metadata()['source_frame_id'] == 7
+
+
+async def test_slow_local_detection_never_blocks_raw_sampling_or_queues_old_frames(monkeypatch):
+    loop = vision.VisionLoop()
+    raw, people, processed, originals = [], [], [], []
+    loop.add_camera_callback(raw.append)
+    def observed(frame):
+        people.append(frame)
+        originals.append(loop.get_frame(frame['frame_id']))
+    loop.add_callback(observed)
+    entered, release = threading.Event(), threading.Event()
+
+    def detect(_jpeg, frame_id):
+        processed.append(frame_id)
+        if frame_id == 1:
+            entered.set()
+            assert release.wait(3)
+        return {'frame_id': frame_id, 'persons': {'count': 0}, 'faces': {'count': 0}}
+
+    monkeypatch.setattr(vision, 'detect', detect)
+    def source(number, session='camera'):
+        return str(number).encode(), {'frame_id': number, 'odom_session_id': session, 'captured_at': time.time()}
+
+    try:
+        await loop._sample(source(1), wait_detection=False)
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        for number in range(2, 21):
+            await loop._sample(source(number), wait_detection=False)
+        assert len(raw) == 20 and not people
+        assert len(loop._frames) <= 3
+        assert loop.get_frame(1) == b'1', 'The in-flight frame remains pinned while raw sampling advances'
+        release.set()
+        await asyncio.wait_for(asyncio.shield(loop._inference_task), 2)
+        assert processed == [1, 20]
+        assert [frame['source_frame_id'] for frame in people] == [1, 20]
+        assert originals == [b'1', b'20'], 'Each result callback can obtain its exact original JPEG'
+        assert loop.latest_frame_pair()[1] == b'20'
+        assert len(loop._frames) <= 3
+    finally:
+        release.set()
+        loop.stop()
+
+
+async def test_restart_reuses_one_native_worker_and_discards_retired_result(monkeypatch):
+    loop = vision.VisionLoop()
+    people, processed = [], []
+    loop.add_callback(people.append)
+    entered, release = threading.Event(), threading.Event()
+    active = maximum = 0
+
+    def detect(_jpeg, frame_id):
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        processed.append(frame_id)
+        try:
+            if frame_id == 1:
+                entered.set()
+                assert release.wait(3)
+            return {'frame_id': frame_id, 'persons': {'count': 0}, 'faces': {'count': 0}}
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(vision, 'detect', detect)
+    def source(session):
+        return b'fixture', {'frame_id': 1, 'odom_session_id': session, 'captured_at': time.time()}
+
+    try:
+        await loop._sample(source('retired'), wait_detection=False)
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        worker = loop._inference_task
+        loop.stop()
+        await loop._sample(source('replacement'), wait_detection=False)
+        assert loop._inference_task is worker
+        release.set()
+        await asyncio.wait_for(asyncio.shield(worker), 2)
+        assert maximum == 1 and processed == [1, 2]
+        assert len(people) == 1 and people[0]['camera_session_id'] == 'replacement'
+    finally:
+        release.set()
+        loop.stop()
+
+
+async def test_failed_slow_frame_does_not_strand_latest_pending_capture(monkeypatch):
+    loop = vision.VisionLoop()
+    raw, people, processed = [], [], []
+    loop.add_camera_callback(raw.append)
+    loop.add_callback(people.append)
+    entered, release = threading.Event(), threading.Event()
+
+    def detect(_jpeg, frame_id):
+        processed.append(frame_id)
+        if frame_id == 1:
+            entered.set()
+            assert release.wait(3)
+            raise RuntimeError('first capture failed')
+        return {'frame_id': frame_id, 'persons': {'count': 0}, 'faces': {'count': 0}}
+
+    monkeypatch.setattr(vision, 'detect', detect)
+    def source(number):
+        return str(number).encode(), {'frame_id': number, 'odom_session_id': 'camera', 'captured_at': time.time()}
+
+    try:
+        await loop._sample(source(1), wait_detection=False)
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        for number in range(2, 21):
+            await loop._sample(source(number), wait_detection=False)
+        worker = loop._inference_task
+        release.set()
+        with pytest.raises(RuntimeError, match='first capture failed'):
+            await asyncio.wait_for(asyncio.shield(worker), 2)
+        assert processed == [1, 20]
+        assert len(raw) == 20 and len(people) == 1
+        assert people[0]['source_frame_id'] == 20
+        assert loop.latest_frame_pair()[1] == b'20'
+        assert loop._pending_detection is None and loop._inference_task is None
+    finally:
+        release.set()
+        loop.stop()
 
 
 async def test_static_people_refresh_while_object_model_uses_its_own_budget(pipeline, scheduled, monkeypatch):

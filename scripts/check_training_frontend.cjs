@@ -46,8 +46,16 @@ const sharedRule={definition:{trigger:{event_id:'device.action_started',where:{s
   action:'BLINK',params:{r:0,g:0,b:255}}},steps:[{transition_ids:['blink'],defaults:{count:3}}]}};
 const sharedSentence=context.window.trainingRuleSentence(sharedRule,sharedCatalog);
 assert.match(sharedSentence,/智能灯开始执行闪烁/);
-assert.match(sharedSentence,/0，0，255/);
+assert.match(sharedSentence,/原精确颜色/);
 assert.doesNotMatch(sharedSentence,/source_unit_id|params|other_lamp/);
+const colorCatalog={...sharedCatalog,color_matching:{version:1,colors:[{id:'red',label:'红色',swatch:'#ff0000'}]}};
+const colorSentence=context.window.trainingRuleSentence({definition:{...sharedRule.definition,
+  trigger:{event_id:'device.action_started',where:{source_unit_id:'other_lamp',action:'BLINK',color:'red',params:{count:2}}}}},colorCatalog);
+assert.match(colorSentence,/智能灯开始执行闪烁（红色、2次）/);
+assert.doesNotMatch(colorSentence,/\bred\b|RGB|source_unit_id/);
+const parameterSentence=context.window.trainingRuleSentence({definition:{...sharedRule.definition,
+  trigger:{event_id:'device.parameter_changed',where:{source_unit_id:'other_lamp',parameter:'color',color:'red'}}}},colorCatalog);
+assert.match(parameterSentence,/智能灯颜色变为红色时/);
 const messageSentence=context.window.trainingRuleSentence({definition:{...sharedRule.definition,
   trigger:{event_id:'peer.message',where:{source_unit_id:'other_lamp'}},situation:'希望我提醒'}},sharedCatalog);
 assert.match(messageSentence,/收到智能灯的消息/);

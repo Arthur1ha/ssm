@@ -421,6 +421,8 @@ async def lifespan(app):
     finally:
         # A cancelled async waiter does not terminate native model loading;
         # close() serializes behind it before freeing the resources.
+        from cloud.go2.connection.playback import playback_viewers
+        await playback_viewers.close_all()
         if not motion_models.done():
             motion_models.cancel()
         await asyncio.gather(motion_models, return_exceptions=True)

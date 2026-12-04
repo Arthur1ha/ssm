@@ -356,7 +356,7 @@ async def test_unmatched_provider_result_reaches_original_stranger_command_bound
     source = {**face_frame(1), 'faces': {'detected': True, 'count': 1, 'boxes': [(0, 0, 100, 100)]}}
     provider = SimpleNamespace(search_persons=AsyncMock(return_value=FaceSearchResult(())))
     skill = IdentitySkill(provider, SimpleNamespace(get=lambda _: None), lambda: (source, b'jpeg'))
-    monkeypatch.setattr(skill, '_get_face_crop', lambda: b'fresh-face')
+    monkeypatch.setattr(skill, '_get_face_crop', lambda **_kwargs: b'fresh-face')
     skill.add_callback(service._on_identity_event)
     adapter.on_vision_frame(source)
     result = await skill.recognize_now()

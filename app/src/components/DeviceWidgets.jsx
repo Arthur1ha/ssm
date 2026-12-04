@@ -118,7 +118,7 @@ function loadMediaImage(blob, signal) {
   });
 }
 
-function VideoCanvas({ connected, endpoint = '/api/go2/video' }) {
+function MjpegCanvas({ connected, endpoint = '/api/go2/video' }) {
   const { useRef, useEffect } = React;
   const canvasRef = useRef(null);
 
@@ -218,6 +218,189 @@ function VideoCanvas({ connected, endpoint = '/api/go2/video' }) {
     ref: canvasRef, width: 640, height: 360,
     style: { width: '100%', height: '100%', display: 'block', objectFit: 'contain' },
   });
+}
+
+// The same-origin API negotiates a read-only video peer; no robot control
+// channel or robot credentials are available to the browser.
+function videoApiPath(endpoint, suffix) {
+  const [path, query = ''] = endpoint.split('?');
+  return `${path}${suffix}${query ? '?' + query : ''}`;
+}
+
+function waitForVideoIce(peer, signal) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const finish = error => {
+      clearTimeout(timer);
+      peer.removeEventListener('icegatheringstatechange', check);
+      signal.removeEventListener('abort', abort);
+      error ? reject(error) : resolve();
+    };
+    const check = () => { if (peer.iceGatheringState === 'complete') finish(); };
+    const abort = () => finish(new DOMException('Media cancelled', 'AbortError'));
+    if (signal.aborted) { abort(); return; }
+    if (peer.iceGatheringState === 'complete') { finish(); return; }
+    peer.addEventListener('icegatheringstatechange', check);
+    signal.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => finish(new Error('video ICE timed out')), 8000);
+  });
+}
+
+function VideoCanvas({ connected, endpoint = '/api/go2/video' }) {
+  const { useRef, useState, useEffect } = React;
+  const videoRef = useRef(null);
+  const ownerRef = useRef({connected,endpoint});
+  if (ownerRef.current.connected !== connected || ownerRef.current.endpoint !== endpoint) ownerRef.current = {connected,endpoint};
+  const owner = ownerRef.current;
+  const [fallbackOwner, setFallbackOwner] = useState(null);
+  const fallback = fallbackOwner === owner;
+  const setFallback = enabled => setFallbackOwner(enabled ? owner : null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!connected || !video || !endpoint.startsWith('/api/')) return;
+    let active = true;
+    let current = null;
+    let retryTimer = null;
+    const releaseViewer = id => {
+      if (!id) return;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      apiClient.request(videoApiPath(endpoint, '/viewers/' + encodeURIComponent(id)), {
+        method: 'DELETE', signal: controller.signal, suppressUnauthorized: true,
+      }).catch(() => {}).finally(() => clearTimeout(timeout));
+    };
+    const close = attempt => {
+      if (!attempt || attempt.closed) return;
+      attempt.closed = true;
+      attempt.controller.abort();
+      clearTimeout(attempt.timeout);
+      clearInterval(attempt.monitor);
+      if (attempt.frameCallback != null) video.cancelVideoFrameCallback?.(attempt.frameCallback);
+      for (const [name, listener] of attempt.listeners) video.removeEventListener(name, listener);
+      if (attempt.peer) {
+        attempt.peer.ontrack = null;
+        attempt.peer.onconnectionstatechange = null;
+        attempt.peer.close();
+      }
+      for (const track of attempt.stream?.getTracks() || []) track.stop();
+      if (video.srcObject === attempt.stream) {
+        video.pause();
+        video.srcObject = null;
+      }
+      releaseViewer(attempt.viewerId);
+      attempt.viewerId = null;
+    };
+    const begin = async () => {
+      clearTimeout(retryTimer);
+      if (!active || document.hidden) return;
+      close(current);
+      if (typeof RTCPeerConnection !== 'function' || typeof apiClient === 'undefined') {
+        setFallback(true);
+        return;
+      }
+      const attempt = {controller:new AbortController(),listeners:[],closed:false,
+        peer:null,stream:null,viewerId:null,frameCallback:null,lastProgress:Date.now(),
+        lastTime:-1,lastFrames:-1,painted:false};
+      current = attempt;
+      const owned = () => active && current === attempt && !attempt.closed && !document.hidden;
+      const fail = () => {
+        if (!owned()) return;
+        close(attempt);
+        setFallback(true);
+        retryTimer = setTimeout(begin, 30000);
+      };
+      const progress = () => {
+        if (!owned()) return;
+        attempt.lastProgress = Date.now();
+        attempt.lastTime = video.currentTime;
+        attempt.lastFrames = video.getVideoPlaybackQuality?.().totalVideoFrames;
+        if (!attempt.painted) {
+          attempt.painted = true;
+          clearTimeout(attempt.timeout);
+          setFallback(false);
+        }
+      };
+      const painted = () => {
+        if (!owned()) return;
+        progress();
+        attempt.frameCallback = video.requestVideoFrameCallback(painted);
+      };
+      const loaded = () => {
+        if (video.readyState >= 2 && video.videoWidth > 0) progress();
+      };
+      for (const name of ['loadeddata', 'playing']) {
+        video.addEventListener(name, loaded);
+        attempt.listeners.push([name, loaded]);
+      }
+      attempt.timeout = setTimeout(fail, 12000);
+      attempt.monitor = setInterval(() => {
+        if (!owned()) return;
+        const frames = video.getVideoPlaybackQuality?.().totalVideoFrames;
+        if (typeof video.requestVideoFrameCallback !== 'function' && video.readyState >= 2 && video.videoWidth > 0
+            && (typeof frames === 'number' ? frames !== attempt.lastFrames : video.currentTime !== attempt.lastTime)) {
+          attempt.lastTime = video.currentTime;
+          attempt.lastFrames = frames;
+          progress();
+        }
+        if (attempt.painted && Date.now() - attempt.lastProgress >= 8000) fail();
+      }, 1000);
+      try {
+        const config = await apiClient.request(videoApiPath(endpoint, '/config'), {signal:attempt.controller.signal});
+        if (!owned()) return;
+        if (config?.enabled === false) { fail(); return; }
+        const peer = new RTCPeerConnection({iceServers:Array.isArray(config?.ice_servers) ? config.ice_servers : [],bundlePolicy:'max-bundle'});
+        attempt.peer = peer;
+        peer.addTransceiver('video', {direction:'recvonly'});
+        peer.onconnectionstatechange = () => {
+          if (['failed', 'closed'].includes(peer.connectionState)) fail();
+        };
+        peer.ontrack = event => {
+          if (!owned() || event.track.kind !== 'video') return;
+          attempt.stream = event.streams?.[0] || new MediaStream([event.track]);
+          video.srcObject = attempt.stream;
+          event.track.addEventListener?.('ended', fail, {once:true});
+          if (typeof video.requestVideoFrameCallback === 'function') {
+            if (attempt.frameCallback != null) video.cancelVideoFrameCallback?.(attempt.frameCallback);
+            attempt.frameCallback = video.requestVideoFrameCallback(painted);
+          }
+          video.play()?.catch(fail);
+        };
+        await peer.setLocalDescription(await peer.createOffer());
+        if (!owned()) return;
+        await waitForVideoIce(peer, attempt.controller.signal);
+        if (!owned()) return;
+        const answer = await apiClient.request(videoApiPath(endpoint, '/offer'), {
+          method:'POST',signal:attempt.controller.signal,
+          body:{type:'offer',sdp:peer.localDescription.sdp},
+        });
+        if (!owned()) { releaseViewer(answer?.viewer_id); return; }
+        attempt.viewerId = answer?.viewer_id;
+        if (!attempt.viewerId || answer.type !== 'answer' || typeof answer.sdp !== 'string') throw new Error('invalid video answer');
+        await peer.setRemoteDescription({type:'answer',sdp:answer.sdp});
+      } catch (_) { fail(); }
+    };
+    const visibility = () => {
+      clearTimeout(retryTimer);
+      close(current);
+      if (document.hidden) setFallback(false);
+      else begin();
+    };
+    setFallback(false);
+    begin();
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      active = false;
+      clearTimeout(retryTimer);
+      close(current);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [connected, endpoint]);
+
+  return React.createElement('div', {style:{width:'100%',height:'100%',minWidth:0,minHeight:0}},
+    React.createElement('video', {ref:videoRef,autoPlay:true,muted:true,playsInline:true,
+      style:{width:'100%',height:'100%',display:fallback?'none':'block',objectFit:'contain'}}),
+    fallback && connected && React.createElement(MjpegCanvas, {connected,endpoint}));
 }
 
 function MapWidget({ connected, endpoint }) {

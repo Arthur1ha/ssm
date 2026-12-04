@@ -135,9 +135,13 @@ def test_occurrence_binds_one_target_teaching_version_and_due():
 
 
 def test_previous_shared_contract_hash_remains_compatible_without_timer_permission():
+    from cloud.agents.common.training.events import LEGACY_SHARED_EVENTS
     saved, catalog = record({'kind': 'daily', 'time': '20:30'})
     previous = {key: deepcopy(catalog[key]) for key in ('unit_id', 'transitions', 'state_fields', 'events', 'limits')}
-    previous['events'] = [event for event in previous['events'] if event['id'] != 'system.timer']
+    # Reconstruct the actual pre-timer RGB contract, before category fields.
+    old_events = {event['id']: event for event in LEGACY_SHARED_EVENTS}
+    previous['events'] = [deepcopy(old_events.get(event['id'], event)) for event in previous['events']
+                          if event['id'] != 'system.timer']
     for edge in previous['transitions']:
         edge['events'] = [event for event in edge['events'] if event != 'system.timer']
     old_hash = hashlib.sha256(json.dumps(previous, sort_keys=True, ensure_ascii=False,

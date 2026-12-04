@@ -77,10 +77,12 @@ class IdentitySkill:
         *,
         recognition_enabled: bool = True,
         recheck_s: float = 5.0,
+        frame_metadata_getter: Callable[[], VisionFrame | None] | None = None,
     ) -> None:
         self.provider = provider
         self.people = people
         self._frame_getter = frame_getter
+        self._frame_metadata_getter = frame_metadata_getter
         self.recognition_enabled = recognition_enabled and provider is not None
         self.recheck_s = min(FRAME_MAX_AGE_S, max(1.0, recheck_s))
         self._provider_ready = True
@@ -109,7 +111,7 @@ class IdentitySkill:
     @property
     def current(self) -> IdentitySnapshot:
         if self._current.status in {"recognized", "unknown"}:
-            frame, _ = self._frame_getter()
+            frame = self._current_frame()
             if (not frame_is_fresh(frame) or not frame_is_fresh(asdict(self._current))
                     or frame["faces"]["count"] != 1
                     or self._identity_frame is not None and not _same_face(self._identity_frame, frame)):
@@ -150,13 +152,22 @@ class IdentitySkill:
         kwargs.setdefault("ts", time.time())
         return IdentitySnapshot(status=status, **kwargs)
 
-    def _get_face_crop(self) -> bytes:
-        frame, jpeg = self._frame_getter()
+    def _current_frame(self) -> VisionFrame | None:
+        if self._frame_metadata_getter is not None:
+            return self._frame_metadata_getter()
+        return self._frame_getter()[0]
+
+    def _get_face_crop(self, *, frame_pair=None) -> bytes:
+        frame, jpeg = self._frame_getter() if frame_pair is None else frame_pair
         if frame is None or jpeg is None:
             raise VisionFaceRejected("no_frame", "暂无可用视频帧")
         if not frame_is_fresh(frame):
             raise VisionFaceRejected("stale_frame", "视频帧已过期，请等待新画面")
         return select_enrollment_face(frame, jpeg)
+
+    def _face_crop_snapshot(self):
+        pair = self._frame_getter()
+        return pair[0], self._get_face_crop(frame_pair=pair)
 
     def on_vision_frame(self, frame: VisionFrame, *, demand: tuple = (),
                         demand_is_current: Callable[[], bool] | None = None) -> None:
@@ -242,9 +253,12 @@ class IdentitySkill:
                 return self._set_current(self._snapshot('idle', error_code='identity_demand_changed'))
             face_generation = self._face_generation
             self._set_current(self._snapshot("searching"))
-            frame, _ = self._frame_getter()
             try:
-                crop = self._get_face_crop()
+                frame, crop = await asyncio.to_thread(self._face_crop_snapshot)
+                if face_generation != self._face_generation:
+                    return self._current
+                if not request_is_current() or not frame_is_fresh(frame):
+                    return self._set_current(self._snapshot('idle'))
                 self._last_search_ts = time.time()
                 result = await self.provider.search_persons(crop)
             except (VisionFaceRejected, FaceProviderError) as exc:
@@ -258,7 +272,7 @@ class IdentitySkill:
                 code = getattr(exc, "code", "recognition_failed")
                 return self._set_current(self._snapshot("error", error_code=code))
 
-            latest, _ = self._frame_getter()
+            latest = self._current_frame()
             if face_generation != self._face_generation:
                 return self._current
             if (not request_is_current() or not frame_is_fresh(frame)
@@ -325,6 +339,11 @@ def _default_frame_getter() -> tuple[VisionFrame | None, bytes | None]:
     return vision_loop.latest_frame_pair()
 
 
+def _default_frame_metadata_getter() -> VisionFrame | None:
+    from cloud.go2.perception.vision import vision_loop
+    return vision_loop.latest_frame_metadata()
+
+
 def _build_default_identity_skill() -> IdentitySkill:
     return IdentitySkill(
         space_people.provider,
@@ -332,6 +351,7 @@ def _build_default_identity_skill() -> IdentitySkill:
         _default_frame_getter,
         recognition_enabled=_env_bool("GO2_FACE_RECOGNITION_ENABLED", True),
         recheck_s=float(os.getenv("GO2_FACE_RECHECK_S", "5")),
+        frame_metadata_getter=_default_frame_metadata_getter,
     )
 
 

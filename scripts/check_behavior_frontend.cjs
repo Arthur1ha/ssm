@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--authoring','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--authoring','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -132,6 +132,9 @@ const html = fs.readFileSync('app/index.html','utf8');
         __proposals.push(item);return structuredClone(item);
       };
       apiClient.request=async(url,options={})=>{
+        // Authoring scenarios deliberately disconnect media. Real video
+        // negotiation is exercised by check_go2_media_frontend.cjs.
+        if(url.split('?')[0]==='/api/go2/video/config')return {enabled:false,ice_servers:[]};
         if(options.method && options.method!=='GET') __writes.push({url,body:structuredClone(options.body)});
         if(url==='/api/training/board/save') {
           window.__savedRequests ||= {};
@@ -277,6 +280,40 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: base control focus leaves new chat goals unrestricted; real base edits preserve exact definition and single-relationship layout.');
       return;
     }
+    if(process.argv.includes('--peer-colors')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.click('[data-capability-tab="events"]');
+      const parameter='.behavior-shelf [data-behavior-capability="device.parameter_changed"]';
+      const action='.behavior-shelf [data-behavior-capability="device.action_started"]';
+      await page.waitForSelector(`${parameter} [data-field="color"]`);
+      assert.deepEqual(await page.$$eval(`${parameter} [data-field="color"] option`,nodes=>nodes.map(node=>node.textContent)),
+        ['红色','橙色','黄色','绿色','青色','蓝色','紫色','白色']);
+      assert.equal(await page.$(`${parameter} [data-field="r"], ${parameter} [data-field="g"], ${parameter} [data-field="b"]`),null);
+      await page.select(`${parameter} [data-field="color"]`,'orange');
+      assert.equal(await page.$eval(`${parameter} .behavior-event-color`,node=>getComputedStyle(node).backgroundColor),'rgb(255, 128, 0)');
+      await page.select(`${parameter} [data-field="parameter"]`,'brightness');
+      assert.equal(await page.$(`${parameter} [data-field="color"]`),null);
+      await page.select(`${parameter} [data-field="parameter"]`,'color');
+      assert.equal(await page.$eval(`${parameter} [data-field="color"]`,node=>node.value),'red');
+      await page.select(`${action} [data-field="action"]`,'BLINK');
+      await page.select(`${action} [data-field="color"]`,'blue');
+      assert.equal(await page.$(`${action} [data-field="params.r"], ${action} [data-field="params.g"], ${action} [data-field="params.b"]`),null);
+      await page.select(`${action} [data-field="action"]`,'TURN_OFF');
+      assert.equal(await page.$(`${action} [data-field="color"]`),null);
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'peer-colors-desktop.png')});}
+      await page.setViewport({width:390,height:844});
+      await page.waitForSelector(`${parameter} [data-field="color"]`);
+      await page.select(`${parameter} [data-field="color"]`,'purple');
+      assert.equal(await page.$eval(`${parameter} [data-field="color"]`,node=>node.value),'purple');
+      await page.$eval(`${parameter} [data-field="color"]`,node=>node.scrollIntoView({block:'nearest',inline:'center'}));
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'peer-colors-mobile.png')});}
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Editing colors cannot save a rule or dispatch a physical command.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: peer parameter/action colors use named categories, swatches and mobile selectors without RGB inputs or edit side effects.');
+      return;
+    }
     if(process.argv.includes('--recognition-events')) {
       await page.setViewport({width:1440,height:1000});
       await page.click('[data-capability-tab="events"]');
@@ -285,7 +322,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector(hand);
       await page.waitForSelector(body);
       assert.equal(await page.$eval(`${hand} .behavior-capability__label`,node=>node.textContent),'手势识别');
-      assert.equal(await page.$eval(`${body} .behavior-capability__label`,node=>node.textContent),'动作识别');
+      assert.equal(await page.$eval(`${body} .behavior-capability__label`,node=>node.textContent),'姿态识别');
+      assert.equal(await page.$$eval(`${body} select`,nodes=>nodes.length),1,
+        'Posture recognition directly selects the concrete posture without a category selector.');
       for(const selector of [hand,body])
         assert.equal(await page.$eval(selector,node=>node.closest('.behavior-event-group').getAttribute('aria-label')),'本机感知');
       assert.deepEqual(await page.$$eval(`${hand} [data-field="gesture"] option`,nodes=>nodes.map(node=>node.textContent)),

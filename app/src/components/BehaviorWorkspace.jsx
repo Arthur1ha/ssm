@@ -1123,7 +1123,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             <span className="behavior-event-group__title">{group.label}</span>
             <div className="behavior-event-group__items">{group.items.map(item=>renderShelfCard(item,type.id))}</div>
           </div>):(capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
-          {!(capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'设备尚未声明可编排的这类能力':'正在读取设备能力…'}</span>}
+          {!(capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'暂无':'加载中…'}</span>}
         </div>)}
       </div>
     </section>

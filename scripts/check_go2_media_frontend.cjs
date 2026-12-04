@@ -1,5 +1,8 @@
 /* Offline media regression. Node 18+; no live API or hardware. Optional --browser
- * needs NODE_PATH with puppeteer/react/react-dom/sucrase and local Chrome. */
+ * needs NODE_PATH with puppeteer/react/react-dom/sucrase and local Chrome.
+ * SSM_MEDIA_TEST_BACKEND_URL may point only to an explicitly started localhost
+ * synthetic Python harness exposing real video routes plus /__test/session and
+ * /__test/stats. The Node server proxies it under the same browser origin. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,15 +20,23 @@ const response = chunks => ({
   body: new ReadableStream({ start(controller) { chunks.forEach(chunk => controller.enqueue(chunk)); controller.close(); } }),
 });
 
-function harness() {
+function harness({webrtc=false,iceComplete=true} = {}) {
   const timers = new Map(), listeners = new Set(), fetches = [], images = [], draws = [], urls = new Set(), states = [];
-  let timerId = 0, urlId = 0, refIndex = 0, effect, autoLoad = true;
+  const requests=[], peers=[], videoListeners=new Map(), frameCallbacks=new Map();
+  let timerId = 0, urlId = 0, refIndex = 0, effect, autoLoad = true, clock=Date.now(), frameCallbackId=0;
   const canvas = {width:640,height:360,getContext:()=>({drawImage: image => draws.push(image),clearRect() {}})};
+  const video={srcObject:null,currentTime:0,readyState:0,videoWidth:0,frames:0,
+    play:async()=>{},pause(){this.readyState=0;this.videoWidth=0;},
+    addEventListener(name,callback){if(!videoListeners.has(name))videoListeners.set(name,new Set());videoListeners.get(name).add(callback);},
+    removeEventListener(name,callback){videoListeners.get(name)?.delete(callback);},
+    requestVideoFrameCallback(callback){const id=++frameCallbackId;frameCallbacks.set(id,callback);return id;},
+    cancelVideoFrameCallback:id=>frameCallbacks.delete(id),
+    getVideoPlaybackQuality(){return {totalVideoFrames:this.frames};}};
   const refs = [];
   const document = {hidden:false,addEventListener:(_name,callback)=>listeners.add(callback),removeEventListener:(_name,callback)=>listeners.delete(callback)};
   const context = vm.createContext({
-    React: {useRef(value) {const i=refIndex++;return refs[i] ||= {current:value};},useEffect(callback) {effect=callback;},useState(initial) {return [initial,value=>states.push(value)];},createElement() {}},
-    Uint8Array, Blob, TextDecoder, DOMException, AbortController, Date,
+    React: {useRef(value) {const i=refIndex++;return refs[i] ||= {current:value};},useEffect(callback) {effect=callback;},useState(initial) {return [initial,value=>states.push(value)];},createElement(type,props,...children) {return {type,props,children};}},
+    Uint8Array, Blob, TextDecoder, DOMException, AbortController, Date:class extends Date {static now(){return clock;}},
     URL: {createObjectURL() {const url=`blob:${++urlId}`;urls.add(url);return url;},revokeObjectURL:url=>urls.delete(url)},
     Image: class {set src(url) {this.url=url;images.push(this);if(autoLoad)queueMicrotask(()=>this.onload?.());}},
     document,
@@ -35,10 +46,42 @@ function harness() {
     clearInterval:id=>timers.delete(id),
     fetch(url,options) {return new Promise((resolve,reject)=>fetches.push({url,options,resolve,reject}));},
   });
+  if(webrtc){
+    context.apiClient={request(url,options={}){
+      if(options.method==='DELETE'){requests.push({url,options});return Promise.resolve({});}
+      return new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}));
+    }};
+    context.RTCPeerConnection=class {
+      constructor(config){this.config=config;this.iceGatheringState=iceComplete?'complete':'gathering';this.connectionState='new';this.events=new Map();this.transceivers=[];peers.push(this);}
+      addTransceiver(kind,options){this.transceivers.push({kind,...options});}
+      async createOffer(){return {type:'offer',sdp:'mock-video-offer'};}
+      async setLocalDescription(value){this.localDescription=value;}
+      async setRemoteDescription(value){this.remoteDescription=value;}
+      addEventListener(name,callback){this.events.set(name,callback);}
+      removeEventListener(name,callback){if(this.events.get(name)===callback)this.events.delete(name);}
+      close(){this.closed=true;this.connectionState='closed';this.onconnectionstatechange?.();}
+    };
+  }
   vm.runInContext(plain+mapCode,context);
   return {
-    context,timers,fetches,images,draws,urls,document,listeners,states,
-    mount(endpoint='/api/go2/video') {refIndex=0;context.VideoCanvas({connected:true,endpoint});refs[0].current=canvas;return effect();},
+    context,timers,fetches,images,draws,urls,document,listeners,states,requests,peers,video,frameCallbacks,videoListeners,
+    mount(endpoint='/api/go2/video') {refIndex=0;context.MjpegCanvas({connected:true,endpoint});refs[0].current=canvas;return effect();},
+    mountRtc(endpoint='/api/go2/video') {refIndex=0;this.tree=context.VideoCanvas({connected:true,endpoint});refs[0].current=video;return effect();},
+    async negotiate(id='viewer-1'){
+      requests.findLast(request=>request.url.includes('/config')).resolve({ice_servers:[{urls:'stun:simulated.invalid'}]});
+      await flush();
+      const offer=requests.findLast(request=>request.url.includes('/offer'));
+      assert(offer,'The peer did not submit a video offer');
+      offer.resolve({viewer_id:id,type:'answer',sdp:'mock-video-answer'});await flush();
+      return peers.at(-1);
+    },
+    track(peer=peers.at(-1)){
+      const track={kind:'video',stop(){this.stopped=true;},addEventListener(name,callback){this[name]=callback;}};
+      const stream={getTracks:()=>[track]};peer.ontrack({track,streams:[stream]});return {track,stream};
+    },
+    paint(){video.readyState=2;video.videoWidth=640;video.currentTime+=1;video.frames++;
+      const callbacks=[...frameCallbacks];frameCallbacks.clear();for(const [,callback] of callbacks)callback();},
+    advance(ms){clock+=ms;},
     mountMap() {context.MapWidget({connected:true,endpoint:'/api/go2/map.png'});return effect();},
     visibility(hidden) {document.hidden=hidden;for(const callback of listeners) callback();},
     fire(delay) {for(const [id,timer] of [...timers])if(timer.delay===delay){if(!timer.repeat)timers.delete(id);timer.callback();}},
@@ -56,6 +99,9 @@ function harness() {
 async function checkBrowserStream() {
   if (!process.argv.includes('--browser')) return;
   const http = require('node:http');
+  const backend=process.env.SSM_MEDIA_TEST_BACKEND_URL ? new URL(process.env.SSM_MEDIA_TEST_BACKEND_URL) : null;
+  assert(!backend || backend.protocol==='http:' && ['127.0.0.1','localhost'].includes(backend.hostname),
+    'The optional media backend must be an explicitly started local offline harness');
   const puppeteer = require('puppeteer');
   const sucrase = require('sucrase');
   const moduleFile = (module, file) => fs.readFileSync(path.join(path.dirname(require.resolve(module + '/package.json')), 'cjs', file), 'utf8');
@@ -67,10 +113,64 @@ async function checkBrowserStream() {
   };
   const runtime = `const modules=${JSON.stringify(modules)},loaded={};function require(id){if(loaded[id])return loaded[id].exports;const module={exports:{}};loaded[id]=module;new Function('module','exports','require',modules[id])(module,module.exports,require);return module.exports;}window.React=require('react');window.ReactDOM={...require('react-dom'),...require('react-dom/client')};`;
   const compiled = sucrase.transform(source,{transforms:['jsx'],jsxRuntime:'classic',production:true}).code;
+  const styles=fs.readFileSync(path.join(__dirname,'../app/styles/app.css'),'utf8');
+  const clientSource=fs.readFileSync(path.join(__dirname,'../app/src/ApiClient.js'),'utf8').split('const apiClient = new ApiClient();')[0];
+  function installRtcMock(useBackend) {
+    window.__useRtc=false;
+    window.__rtc={offers:0,released:[],peers:new Map(),browserPeers:[]};
+    const NativePeer=window.RTCPeerConnection;
+    window.RTCPeerConnection=class extends NativePeer {constructor(config){super(config);__rtc.browserPeers.push(this);}};
+    const client=useBackend ? new ApiClient() : null;
+    const ready=useBackend ? fetch('/__test/session',{method:'POST'}).then(response=>{
+      if(!response.ok)throw new Error('Offline session unavailable');return response.json();
+    }).then(session=>client.setCsrfToken(session.csrf_token)) : Promise.resolve();
+    window.apiClient={async request(url,options={}) {
+      if(url.endsWith('/config') && !window.__useRtc)return {enabled:false,ice_servers:[]};
+      if(useBackend){
+        await ready;
+        const answer=await client.request(url,options);
+        if(url.endsWith('/offer')){__rtc.offers++;__rtc.peers.set(answer.viewer_id,{peer:__rtc.browserPeers.at(-1)});}
+        if(options.method==='DELETE'){const id=url.split('/').at(-1);__rtc.peers.delete(id);__rtc.released.push(id);}
+        return answer;
+      }
+      if(url.endsWith('/config'))return {enabled:window.__useRtc,ice_servers:[]};
+      if(options.method==='DELETE'){
+        const id=url.split('/').at(-1),item=__rtc.peers.get(id);
+        if(item){clearInterval(item.timer);item.track.stop();item.peer.close();__rtc.peers.delete(id);}
+        __rtc.released.push(id);return {};
+      }
+      if(url.endsWith('/offer')){
+        const peer=new RTCPeerConnection({iceServers:[]});
+        const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
+        const draw=canvas.getContext('2d');let tick=0;
+        const paint=()=>{draw.fillStyle=`rgb(10,${180+(++tick%10)},30)`;draw.fillRect(0,0,640,360);};
+        paint();const track=canvas.captureStream(15).getVideoTracks()[0];
+        peer.addTrack(track);
+        const id='loopback-'+(++__rtc.offers),timer=setInterval(paint,70);
+        __rtc.peers.set(id,{peer,track,timer});
+        await peer.setRemoteDescription(options.body);
+        await peer.setLocalDescription(await peer.createAnswer());
+        if(peer.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{
+          const timeout=setTimeout(()=>reject(new Error('Loopback ICE timeout')),5000);
+          peer.addEventListener('icegatheringstatechange',()=>{if(peer.iceGatheringState==='complete'){clearTimeout(timeout);resolve();}});
+        });
+        return {viewer_id:id,type:'answer',sdp:peer.localDescription.sdp};
+      }
+      throw new Error('Unexpected media API '+url);
+    }};
+  }
   const realJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCGiiivNPhT/9k=', 'base64');
   let activeStreams=0, streams=0, snapshots=0;
   const sockets=new Set();
   const server=http.createServer((request,result)=>{
+    if(backend && (request.url.startsWith('/__test/') || /^\/api\/go2\/video\/(config|offer|viewers\/)/.test(request.url))){
+      const upstream=http.request(new URL(request.url,backend),{method:request.method,headers:{...request.headers,host:backend.host}},response=>{
+        result.writeHead(response.statusCode,response.headers);response.pipe(result);
+      });
+      upstream.on('error',()=>{if(!result.headersSent)result.writeHead(502);result.end();});
+      result.on('close',()=>{if(!result.writableEnded)upstream.destroy();});
+      request.pipe(upstream);return;
+    }
     if(request.url==='/api/go2/video'){
       activeStreams++;streams++;
       result.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=frame','Cache-Control':'no-store'});
@@ -81,8 +181,8 @@ async function checkBrowserStream() {
       return;
     }
     if(request.url.startsWith('/api/go2/video/snapshot')){snapshots++;result.writeHead(200,{'Content-Type':'image/jpeg'});result.end(realJpeg);return;}
-    result.writeHead(200,{'Content-Type':'text/html'});
-    result.end(`<html><body><div id="root"></div><script>${runtime}\n${compiled}\nconst root=ReactDOM.createRoot(document.getElementById('root'));window.renderVideo=connected=>root.render(React.createElement(VideoCanvas,{connected}));window.__hidden=false;Object.defineProperty(document,'hidden',{get:()=>window.__hidden});window.setHidden=hidden=>{window.__hidden=hidden;document.dispatchEvent(new Event('visibilitychange'));};renderVideo(true);</script></body></html>`);
+    result.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+    result.end(`<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}</style></head><body><div id="root"></div><script>${runtime}\n${clientSource}\n(${installRtcMock})(${!!backend});\n${compiled}\nconst root=ReactDOM.createRoot(document.getElementById('root'));window.renderVideo=connected=>root.render(window.__useRtc?React.createElement(MediaWidget,{label:'视频',title:'实时视频',ready:connected},React.createElement(VideoCanvas,{connected})):React.createElement(VideoCanvas,{connected}));window.__hidden=false;Object.defineProperty(document,'hidden',{get:()=>window.__hidden});window.setHidden=hidden=>{window.__hidden=hidden;document.dispatchEvent(new Event('visibilitychange'));};renderVideo(true);</script></body></html>`);
   });
   server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
@@ -91,26 +191,87 @@ async function checkBrowserStream() {
     browser=await puppeteer.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage'],...(process.env.PUPPETEER_EXECUTABLE_PATH?{executablePath:process.env.PUPPETEER_EXECUTABLE_PATH}:{})});
     const page=await browser.newPage();
     const errors=[];
+    const closedStreams=async()=>{
+      const deadline=Date.now()+3000;
+      while(activeStreams && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
+      assert.equal(activeStreams,0,'Retired media request kept its connection');
+    };
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     const green=()=>{const pixel=document.querySelector('canvas')?.getContext('2d').getImageData(10,10,1,1).data;return pixel&&pixel[0]<60&&pixel[1]>130&&pixel[2]<110;};
     await page.waitForFunction(green);
     assert.equal(activeStreams,1);assert.equal(streams,1);assert.equal(snapshots,0);
     await page.evaluate(()=>setHidden(true));
-    await page.waitForFunction(()=>document.querySelector('canvas').getContext('2d').getImageData(10,10,1,1).data[3]===0);
-    await new Promise(resolve=>setTimeout(resolve,100));
+    await page.waitForFunction(()=>{const canvas=document.querySelector('canvas');return !canvas || canvas.getContext('2d').getImageData(10,10,1,1).data[3]===0;});
+    await closedStreams();
     assert.equal(activeStreams,0,'Hidden page retained its MJPEG connection');
     await page.evaluate(()=>setHidden(false));
     await page.waitForFunction(green);
     assert.equal(activeStreams,1);assert.equal(streams,2);
     await page.evaluate(()=>renderVideo(false));
-    await new Promise(resolve=>setTimeout(resolve,100));
+    await page.waitForFunction(()=>!document.querySelector('canvas'));
+    await closedStreams();
     assert.equal(activeStreams,0);
     await page.evaluate(()=>renderVideo(true));
     await page.waitForFunction(green);
     assert.equal(activeStreams,1);assert.equal(streams,3);assert.equal(snapshots,0);
+    await page.evaluate(()=>renderVideo(false));
+    await page.waitForFunction(()=>!document.querySelector('canvas'));
+    await page.evaluate(()=>{window.__useRtc=true;renderVideo(true);});
+    const nativeVideo=()=>{const video=document.querySelector('video');return video?.readyState>=2 && video.videoWidth===640 && video.getVideoPlaybackQuality().totalVideoFrames>=2;};
+    const waitNative=async()=>{
+      try{await page.waitForFunction(nativeVideo);}catch(error){
+        console.error('Video loopback:',JSON.stringify(await page.evaluate(()=>({
+          videos:[...document.querySelectorAll('video')].map(video=>({ready:video.readyState,width:video.videoWidth,time:video.currentTime,paused:video.paused,src:!!video.srcObject,frames:video.getVideoPlaybackQuality().totalVideoFrames,box:video.getBoundingClientRect().toJSON()})),
+          offers:__rtc.offers,peers:[...__rtc.peers].map(([id,item])=>({id,state:item.peer.connectionState})),released:__rtc.released,canvases:document.querySelectorAll('canvas').length}))),errors);
+        throw error;
+      }
+    };
+    await waitNative();
+    assert.equal(await page.$$eval('canvas',nodes=>nodes.length),0,'Continuous playback still used JPEG canvas rendering');
+    assert.equal(activeStreams,0);assert.equal(streams,3);assert.equal(snapshots,0);
+    assert.equal(await page.evaluate(()=>[...__rtc.peers.values()].every(item=>item.peer.sctp===null)),true,
+      'A playback-only peer negotiated a data channel');
+    if(backend){
+      const decoded=await page.evaluate(async()=>{
+        const peer=__rtc.browserPeers.findLast(peer=>peer.connectionState==='connected');
+        const stats=await peer.getStats(),video=[...stats.values()].find(item=>item.type==='inbound-rtp' && item.kind==='video');
+        return {framesDecoded:video?.framesDecoded,codec:stats.get(video?.codecId)?.mimeType,sctp:peer.sctp!==null};
+      });
+      assert(decoded.framesDecoded>=2 && /^video\/(H264|VP8)$/i.test(decoded.codec),JSON.stringify(decoded));
+      assert.equal(decoded.sctp,false);
+      console.log('PASS: Chrome received Python playback frames '+JSON.stringify(decoded));
+    }
+    await page.click('[aria-label="放大视频"]');
+    await page.waitForSelector('dialog[open] video');
+    await waitNative();
+    await page.waitForFunction(()=>__rtc.peers.size===1);
+    await page.setViewport({width:390,height:844});
+    assert.equal(await page.$eval('video',node=>node.muted && node.playsInline && node.autoplay),true);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>!document.querySelector('dialog'));
+    await waitNative();
+    await page.waitForFunction(()=>__rtc.peers.size===1);
+    await page.evaluate(()=>setHidden(true));
+    await page.waitForFunction(()=>__rtc.peers.size===0 && document.querySelector('video').srcObject===null);
+    await page.evaluate(()=>setHidden(false));
+    await waitNative();
+    await page.waitForFunction(()=>__rtc.peers.size===1);
+    await page.evaluate(()=>renderVideo(false));
+    await page.waitForFunction(()=>__rtc.peers.size===0 && document.querySelector('video').srcObject===null);
+    assert.equal(activeStreams,0);assert.equal(streams,3);assert.equal(snapshots,0);
+    if(backend){
+      const stats=await page.evaluate(()=>fetch('/__test/stats').then(response=>response.json()));
+      assert.equal(stats.viewers,0,JSON.stringify(stats));
+      assert.equal(stats.jpeg_requests,0,JSON.stringify(stats));
+      assert.equal(stats.cached_jpegs,0,JSON.stringify(stats));
+      assert(stats.completed_viewers>=4 && stats.frames_sent>=8,JSON.stringify(stats));
+      assert.equal(stats.data_channels,0);
+      console.log('PASS: actual Python router/playback cleanup '+JSON.stringify(stats));
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS: real browser decodes chunked JPEG stream with one connection, clears/aborts on hide and reconnects without snapshot polling.');
+    console.log('PASS: actual WebRTC loopback video plays without JPEG requests, keeps read-only peers and releases thumbnail/dialog/mobile/hidden/disconnected viewers.');
   } finally {
     await browser?.close();
     for(const socket of sockets)socket.destroy();
@@ -132,6 +293,71 @@ async function checkBrowserStream() {
   for (const invalid of [bytes('--frame\r\nContent-Length: 2097153\r\n\r\n'),bytes('x'.repeat(4096)),new Uint8Array(2*2097152+4097)]) {
     await assert.rejects(()=>parser(response([invalid]),()=>{}),/limit|header/);
   }
+
+  const rtc=harness({webrtc:true});
+  const closeRtc=rtc.mountRtc();
+  assert.equal(rtc.fetches.length,0,'Normal playback must not start MJPEG or snapshots');
+  assert.equal(rtc.requests[0].url,'/api/go2/video/config');
+  const peer=await rtc.negotiate();
+  assert.deepEqual(JSON.parse(JSON.stringify(peer.transceivers)),[{kind:'video',direction:'recvonly'}],
+    'The browser peer must only receive video, without a robot control channel');
+  assert.equal(peer.config.iceServers[0].urls,'stun:simulated.invalid');
+  assert.deepEqual(JSON.parse(JSON.stringify(rtc.requests.find(request=>request.options.method==='POST').options.body)),
+    {type:'offer',sdp:'mock-video-offer'});
+  const live=rtc.track();rtc.paint();
+  assert.equal(rtc.video.srcObject,live.stream);
+  assert.equal(rtc.states.at(-1),null,'Real video progress should keep fallback disabled');
+  assert.equal(rtc.tree.children[0].type,'video');
+  assert.equal(rtc.tree.children[0].props.muted,true);
+  assert.equal(rtc.tree.children[0].props.playsInline,true);
+  rtc.visibility(true);await flush();
+  assert.equal(peer.closed,true);assert.equal(live.track.stopped,true);assert.equal(rtc.video.srcObject,null);
+  assert(rtc.requests.some(request=>request.url.endsWith('/viewers/viewer-1') && request.options.method==='DELETE'));
+  assert.equal(rtc.frameCallbacks.size,0,'Hidden video retained frame callbacks');
+  assert.equal(rtc.timers.size,0,'Hidden video retained negotiation or retry timers');
+  rtc.visibility(false);await flush();
+  const nextPeer=await rtc.negotiate('viewer-2');rtc.track(nextPeer);rtc.paint();
+  closeRtc();await flush();
+  assert.equal(nextPeer.closed,true);assert.equal(rtc.listeners.size,0);assert.equal(rtc.timers.size,0);
+  assert(rtc.requests.some(request=>request.url.endsWith('/viewers/viewer-2')));
+
+  const retired=harness({webrtc:true});
+  const retire=retired.mountRtc();
+  retired.requests[0].resolve({ice_servers:[]});await flush();
+  const oldOffer=retired.requests.find(request=>request.options.method==='POST');
+  retire();const retireNew=retired.mountRtc();
+  oldOffer.resolve({type:'answer',sdp:'late-answer',viewer_id:'late-viewer'});await flush();
+  assert(retired.peers[0].closed);
+  assert.equal(retired.peers[0].remoteDescription,undefined,'Retired negotiation installed its late answer');
+  assert(retired.requests.some(request=>request.url.endsWith('/viewers/late-viewer')),'Late allocated viewer was leaked');
+  retireNew();await flush();
+
+  const oldConfig=harness({webrtc:true});
+  const retireConfig=oldConfig.mountRtc();retireConfig();
+  oldConfig.requests[0].resolve({ice_servers:[]});await flush();
+  assert.equal(oldConfig.peers.length,0,'Late config created a peer after unmount');
+
+  const frozen=harness({webrtc:true});
+  const closeFrozen=frozen.mountRtc();const frozenPeer=await frozen.negotiate('frozen');frozen.track();frozen.paint();
+  frozen.advance(8100);frozen.video.currentTime+=8.1;frozen.fire(1000);await flush();
+  assert(frozenPeer.closed,'A frozen video remained connected indefinitely');
+  assert(frozen.states.at(-1),'Frozen video did not activate fallback');
+  frozen.fire(30000);await flush();
+  assert.equal(frozen.requests.filter(request=>request.url.endsWith('/config')).length,2,'Fallback never retried continuous video');
+  closeFrozen();await flush();
+
+  const ice=harness({webrtc:true,iceComplete:false});
+  const closeIce=ice.mountRtc();ice.requests[0].resolve({ice_servers:[]});await flush();
+  ice.fire(8000);await flush();
+  assert(ice.peers[0].closed,'Stalled ICE gathering retained its peer');
+  assert(ice.states.at(-1));
+  assert.equal(ice.requests.filter(request=>request.options.method==='POST').length,0);
+  closeIce();await flush();
+
+  const disabled=harness({webrtc:true});
+  const closeDisabled=disabled.mountRtc();disabled.requests[0].resolve({enabled:false});await flush();
+  assert.equal(disabled.peers.length,0);assert(disabled.states.at(-1));closeDisabled();
+  console.log('PASS: read-only WebRTC negotiation, native video progress, stall fallback/retry, ICE timeout and retired/hidden/unmounted viewer cleanup.');
 
   const reconnect=harness();
   const oldCleanup=reconnect.mount();

@@ -597,7 +597,7 @@ async def test_provider_identity_reaches_graph_and_original_executor(bound_liste
         (FaceCandidate('owner-1', '主人', 99),))))
     source_frame = {**face_frame(1), 'faces': {'count': 1, 'boxes': [(0, 0, 100, 100)]}}
     skill = IdentitySkill(provider, SimpleNamespace(get=lambda _: person), lambda: (source_frame, b'jpeg'))
-    monkeypatch.setattr(skill, '_get_face_crop', lambda: b'fresh-face')
+    monkeypatch.setattr(skill, '_get_face_crop', lambda **_kwargs: b'fresh-face')
     skill.add_callback(service._on_identity_event)
     adapter.on_vision_frame(face_frame(1))
     await skill.recognize_now()
@@ -668,7 +668,7 @@ async def test_inflight_identity_for_departed_face_is_discarded(monkeypatch):
     skill = IdentitySkill(SimpleNamespace(search_persons=search),
         SimpleNamespace(get=lambda _: SimpleNamespace(person_id='owner-1', name='主人', role='owner')),
         lambda: (source_frame, b'jpeg'))
-    monkeypatch.setattr(skill, '_get_face_crop', lambda: b'old-face')
+    monkeypatch.setattr(skill, '_get_face_crop', lambda **_kwargs: b'old-face')
     observations = []
     skill.add_callback(lambda event: observations.append(event.current.status))
     skill.on_vision_frame(face_frame(1), demand=('owner-teaching',))

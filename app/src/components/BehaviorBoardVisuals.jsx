@@ -50,7 +50,8 @@ function behaviorTransitionEventLabel(event,definition,catalog) {
     const colors={'255,0,0':'红','0,255,0':'绿','0,0,255':'蓝','255,255,0':'黄',
       '0,255,255':'青','255,0,255':'紫','255,255,255':'白'};
     const rgb=[where.r,where.g,where.b];
-    const color=rgb.every(Number.isInteger)?colors[rgb.join(',')]:null;
+    const category=(declared.colorMatching || catalog?.color_matching)?.colors?.find(item=>item.id===where.color);
+    const color=category?category.label.replace(/色$/,''):rgb.every(Number.isInteger)?colors[rgb.join(',')]:null;
     if(source?.parameters?.color && typeof source.name==='string' && source.name.trim() && color) {
       const name=typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:source.unit_id,name:source.name}):source.name;
       return `${name}变${color}`;

@@ -848,7 +848,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
         if not frame_is_fresh(frame):
             return
         try:
-            signatures = await invoke_blocking(self._read_target_signatures)
+            signatures = await asyncio.to_thread(self._read_target_signatures)
         except (OSError, ValueError):
             if generation == self._target_generation:
                 self._invalidate_target_facts()
@@ -862,11 +862,16 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._sync_target_listeners(signatures)
         if not signatures:
             return
-        jpeg = vision_loop.get_frame(frame['frame_id'])
-        if jpeg is None:
-            return
+        sample = vision_loop.get_frame_sample(frame['frame_id'])
+        if sample is not None and not isinstance(sample, bytes):
+            image = await asyncio.to_thread(sample.image)
+            jpeg = None
+        else:
+            image = jpeg = await asyncio.to_thread(vision_loop.get_frame, frame['frame_id'])
+            if image is None:
+                return
         gate = self._target_scene
-        scene = await invoke_blocking(gate.observe, jpeg, frame_id=frame['frame_id'])
+        scene = await asyncio.to_thread(gate.observe, image, frame_id=frame['frame_id'])
         if (generation != self._target_generation or gate is not self._target_scene
                 or not get_goal_registry().is_current(goal_revision)
                 or not frame_is_fresh(frame)):
@@ -881,6 +886,13 @@ class PersonTeachingListener(_ObservationTeachingListener):
         self._target_schedule.start(time.monotonic())
         failed = False
         try:
+            if jpeg is None:
+                jpeg = await asyncio.to_thread(sample.jpeg)
+            if (generation != self._target_generation or gate is not self._target_scene
+                    or not get_goal_registry().is_current(goal_revision)
+                    or not frame_is_fresh(frame) or not self._target_sampling_allowed()):
+                self._target_schedule.cancel()
+                return
             # A late response never renews the original camera timestamp.
             async with asyncio.timeout(max(.1, 5 - (time.time() - frame['ts']))):
                 observed = await observe_targets(jpeg, frame, targets)
@@ -905,7 +917,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
             self._pause_target_observation()
             return
         try:
-            current = await invoke_blocking(self._read_target_signatures)
+            current = await asyncio.to_thread(self._read_target_signatures)
         except (OSError, ValueError):
             self._target_schedule.cancel()
             if generation == self._target_generation:

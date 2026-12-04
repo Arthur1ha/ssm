@@ -3,7 +3,10 @@ from copy import deepcopy
 import hashlib
 import json
 
-from cloud.agents.common.training.events import SHARED_EVENTS, DEVICE_EVENT_IDS, event_sources_for
+from cloud.agents.common.training.events import (
+    SHARED_EVENTS, LEGACY_SHARED_EVENTS, DEVICE_EVENT_IDS, COLOR_EVENT_IDS, event_sources_for,
+)
+from cloud.agents.common.training.colors import COLOR_MATCHING
 from cloud.agents.common.training.timers import TIMER_EVENT
 
 
@@ -77,7 +80,7 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
                 edge['events'] = deepcopy(raw['training_events_legacy'])
         predecessors.append(legacy)
     if any(edge['trainable'] for edge in transitions):
-        result['events'].extend(deepcopy(SHARED_EVENTS))
+        result['events'].extend(deepcopy(LEGACY_SHARED_EVENTS))
         for edge in result['transitions']:
             if edge['trainable']:
                 edge['events'].extend(sorted(DEVICE_EVENT_IDS))
@@ -101,6 +104,21 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
             for edge in legacy['transitions']:
                 edge['events'] = [key for key in edge['events'] if key not in removed_events]
             predecessors.append(legacy)
+    if any(edge['trainable'] for edge in transitions):
+        # Range semantics belong to the execution fingerprint. Old hashes keep
+        # exact RGB rules but cannot authorize the newly added category filter.
+        current_shared = {event['id']: event for event in SHARED_EVENTS}
+        result['events'] = [deepcopy(current_shared.get(event['id'], event)) for event in result['events']]
+        result['color_matching'] = deepcopy(COLOR_MATCHING)
+        # Preserve additive Card rollouts built with the current color contract
+        # as well as the deployed exact-RGB predecessors above.
+        for predecessor in list(predecessors):
+            if not any(event['id'] == 'device.parameter_changed' for event in predecessor['events']):
+                continue
+            current = deepcopy(predecessor)
+            current['events'] = [deepcopy(current_shared.get(event['id'], event)) for event in current['events']]
+            current['color_matching'] = deepcopy(COLOR_MATCHING)
+            predecessors.append(current)
     # Provider health controls runtime admission, not execution capability.
     # Keep raw predecessors below for already confirmed deployed fingerprints.
     capability = deepcopy(result)
@@ -129,6 +147,7 @@ def catalog_for(card: dict, *, source_cards=None) -> dict:
                 if fingerprint != result['hash']:
                     exclusions[fingerprint] = sorted(removed)
                     contracts[fingerprint] = {
+                        'color_matching': legacy.get('color_matching') == result.get('color_matching'),
                         'event_ids': [event['id'] for event in legacy['events']],
                         'transition_events': {edge['id']: edge['events'] for edge in legacy['transitions']
                                               if edge['trainable']}}
@@ -157,6 +176,10 @@ def capability_matches(record: dict, catalog: dict) -> bool:
     if record.get('capability_hash') not in catalog.get('compatible_hashes', []):
         return False
     contract = catalog.get('compatible_hash_contracts', {}).get(record.get('capability_hash'))
+    trigger = (record.get('definition') or {}).get('trigger') or {}
+    if (trigger.get('event_id') in COLOR_EVENT_IDS and 'color' in trigger.get('where', {})
+            and not (contract or {}).get('color_matching')):
+        return False
     if contract is not None:
         definition = record.get('definition') or {}
         edges = contract['transition_events']

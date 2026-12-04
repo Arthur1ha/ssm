@@ -24,7 +24,7 @@ import numpy as np
 
 from cloud.go2.perception.mediapipe_motion import MediaPipeMotion
 from cloud.go2.perception.human_motion import GESTURES, BODY_ACTIONS
-from cloud.go2.perception.vision import decode_frame, detect
+from cloud.go2.perception.vision import decode_frame, detect, vision_loop
 
 
 def _rss_kib():
@@ -118,8 +118,9 @@ def _measure(args, detector=None):
         'cpu_percent_of_one_vcpu': cpu / wall * 100 if wall else None,
         'rss_before_kib': before_rss, 'rss_after_kib': _rss_kib(),
         'process_peak_rss_kib': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        'estimated_existing_loop_mean_interval_s': 1 + statistics.mean(totals) / 1000,
-        'interval_note': 'Estimate: existing 1s sleep plus measured analysis, not observed live cadence.'}
+        'configured_raw_sample_interval_s': vision_loop.interval,
+        'estimated_detection_capacity_fps': min(1 / vision_loop.interval, 1000 / statistics.mean(totals)),
+        'interval_note': 'Local file timing and configured sampling budget only; latest-frame dropping and concurrent playback require live measurement.'}
     if detector is not None:
         report.update(motion=_distribution(motions), recognized_frames=evidence_frames,
                       recognized_gestures=sorted(recognized_gestures),

@@ -17,6 +17,17 @@ def jpeg():
     return encoded.tobytes()
 
 
+def test_current_identity_reads_metadata_without_materializing_camera_jpeg(tmp_path):
+    skill, _provider, _memory = make_skill(tmp_path)
+    current_frame = frame()
+    skill._frame_metadata_getter = lambda: current_frame
+    def forbidden():
+        raise AssertionError('Reading identity status must not encode a JPEG')
+    skill._frame_getter = forbidden
+    skill._current = skill._snapshot('unknown', ts=current_frame['ts'])
+    assert skill.current.status == 'unknown'
+
+
 def frame(count=1):
     boxes = [(30, 30, 100, 100)] * count
     return {

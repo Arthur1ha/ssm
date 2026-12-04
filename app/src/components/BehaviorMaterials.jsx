@@ -11,7 +11,7 @@ const BehaviorMaterials = (() => {
     duration_s:'时长（秒）',interval:'间隔（秒）',interval_ms:'间隔（毫秒）',state:'灯光',enabled:'启用',
     timeout_s:'最长等待（秒）',confidence:'识别置信度',volume:'音量',mode:'模式',source_unit_id:'来源',
     state_field:'状态类型',value:'变为',parameter:'参数',action:'动作',level:'光线',
-    gesture:'手势',posture:'动作'};
+    gesture:'手势',posture:'姿态'};
   const values = {forward:'前进',backward:'后退',left:'左移',right:'右移',turn_left:'左转',turn_right:'右转',
     ON:'常亮',OFF:'熄灭',BLINKING:'闪烁',standing:'站立',lying:'趴卧',sitting:'坐下',moving:'移动',
     white:'白色',red:'红色',yellow:'黄色',blue:'蓝色',green:'绿色',cyan:'青色',purple:'紫色',
@@ -27,7 +27,7 @@ const BehaviorMaterials = (() => {
   const eventNames = {'sensor.sound_detected':'检测到声音','sensor.light_changed':'光线变化',
     'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
     'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品',
-    'vision.hand_gesture':'手势识别','vision.body_posture':'动作识别',
+    'vision.hand_gesture':'手势识别','vision.body_posture':'姿态识别',
     'device.state_changed':'状态变化','device.parameter_changed':'参数变化',
     'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {
@@ -38,6 +38,7 @@ const BehaviorMaterials = (() => {
     return chinese(candidate) ? candidate : eventNames[item?.id] || '设备能力';
   }
   function parameterLabel(key,spec = {},labels = {}) {
+    if(key==='posture')return '姿态';
     return chinese(labels[key]) ? labels[key] : chinese(spec.title) ? spec.title : parameters[key] || '参数';
   }
   function valueLabel(value,spec = {}) {
@@ -173,7 +174,7 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
     const select=!!spec.enum || spec.type==='boolean';
     const options=spec.enum || [true,false];
     const emptyOption=!(eventFields && required.has(key) && options.length);
-    const selectedLabel=value===''?(required.has(key)?'请选择':'默认'):BehaviorMaterials.valueLabel(value,spec);
+    const selectedLabel=value===''?(spec.emptyLabel || (required.has(key)?'请选择':'默认')):BehaviorMaterials.valueLabel(value,spec);
     const change=event=>{
       const raw=event.target.value;
       onChange?.(key,raw===''?undefined:spec.type==='boolean'?raw==='true':numeric?Number(raw):raw);
@@ -182,10 +183,11 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
       BehaviorMaterials.fieldWidth(select?selectedLabel:value===''?placeholder:value,select || numeric?26:12);
     return <label key={key} className={`behavior-param behavior-param--${numeric?'number':'text'}${text?' behavior-param--implicit':''}`}
       data-param-key={key} title={label}>
-      <span>{label}</span>
+      <span>{label}{spec.format==='color-category' && spec['x-enum-colors']?.[value] && <i className="behavior-event-color" aria-hidden="true"
+        style={{backgroundColor:spec['x-enum-colors'][value]}}/>}</span>
       {select ? <select aria-label={label} data-field={key}
         value={String(value)} disabled={disabled} style={{width}} onChange={change}>
-        {emptyOption && <option value="">{eventFields?'不限':required.has(key)?'请选择':'默认'}</option>}
+        {emptyOption && <option value="">{spec.emptyLabel || (eventFields?'不限':required.has(key)?'请选择':'默认')}</option>}
         {options.map(option=><option key={String(option)} value={String(option)}>{BehaviorMaterials.valueLabel(option,spec)}</option>)}
       </select> : <input aria-label={label} data-field={key} type={numeric?'number':['time','datetime-local'].includes(spec.format)?spec.format:'text'}
         inputMode={numeric?'decimal':undefined} step={spec.type==='integer'?1:numeric?'any':undefined}
@@ -208,7 +210,6 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
   const variant=item.kind==='event' && BehaviorDraft.eventSpec?BehaviorDraft.eventSpec(selectedVariant,params):selectedVariant;
   const fieldValues=item.kind==='event' && BehaviorDraft.eventValues?BehaviorDraft.eventValues(variant,params):params;
   const name=BehaviorMaterials.label(item);
-  const issues=BehaviorDraft.parameterIssues?.(variant.schema,fieldValues) || [];
   const material=()=>({...variant,kind:item.kind,params,...(variant.id==='peer.message'?{situation:value?.situation || null}:{})});
   const update=(key,next)=>{
     const updated=item.kind==='event' && BehaviorDraft.updateEventParams?BehaviorDraft.updateEventParams(variant,params,key,next):{...params};
@@ -248,14 +249,12 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
     </select>}
     <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact eventFields={item.kind==='event'} onPatch={patch}
       fixed={variant.fixed} onChange={update} disabled={disabled}/>
-    {variant.id==='system.timer' && params.kind==='delay' && <span className="behavior-material__availability">确认此版本后开始计时</span>}
     {variant.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
       <span>内容符合</span><input aria-label="消息适用情境" placeholder="不限内容" value={value?.situation || ''} disabled={disabled}
         style={{width:BehaviorMaterials.fieldWidth(value?.situation || '不限内容')}}
         onChange={event=>onChange?.({variant:variant.id,params,situation:event.target.value})}/>
     </label>}
-    {issues.length>0 && <span className="behavior-material__availability" role="status">{issues[0]}</span>}
-    {unavailable && <span className="behavior-material__availability" role="status">{availabilityReason}</span>}
+    {unavailable && <span className="behavior-material__availability" role="status" title={availabilityReason}>不可用</span>}
     {onRemove && <button type="button" className="behavior-icon-button" onClick={event=>{event.stopPropagation();onRemove();}} aria-label="删除未连接组件">×</button>}
   </div>;
 }
