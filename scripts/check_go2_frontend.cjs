@@ -159,7 +159,7 @@ async function checkInteractions() {
   const ChatPanel=()=>null,BehaviorWorkspace=()=>null;
   const ui=vm.createContext({React,window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},
     document:{hidden:false,addEventListener(){},removeEventListener(){}},
-    console,setTimeout,clearTimeout,setInterval,clearInterval,crypto:{randomUUID},ChatPanel,BehaviorWorkspace,Icon:()=>null,
+    console,setTimeout,clearTimeout,setInterval,clearInterval,crypto:{randomUUID},AbortController,ChatPanel,BehaviorWorkspace,ResponsePolicyWorkspace:()=>null,Icon:()=>null,
     sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},
     apiClient:{eventsConnected:true,devicesSynced:true,
       addEventListener(name,callback){listeners.set(name,callback);},

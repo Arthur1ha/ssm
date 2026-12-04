@@ -2,6 +2,9 @@
 function useSendIntent() {
   const {useState,useCallback,useEffect,useRef} = React;
   const [thinking,setThinking] = useState(false);
+  const [stopping,setStopping] = useState(false);
+  const stoppingRef = useRef(false);
+  const [waiting,setWaiting] = useState(false);
   const activeRef = useRef(null);
   const latestRef = useRef(null);
   const completedRef = useRef(new Map());
@@ -20,7 +23,7 @@ function useSendIntent() {
     if (activeRef.current === request) {activeRef.current=null;setThinking(false);}
   },[]);
   const resetTimeout = useCallback((request,milliseconds=150000) => {
-    if (!request || activeRef.current !== request) return;
+    if (!request || request.stopRequested || activeRef.current !== request) return;
     clearTimeout(request.timeoutId);
     request.timeoutId=setTimeout(() => {
       finish(request);
@@ -42,7 +45,7 @@ function useSendIntent() {
       if (!request) return;
       // A replaced goal may still receive a physical receipt. Keep that fact
       // on its original request, without reviving its plans or final speech.
-      if (request.superseded && !(['run_stage','agent_progress'].includes(payload.type)
+      if ((request.superseded || request.stopRequested) && !(['run_stage','agent_progress'].includes(payload.type)
           && (payload.fact_kind === 'result' || payload.public_result))) return;
       const source=payload.source_event_id || payload.event_id;
       const identity=source ? `${payload.trace_id}:${source}` : '';
@@ -53,8 +56,9 @@ function useSendIntent() {
       }
       const current=latestRef.current === request;
       const awaiting=payload.status === 'needs_clarification' || payload.stage === 'question';
-      if (current && awaiting) pendingRunRef.current=payload.run_id || null;
+      if (current && awaiting) {pendingRunRef.current=payload.run_id || null;setWaiting(true);}
       if (payload.type === 'agent_reply') {
+        if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);}
         if (payload.text) request.callbacks.onMessage?.(payload.text,payload.agent_id,payload);
         if (['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) finish(request);
         return;
@@ -62,8 +66,8 @@ function useSendIntent() {
       if (['run_stage','agent_progress'].includes(payload.type)) {
         request.callbacks.onProgress?.(payload);
         const terminal=['finished','done','partial','failed','denied','question'].includes(payload.stage);
-        if (terminal && ['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) {
-          if (current && !awaiting) pendingRunRef.current=null;
+        if (terminal && !request.stopRequested && ['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) {
+          if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);}
           finish(request);
         } else resetTimeout(request);
         return;
@@ -83,7 +87,7 @@ function useSendIntent() {
   },[finish,resetTimeout]);
 
   const send=useCallback(async (text,callbacks={}) => {
-    if (!text.trim()) return;
+    if (!text.trim() || stoppingRef.current) return;
     const previous=activeRef.current;
     if (previous) {
       previous.superseded=true;
@@ -91,16 +95,19 @@ function useSendIntent() {
       finish(previous);
       pendingRunRef.current=null;
     }
-    const request={callbacks,timeoutId:null,traceId:null,pendingEvents:[]};
+    const request={callbacks,timeoutId:null,traceId:null,pendingEvents:[],
+      requestId:`intent_${crypto.randomUUID().replaceAll('-','')}`,controller:new AbortController()};
     activeRef.current=request;latestRef.current=request;setThinking(true);
     resetTimeout(request);
-    const body={text:text.trim()};
+    setWaiting(false);
+    const body={text:text.trim(),request_id:request.requestId};
     if (pendingRunRef.current) body.resume_run_id=pendingRunRef.current;
     if (callbacks.selection) body.selection=callbacks.selection;
     if (callbacks.deviceHint) body.device_hint=callbacks.deviceHint;
     if (callbacks.intentHint) body.intent_hint=callbacks.intentHint;
     try {
-      const accepted=await apiClient.request('/api/intents',{method:'POST',body});
+      const accepted=await apiClient.request('/api/intents',{method:'POST',body,signal:request.controller.signal});
+      request.goalRevision=accepted.goal_revision;
       request.traceId=accepted.trace_id || null;
       if (request.traceId) {
         if (request.superseded) {
@@ -112,10 +119,32 @@ function useSendIntent() {
         buffered.forEach(payload=>apiClient.dispatchEvent(Object.assign(new Event('server-event'),{detail:payload})));
       }
     } catch(error) {
-      finish(request);
-      if (!request.superseded) callbacks.onStatus?.(apiErrorText(error,'命令没有送达，请稍后再试'));
+      if (!request.stopRequested) {
+        finish(request);
+        if (!request.superseded) callbacks.onStatus?.(apiErrorText(error,'命令没有送达，请稍后再试'));
+      }
     }
   },[finish,resetTimeout]);
-  return {thinking,send};
+  const stop=useCallback(async () => {
+    const request=activeRef.current || (pendingRunRef.current ? latestRef.current : null);
+    if (!request || stoppingRef.current) return;
+    request.stopRequested=true;
+    request.callbacks.onSuperseded?.();
+    clearTimeout(request.timeoutId);
+    stoppingRef.current=true;setStopping(true);
+    try {
+      const result=await apiClient.request('/api/intents/stop',{method:'POST',body:{
+        request_id:request.requestId,...(request.goalRevision ? {goal_revision:request.goalRevision} : {})}});
+      request.superseded=true;
+      request.controller.abort();
+      pendingRunRef.current=null;setWaiting(false);
+      finish(request);
+      request.callbacks.onStatus?.(result.result==='superseded' ? '原任务已结束或被新任务替代' : result.physical_stop==='unknown'
+        ? '流程已取消，设备停止尚未确认' : '已停止');
+    } catch(error) {
+      request.callbacks.onStatus?.(apiErrorText(error,'停止未确认，请再次点击停止'));
+    } finally {stoppingRef.current=false;setStopping(false);}
+  },[finish]);
+  return {thinking,stopping,waiting,send,stop};
 }
 window.useSendIntent=useSendIntent;

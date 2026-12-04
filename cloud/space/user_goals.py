@@ -38,6 +38,8 @@ class GoalRegistry:
             request = self.directory / "requests" / (identity + ".json")
             prior = read_record(request) if run_id else None
             if prior:
+                if prior.get("stopped"):
+                    raise GoalSuperseded("user_stop")
                 if current["revision"] != prior["revision"]:
                     raise GoalSuperseded("request_already_superseded")
                 return prior["revision"]
@@ -47,6 +49,74 @@ class GoalRegistry:
             write_record(self.path, {"schema_version": 1, "revision": revision,
                                     "session_id": session_id, "run_id": run_id})
         return revision
+
+    def request_path(self, session_id: str, request_id: str) -> Path:
+        identity = sha256(f"{session_id}\0{request_id}".encode()).hexdigest()
+        return self.directory / "requests" / (identity + ".json")
+
+    def bind_request(self, session_id: str, request_id: str, revision: int) -> None:
+        """Bind a clarification request to its original server-owned target."""
+        with locked_directory(self.directory):
+            path = self.request_path(session_id, request_id)
+            prior = read_record(path) or {}
+            if prior.get("stopped"):
+                raise GoalSuperseded("user_stop")
+            if prior.get("revision") not in (None, revision):
+                raise GoalSuperseded("request_already_superseded")
+            self.check(revision)
+            write_record(path, {"schema_version": 1, "revision": revision})
+
+    def stop(self, session_id: str, request_id: str = "", revision: int | None = None) -> dict:
+        """Atomically revoke only the addressed goal; retire early requests too."""
+        with locked_directory(self.directory):
+            current = self.current()
+            path = self.request_path(session_id, request_id) if request_id else None
+            prior = read_record(path) if path else None
+            if request_id and revision:
+                bound = (prior or {}).get("revision", (prior or {}).get("goal_revision"))
+                if bound is None and current.get("session_id") == session_id and current.get("run_id") == request_id:
+                    bound = current["revision"]
+                if bound != revision:
+                    return {"result": "superseded", "goal_revision": revision,
+                            "physical_stop": "not_required"}
+            if revision:
+                stopped = read_record(self.request_path(session_id, "stop:" + str(revision)))
+                if stopped:
+                    return {**stopped, "duplicate": True}
+            if prior and prior.get("stopped"):
+                return {**prior, "duplicate": True}
+            target = revision or (prior or {}).get("revision")
+            if not target and request_id:
+                if current.get("session_id") == session_id and current.get("run_id") == request_id:
+                    target = current["revision"]
+                else:
+                    receipt = {"schema_version": 1, "stopped": True, "result": "cancelled", "goal_revision": 0,
+                               "physical_stop": "not_required"}
+                    write_record(path, receipt)
+                    return receipt
+            if (target != current["revision"] or current.get("session_id") != session_id
+                    or (prior and revision and prior.get("revision") != revision)
+                    or (revision and request_id and not prior and current.get("run_id") != request_id)):
+                return {"result": "superseded", "goal_revision": target or 0,
+                        "physical_stop": "not_required"}
+            request_id = request_id or current.get("run_id", "")
+            path = self.request_path(session_id, request_id)
+            next_revision = max(int(current["revision"]) + 1, int(time.time() * 1000))
+            receipt = {"schema_version": 1, "stopped": True, "result": "cancelled", "revision": target,
+                       "goal_revision": target, "stop_revision": next_revision,
+                       "request_id": request_id, "physical_stop": "unknown"}
+            write_record(path, receipt)
+            write_record(self.request_path(session_id, "stop:" + str(target)), receipt)
+            write_record(self.path, {"schema_version": 1, "revision": next_revision, "session_id": session_id,
+                                    "run_id": "stop_" + request_id, "stopped_revision": target})
+            return receipt
+
+    def finish_stop(self, session_id: str, receipt: dict, result: dict) -> None:
+        with locked_directory(self.directory):
+            write_record(self.request_path(session_id, receipt["request_id"]),
+                         {**receipt, **result})
+            write_record(self.request_path(session_id, "stop:" + str(receipt["goal_revision"])),
+                         {**receipt, **result})
 
     def is_current(self, revision: int) -> bool:
         # Unbound maintenance/autonomous callers retain their existing guards.

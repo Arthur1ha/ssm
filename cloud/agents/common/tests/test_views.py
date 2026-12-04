@@ -59,6 +59,10 @@ def test_historical_run_view_survives_next_request(tmp_path, monkeypatch):
 
 def test_interrupted_run_view_reports_question(tmp_path, monkeypatch):
     monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
+    monkeypatch.setenv("SSM_USER_GOALS_DIR", str(tmp_path / "goals"))
+    from cloud.space.user_goals import get_goal_registry
+    goals = get_goal_registry()
+    revision = goals.advance("ses", "clarify")
     saver = FileCheckpointSaver(tmp_path / "checkpoints")
     index = FileRunIndex(tmp_path / "index")
     index.put_if_absent("clarify", "go2", "ses", thread_id_for("go2", "ses"))
@@ -68,7 +72,8 @@ def test_interrupted_run_view_reports_question(tmp_path, monkeypatch):
             return AIMessage(content='{"kind":"question","text":"去哪里？"}')
 
     asyncio.run(run_role_graph(
-        GraphRun("clarify", "ses", "带我去", time.time() + 30, agent_id="go2"),
+        GraphRun("clarify", "ses", "带我去", time.time() + 30, agent_id="go2",
+                 goal_revision=revision),
         model=AskingModel(), tool_schemas={},
         build_messages=lambda run: [HumanMessage(content=run.goal)],
         execute=lambda *_args: {"result": "ok"}, checkpointer=saver,
@@ -77,3 +82,8 @@ def test_interrupted_run_view_reports_question(tmp_path, monkeypatch):
     view = load_run("clarify", "ses", "go2", index=index, checkpointer=saver)
     assert view.status == "needs_clarification"
     assert view.question == "去哪里？"
+    goals.stop("ses", "clarify")
+    stopped = load_run("clarify", "ses", "go2", index=index, checkpointer=saver)
+    assert stopped.status == "cancelled"
+    assert stopped.question == stopped.response == ""
+    assert not stopped.reply_ready

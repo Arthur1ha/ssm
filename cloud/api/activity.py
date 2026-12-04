@@ -132,11 +132,15 @@ async def reconcile_current_activity() -> None:
         store.activate(activity_id)
 
 
-async def user_intervention(source_event_id: str = "") -> int:
+async def user_intervention(source_event_id: str = "", *, goal_revision: int = 0) -> int:
     """Call after the API authenticated a new user write, before executing it."""
-    revision = get_activity_store().note_user_intervention(source_event_id)
-    await end_current_activity("user_intervention")
-    return revision
+    async with _transition_lock:
+        if goal_revision:
+            from cloud.space.user_goals import get_goal_registry
+            get_goal_registry().check(goal_revision)
+        revision = get_activity_store().note_user_intervention(source_event_id)
+        await _end_locked("user_intervention")
+        return revision
 
 
 async def start_activity(text: str, source_event_id: str, user_revision: int,

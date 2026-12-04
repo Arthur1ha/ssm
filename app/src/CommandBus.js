@@ -37,7 +37,10 @@ const commandBus = {
     const deviceChat = (action === 'chat' || behavior) && !go2Run;
     const taskId = go2Run ? (options.requestId || params.resume_run_id || params.task_id || `go2_${crypto.randomUUID().replaceAll('-', '')}`) : null;
     const lampRunId = deviceChat ? (options.requestId || params.run_id || `lamp_${crypto.randomUUID().replaceAll('-', '')}`) : null;
+    if (options.signal?.aborted) return {result:'cancelled'};
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    options.signal?.addEventListener('abort',abort,{once:true});
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? (deviceChat ? 60000 : 30000));
     try {
       const endpoint = go2Chat && params.resume_run_id
@@ -50,41 +53,46 @@ const commandBus = {
             deviceChat && !behavior ? { ...params, run_id: lampRunId } : params,
             ...(behavior ? {request_id:taskId || lampRunId} : {}) }, signal: controller.signal,
       });
+      if (options.signal?.aborted) return {result:'cancelled'};
       if (data?.result && typeof data.result === 'object') {
-        if (unitId === 'go2' && data.result.result === 'executing' && data.result.task_id) return this.waitForGo2Task(data.result.task_id);
-        if (data.result.result === 'executing' && taskId) return this.waitForGo2Task(taskId);
-        if (deviceChat && data.result.result === 'executing') return this.waitForLampRun(unitId, lampRunId);
+        if (unitId === 'go2' && data.result.result === 'executing' && data.result.task_id) return this.waitForGo2Task(data.result.task_id,90000,options.signal);
+        if (data.result.result === 'executing' && taskId) return this.waitForGo2Task(taskId,90000,options.signal);
+        if (deviceChat && data.result.result === 'executing') return this.waitForLampRun(unitId, lampRunId,90000,options.signal);
         if (!deviceChat && unitId !== 'go2' && data.result.result === 'timeout' && data.result.task_id) {
-          return this.waitForLampTask(unitId, data.result.task_id, 15000);
+          return this.waitForLampTask(unitId, data.result.task_id,15000,options.signal);
         }
         return data.result;
       }
       if (unitId !== 'go2' && data?.task_id && data?.status === 'dispatched'
           && (!data.result || data.result === 'accepted')) {
-        return this.waitForLampTask(unitId, data.task_id);
+        return this.waitForLampTask(unitId, data.task_id,25000,options.signal);
       }
       // Explicit device outcomes outrank compatibility acceptance flags.
-      if (unitId === 'go2' && data?.result === 'executing' && data.task_id) return this.waitForGo2Task(data.task_id);
+      if (unitId === 'go2' && data?.result === 'executing' && data.task_id) return this.waitForGo2Task(data.task_id,90000,options.signal);
       if (typeof data?.result === 'string') return data;
       if (data?.status === 'dispatched' || data?.accepted === true || data?.ok === true && !data?.result) {
         return { ...data, result: 'accepted', dispatch_only:true };
       }
       return data;
     } catch (error) {
+      if (options.signal?.aborted) return {result:'cancelled'};
       if (go2Run && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
-        return this.waitForGo2Task(taskId, error.name === 'AbortError' ? 90000 : 15000);
+        return this.waitForGo2Task(taskId, error.name === 'AbortError' ? 90000 : 15000,options.signal);
       }
       if (deviceChat && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
-        return this.waitForLampRun(unitId, lampRunId);
+        return this.waitForLampRun(unitId, lampRunId,90000,options.signal);
       }
       return { result: error.name === 'AbortError' ? 'timeout' : 'error', error: error.message };
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer);options.signal?.removeEventListener('abort',abort); }
   },
 
-  async waitForGo2Task(taskId, timeoutMs = 90000) {
+  async waitForGo2Task(taskId, timeoutMs = 90000, signal) {
     let deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (signal?.aborted) return {result:'cancelled',task_id:taskId};
       const controller = new AbortController();
+      const abort=()=>controller.abort();
+      signal?.addEventListener('abort',abort,{once:true});
       const timer = setTimeout(() => controller.abort(), Math.min(10000, deadline - Date.now()));
       try {
         const result = await apiClient.request(`/api/commands/go2/tasks/${encodeURIComponent(taskId)}`, {
@@ -95,26 +103,29 @@ const commandBus = {
         // Follow its absolute server deadline plus result/stop collection time.
         if (Number.isFinite(result.deadline)) deadline = result.deadline * 1000 + 10000;
       } catch (error) {
+        if (signal?.aborted) return {result:'cancelled',task_id:taskId};
         if (error.status === 403 || error.status === 401) {
           return { result: 'error', task_id: taskId, error: error.message };
         }
       } finally {
-        clearTimeout(timer);
+        clearTimeout(timer);signal?.removeEventListener('abort',abort);
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
     return { result: 'executing', task_id: taskId };
   },
 
-  async waitForLampRun(unitId, runId, timeoutMs = 90000) {
+  async waitForLampRun(unitId, runId, timeoutMs = 90000, signal) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (signal?.aborted) return {result:'cancelled',run_id:runId};
       try {
         const result = await apiClient.request(
-          `/api/commands/${encodeURIComponent(unitId)}/runs/${encodeURIComponent(runId)}`,
+          `/api/commands/${encodeURIComponent(unitId)}/runs/${encodeURIComponent(runId)}`,{signal},
         );
         if (result?.result !== 'executing') return result;
       } catch (error) {
+        if (signal?.aborted) return {result:'cancelled',run_id:runId};
         if ([401, 403].includes(error.status)) return { result: 'error', run_id: runId, error: error.message };
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -122,10 +133,13 @@ const commandBus = {
     return { result: 'executing', run_id: runId, reply: '任务仍在处理，可按原任务继续查询。' };
   },
 
-  async waitForLampTask(unitId, taskId, timeoutMs = 25000) {
+  async waitForLampTask(unitId, taskId, timeoutMs = 25000, signal) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (signal?.aborted) return {result:'cancelled',task_id:taskId};
       const controller = new AbortController();
+      const abort=()=>controller.abort();
+      signal?.addEventListener('abort',abort,{once:true});
       const timer = setTimeout(() => controller.abort(), Math.min(10000, deadline - Date.now()));
       try {
         const result = await apiClient.request(
@@ -137,14 +151,19 @@ const commandBus = {
         if (!['executing', 'unknown'].includes(result?.result)
             && !(result?.result === 'accepted' && result?.dispatch_only)) return result;
       } catch (error) {
+        if (signal?.aborted) return {result:'cancelled',task_id:taskId};
         if ([401, 403, 404].includes(error.status)) {
           return { result: 'error', task_id: taskId, error: error.message };
         }
-      } finally { clearTimeout(timer); }
+      } finally { clearTimeout(timer);signal?.removeEventListener('abort',abort); }
       const remaining = deadline - Date.now();
       if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining)));
     }
     return { result: 'timeout', task_id: taskId };
+  },
+
+  async stopIntent(requestId) {
+    return apiClient.request('/api/intents/stop',{method:'POST',body:{request_id:requestId}});
   },
 
   async cancelGo2Task(taskId) {

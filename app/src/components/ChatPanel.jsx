@@ -1,7 +1,7 @@
 /* Shared panel shell. Pages supply context and domain-specific feed cards;
  * ChatMessages and ChatInput own all conversation presentation. */
 function ChatPanel({ messages = [], agents, defaultAgent, training,
-  onSend, onLocate, busy, busyProgress, disabled, placeholder, focusKey, suggestions = [],
+  onSend, onStop, stopping, canStop, onLocate, busy, busyProgress, disabled, placeholder, focusKey, suggestions = [],
   beforeMessages, messageContent, inputAvatar, footerRef, children }) {
   const scrollRef = React.useRef(null);
   const contentRef = React.useRef(null);
@@ -72,22 +72,24 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
           disabled={disabled || busy} onClick={() => onSend(text)}>{text}</button>)}
       </div>}
       {children}
-      <ChatInput onSend={onSend} busy={busy} disabled={disabled}
+      <ChatInput onSend={onSend} onStop={onStop} stopping={stopping} canStopWaiting={canStop} busy={busy} disabled={disabled}
         placeholder={placeholder} focusKey={focusKey} avatar={inputAvatar}/>
     </div>
   </div>;
 }
 window.ChatPanel = ChatPanel;
 
-function ChatInput({ onSend, busy, disabled, placeholder, focusKey, avatar }) {
+function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, placeholder, focusKey, avatar }) {
   const inputRef = React.useRef(null);
   React.useEffect(() => { if (focusKey) inputRef.current?.focus(); }, [focusKey]);
   const unavailable = disabled;
   const [input, setInput] = React.useState('');
+  const canStop = busy && typeof onStop === 'function';
+  const actionable = canStop ? !stopping : Boolean(input.trim()) && !unavailable && !stopping;
 
   const handleSend = () => {
     const t = input.trim();
-    if (!t || unavailable) return;
+    if (!t || unavailable || stopping) return;
     setInput('');
     onSend(t);
   };
@@ -130,23 +132,28 @@ function ChatInput({ onSend, busy, disabled, placeholder, focusKey, avatar }) {
             WebkitTapHighlightColor: 'transparent',
           }}
         />
+        {!busy && canStopWaiting && onStop && <button type="button" className="icon-button"
+          aria-label={stopping ? '正在停止' : '停止当前任务'} title="停止当前任务" disabled={stopping}
+          onClick={onStop}><Icon name="x" size={16}/></button>}
         <button
           type="button"
-          aria-label="发送消息"
-          onClick={handleSend}
-          disabled={!input.trim() || unavailable}
+          aria-label={canStop ? stopping ? '正在停止' : '停止当前任务' : '发送消息'}
+          title={canStop ? stopping ? '正在停止…' : '停止当前任务' : '发送消息'}
+          onClick={canStop ? onStop : handleSend}
+          disabled={!actionable}
           style={{
             width: 'var(--chat-send-size, 38px)', height: 'var(--chat-send-size, 38px)', borderRadius: 999, flexShrink: 0,
-            background: input.trim() && !unavailable ? 'var(--color-accent)' : 'var(--color-surface-2)',
-            color:      input.trim() && !unavailable ? 'var(--color-bg)' : 'var(--color-text-dim)',
+            background: actionable ? 'var(--color-accent)' : 'var(--color-surface-2)',
+            color: actionable ? 'var(--color-bg)' : 'var(--color-text-dim)',
             border: 'none',
-            cursor: input.trim() && !unavailable ? 'pointer' : 'default',
+            cursor: actionable ? 'pointer' : 'default',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            boxShadow: input.trim() && !unavailable ? '0 0 18px var(--color-accent-glow)' : 'none',
+            boxShadow: actionable ? '0 0 18px var(--color-accent-glow)' : 'none',
             WebkitTapHighlightColor: 'transparent',
           }}
         >
-          <Icon name="arrow" size={16} sw={2.2}/>
+          {canStop ? <span aria-hidden="true" style={{width:12,height:12,borderRadius:2,background:'currentColor'}}/>
+            : <Icon name="arrow" size={16} sw={2.2}/>}
         </button>
       </div>
     </div>

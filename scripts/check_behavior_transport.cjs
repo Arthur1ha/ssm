@@ -47,5 +47,41 @@ async function check(unitId, runId, failFirst) {
     behavior_draft:{definition,capability_hash:'catalog'}});
   assert.equal(submitted.path,'/api/commands/go2/tasks/go2_waiting/resume');
   assert.deepEqual(JSON.parse(JSON.stringify(submitted.body.params.behavior_draft)),{definition,capability_hash:'catalog'});
+  for (const unitId of ['go2','esp32_desk_led']) {
+    // A user stop aborts the original POST without entering timeout recovery.
+    const controller=new AbortController();
+    const requests=[];
+    let entered;
+    const posted=new Promise(resolve=>entered=resolve);
+    const stopped=vm.createContext({crypto:webcrypto,AbortController,setTimeout,clearTimeout,
+      apiClient:{request(path,options) {
+        requests.push(path);entered();
+        return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>
+          reject(Object.assign(new Error('explicit stop'),{name:'AbortError'})),{once:true}));
+      }}});
+    vm.runInContext(source+'\nthis.bus=commandBus;',stopped);
+    const work=stopped.bus.command(unitId,'chat',{message:'cancel',run_id:'lamp_stop',task_id:'go2_stop'},
+      {signal:controller.signal});
+    await posted;controller.abort();
+    assert.equal((await work).result,'cancelled');
+    assert.equal(requests.length,1,'Explicit cancellation must not query or resend the original task');
+    const alreadyStopped=await stopped.bus.waitForLampRun(unitId,'old',1000,controller.signal);
+    assert.equal(alreadyStopped.result,'cancelled');
+    assert.equal(requests.length,1,'Cancelled query wait must not issue another request');
+    const waitingController=new AbortController();
+    const queried=new Promise(resolve=>entered=resolve);
+    stopped.apiClient.request=(path,options)=>{
+      requests.push(path);
+      if (options.method==='POST') return Promise.resolve({result:{result:'executing',task_id:'go2_wait',run_id:'lamp_wait'}});
+      entered();
+      return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>
+        reject(Object.assign(new Error('stop query'),{name:'AbortError'})),{once:true}));
+    };
+    const waiting=stopped.bus.command(unitId,'chat',{message:'cancel wait',run_id:'lamp_wait',task_id:'go2_wait'},
+      {signal:waitingController.signal});
+    await queried;waitingController.abort();
+    assert.equal((await waiting).result,'cancelled');
+    assert.equal(requests.length,3,'Stopping a result query must not restart polling');
+  }
   console.log('PASS: triangle execution retains one run across acceptance/timeouts, queries original receipts, and keeps visual draft context on clarification.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

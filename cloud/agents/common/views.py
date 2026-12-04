@@ -33,6 +33,11 @@ def load_run(run_id: str, session_id: str, agent_id: str, *,
                 current.question = decision.get("question") or ""
                 current.response = current.question
                 current.reply_ready = True
+            if current.status in {"executing", "needs_clarification"} and current.goal_revision:
+                from cloud.space.user_goals import get_goal_registry
+                if not get_goal_registry().is_current(current.goal_revision):
+                    current.status, current.question, current.response = "cancelled", "", ""
+                    current.reply_ready = False
             return current
     return None
 

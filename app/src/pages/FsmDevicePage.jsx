@@ -139,6 +139,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     });
   }, [greeting]);
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false);
   const [pendingRunId, setPendingRunId] = useState(null);
   const [execution, setExecution] = useState('');
   const seenReplies = useRef(new Set());
@@ -234,7 +236,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         if (item.stage !== 'finished' || processHasContent(item)) {
           appendProcess(requestId, item.stage === 'narrated' ? '' : item.text || '', item.event_id, item);
         }
-        if (item.stage === 'finished' && !autonomous && activeRun.current === rootRunId
+        if (item.stage === 'finished' && !autonomous && !pending?.superseded && activeRun.current === rootRunId
             && item.run_id === rootRunId) {
           setSending(false); activeRun.current=null; retainRun(rootRunId);
           if (item.status === 'needs_clarification') setPendingRunId(rootRunId);
@@ -447,6 +449,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     await continuousVelocity.stop('user_command');
     if (offline) throw new Error('设备未连接，暂不能执行动作');
     if (stateHealth !== 'live') throw new Error('状态连接正在恢复，等待最新状态');
+    if (stoppingRef.current) throw new Error('正在停止当前任务');
     if (controlPending.current) throw new Error('正在等待本次执行结果，请勿重复操作');
     const runId = (unitId === 'go2' ? 'go2_' : 'lamp_') + crypto.randomUUID().replaceAll('-','');
     const requestId = `behavior:${++nextRequestId.current}`;
@@ -457,7 +460,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       retainRun(previous);
     }
     activeRun.current=runId;
-    pendingRuns.current.set(runId,{key:requestId,kind:'behavior',timer:null});
+    pendingRuns.current.set(runId,{key:requestId,kind:'behavior',timer:null,controller:new AbortController()});
     controlPending.current=true;setControlBusy(true);setSending(true);
     setPendingRunId(null);
     setBusyProgress({stage:'planning',ts:Date.now()/1000});
@@ -467,8 +470,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       agent:unitId,runId,requestId,status:'pending',text:`正在请求执行${name}，等待设备反馈。`}]);
     try {
       const result = await commandBus.executeBehavior(unitId,{...payload,run_id:runId,
-        capability_hash:training.catalog?.hash});
-      if (controlScope.current !== scope) return result;
+        capability_hash:training.catalog?.hash},{signal:pendingRuns.current.get(runId).controller.signal});
+      if (controlScope.current !== scope || pendingRuns.current.get(runId)?.superseded) return result;
       reportExecution(result);
       setMessages(previous => previous.map(message => message.id === requestId
         ? {...message,status:result?.result || 'unknown',text:`${name}：${commandBus.describe(result)}`} : message));
@@ -511,7 +514,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 
   /* ── 发送对话 ── */
   const handleSend = async text => {
-    if (!text) return;
+    if (!text || stoppingRef.current) return;
     await continuousVelocity.stop('user_command');
     const previous=activeRun.current;
     if (previous && pendingRuns.current.has(previous)) {
@@ -527,7 +530,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     setBusyProgress({stage:'planning',ts:Date.now()/1000});
     setPendingRunId(null);
     activeRun.current = runId;
-    pendingRuns.current.set(runId, { key: requestId, timer: null });
+    pendingRuns.current.set(runId, { key: requestId, timer: null,controller:new AbortController() });
     const answerText = activityQuestion && unitId === 'go2'
       ? `回答你刚才的问题「${activityQuestion.text}」（${activityQuestion.question_id || activityQuestion.event_id}）：${text}`
       : text;
@@ -551,7 +554,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     // Keep the opened teaching as referential context. The current message
     // can still request an independent new teaching.
     if (!selectedRule?.teaching_id && !selectedRule?.proposal_id) setTrainingSelection(null);
-    commandBus.command(unitId, 'chat', params)
+    commandBus.command(unitId, 'chat', params,{signal:pendingRuns.current.get(runId).controller.signal})
       .then(result => {
         if (!pendingRuns.current.has(runId)) return;
         if (pendingRuns.current.get(runId).superseded) return;
@@ -588,6 +591,31 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         }
         retainRun(runId);
       });
+  };
+
+  const handleStop = async () => {
+    const runId=activeRun.current || pendingRunId;
+    const pending=pendingRuns.current.get(runId) || (runId && runId===pendingRunId
+      ? {key:[...messages].reverse().find(row=>row.runId===runId)?.requestId || runId,timer:null} : null);
+    const scope=controlScope.current;
+    if (!runId || !pending || stoppingRef.current) return;
+    pending.superseded=true;
+    pendingRuns.current.set(runId,pending);
+    clearTimeout(pending.timer);
+    stoppingRef.current=true;setStopping(true);
+    try {
+      const result=await commandBus.stopIntent(runId);
+      pending.controller?.abort();
+      if (controlScope.current!==scope) return;
+      setPendingRunId(null);
+      if (activeRun.current===runId) {activeRun.current=null;setSending(false);}
+      setMessages(rows=>insertAfterRequest(rows,pending.key,{id:`${pending.key}:stop`,type:'system',
+        requestId:pending.key,text:result.result==='superseded' ? '原任务已结束或被新任务替代' : result.physical_stop==='unknown'
+          ? '流程已取消，设备停止尚未确认' : '已停止'}));
+      retainRun(runId);
+    } catch(error) {
+      if (controlScope.current===scope) setExecution(apiErrorText(error,'停止未确认，请再次点击停止'));
+    } finally {stoppingRef.current=false;setStopping(false);}
   };
 
   const isGo2 = unitId === 'go2' || card?.device_id === 'go2'; // dedicated asset settings only
@@ -755,7 +783,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         busy={sending}
         busyProgress={busyProgress}
         suggestions={!hasUserMsg && !sending && !offline ? suggestions : []}
-        onSend={handleSend}
+        onSend={handleSend} onStop={handleStop} stopping={stopping} canStop={Boolean(pendingRunId)}
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
         disabled={offline}
       />

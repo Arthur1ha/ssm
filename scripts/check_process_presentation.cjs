@@ -1,6 +1,6 @@
 /* Public-fact replay fixtures only; no API, model, or device connections. */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const context=vm.createContext({window:{},Date,Event,EventTarget,console,setTimeout,clearTimeout});
+const context=vm.createContext({window:{},Date,Event,EventTarget,AbortController,crypto:require('node:crypto').webcrypto,console,setTimeout,clearTimeout});
 for(const file of ['utils/agentMeta.js','utils/color.js','utils/activityView.js','utils/runProcess.js'])
   vm.runInContext(fs.readFileSync('app/src/'+file,'utf8'),context);
 context.ssmColor=context.window.ssmColor;

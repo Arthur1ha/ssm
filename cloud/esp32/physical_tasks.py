@@ -136,6 +136,28 @@ def reservation_metadata(task_id: str) -> dict | None:
             'params', 'created_at', 'result', 'training') if key in row}
 
 
+def latest_dispatches() -> dict[str, dict]:
+    """Project each lamp's latest possibly effective command from its ledger.
+
+    Failed or explicitly undispatched reservations never replace an earlier
+    continuing output. Unknown outcomes remain candidates for safe cleanup.
+    """
+    latest = {}
+    with locked_directory(PHYSICAL_TASKS_DIR):
+        for path in PHYSICAL_TASKS_DIR.glob("*.json"):
+            row = read_record(path)
+            if not row or not row.get("unit_id"):
+                continue
+            result = row.get("result") or {}
+            if (result.get("dispatch_status") == "not_dispatched"
+                    or result.get("result") in {"blocked", "rejected", "error"}):
+                continue
+            previous = latest.get(row["unit_id"])
+            if previous is None or row.get("created_at", 0) > previous.get("created_at", 0):
+                latest[row["unit_id"]] = row
+    return latest
+
+
 def get(task_id: str, *, unit_id: str, session_id: str,
         action: str | None = None, request_params: dict | None = None,
         origin_kind: str | None = None) -> dict | None:

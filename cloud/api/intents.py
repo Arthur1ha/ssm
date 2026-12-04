@@ -237,10 +237,17 @@ def validate_behavior_input(value, session, *, unit_id, editing=False):
 class IntentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(..., min_length=1, max_length=4000)
+    request_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     intent_hint: str | None = Field(None, max_length=80)
     device_hint: str | None = Field(None, max_length=120)
     resume_run_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     selection: TrainingSelection | None = None
+
+
+class StopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    goal_revision: int | None = Field(None, strict=True, gt=0)
 
 
 class CommandRequest(BaseModel):
@@ -622,7 +629,7 @@ async def create_intent(
     session: dict[str, Any] = Depends(require_csrf),
 ):
     selection = validate_training_selection(req.selection, session)
-    event_id = "evt_" + uuid.uuid4().hex
+    event_id = req.request_id or "evt_" + uuid.uuid4().hex
     trace_id = "tr_" + uuid.uuid4().hex
     resume_run_id = req.resume_run_id
     graph_run = None
@@ -649,6 +656,12 @@ async def create_intent(
         if graph_run is None:
             raise HTTPException(status_code=404, detail="run not found")
     session = await begin_user_goal(session, resume_run_id or event_id, resume_run=graph_run)
+    if req.request_id:
+        from cloud.space.user_goals import GoalSuperseded, get_goal_registry
+        try:
+            get_goal_registry().bind_request(session["session_id"], req.request_id, session["goal_revision"])
+        except GoalSuperseded as exc:
+            raise HTTPException(409, detail="user_goal_superseded") from exc
     from cloud.api.activity import user_intervention
     user_revision = await user_intervention(event_id)
     payload: dict[str, Any] = {
@@ -675,6 +688,54 @@ async def create_intent(
     return {"accepted": True, "event_id": event_id, "trace_id": trace_id,
             "session_id": session["session_id"], "user_revision": user_revision,
             "goal_revision": session["goal_revision"]}
+
+
+_stop_tasks: dict[tuple[str, int], asyncio.Task] = {}
+
+
+@router.post("/api/intents/stop")
+async def stop_intent(req: StopRequest, session: dict[str, Any] = Depends(require_csrf)):
+    from cloud.space.user_goals import get_goal_registry
+    if not req.request_id and req.goal_revision is None:
+        raise HTTPException(422, detail="request_id or goal_revision required")
+    registry = get_goal_registry()
+    receipt = registry.stop(session["session_id"], req.request_id or "", req.goal_revision)
+    revision = receipt.get("stop_revision")
+    if revision is None:
+        return receipt
+    key = (session["session_id"], revision)
+    task = _stop_tasks.get(key)
+    if task is None and not receipt.get("duplicate"):
+        async def cleanup():
+            from cloud.api.activity import user_intervention
+            from cloud.api.stop_devices import stop_goal_devices
+            from cloud.space.execution import ExecutionContext
+            context = ExecutionContext(session["session_id"], session["actor"],
+                session["actor"] == "admin", DEFAULT_SPACE_ID, "user_delegated",
+                int(session["expires_at"]), goal_revision=revision)
+            try:
+                # A delayed stop must not tear down a newer activity or goal.
+                registry.check(revision)
+                activity_error = False
+                try:
+                    await user_intervention(goal_revision=revision)
+                except Exception:
+                    logger.exception("Goal activity cleanup failed")
+                    activity_error = True
+                result = await stop_goal_devices(context, receipt["goal_revision"])
+                if activity_error:
+                    result = {**result, "physical_stop": "unknown", "error": "activity_stop_unconfirmed"}
+            except asyncio.CancelledError:
+                result = {"physical_stop": "unknown", "error": "stop_superseded"}
+            except Exception:
+                logger.exception("Goal stop cleanup failed")
+                result = {"physical_stop": "unknown", "error": "stop_unconfirmed"}
+            registry.finish_stop(session["session_id"], receipt, result)
+            return {**receipt, **result}
+        task = asyncio.create_task(cleanup())
+        _stop_tasks[key] = task
+        task.add_done_callback(lambda done: _stop_tasks.pop(key, None))
+    return await asyncio.shield(task) if task is not None else receipt
 
 
 def _configured_card(unit_id: str) -> dict[str, Any] | None:
@@ -819,7 +880,7 @@ async def execute_lamp_chat(unit_id: str, message: str, session: dict[str, Any],
         json.dumps(result.get("reply", ""), ensure_ascii=False),
         result.get("task_id") or result.get("request_id") or "-",
     )
-    return result
+    return {**result, "goal_revision": session["goal_revision"]}
 
 
 async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, Any],
@@ -925,13 +986,14 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         if len(task_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
             raise HTTPException(status_code=400, detail="invalid task_id")
         session = await begin_user_goal(session, task_id)
-        return await _internal_request("/api/go2/chat", "POST", session, {
+        result = await _internal_request("/api/go2/chat", "POST", session, {
             "message": message, "task_id": task_id,
             "selection": validate_training_selection(params.get("selection"), session, unit_id="go2"),
             'manual_behavior': behavior, 'behavior_draft': draft,
             "deadline": min(float(session["expires_at"]), deadline or time.time() + SEARCH_SERVER_TIMEOUT_S,
                             time.time() + SEARCH_SERVER_TIMEOUT_S),
         })
+        return {**result, "goal_revision": session["goal_revision"]}
 
     canonical = action.upper() if action.upper() in {"SPORT", "NAVIGATE", "VISUAL_NAVIGATE", "FIND_OBJECT", "RECOGNIZE_PERSON"} else action
     ensure_go2_action(canonical)
@@ -991,7 +1053,8 @@ async def create_command(
             audit_event("go2_asset_updated", session, action=req.action)
         if isinstance(result, dict) and result.get("result") == "executing":
             response.status_code = status.HTTP_202_ACCEPTED
-        return {"ok": True, "result": result}
+        return {"ok": True, "result": result,
+                **({"goal_revision": result["goal_revision"]} if isinstance(result, dict) and "goal_revision" in result else {})}
 
     if req.action.lower() == "set_mode":
         if unit_id != os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led") or _configured_card(unit_id) is None:
@@ -1027,7 +1090,8 @@ async def create_command(
                                          resume=req.params.get("resume") is True,
                                          selection=req.params.get("selection"),
                                          behavior_draft=req.params.get('behavior_draft'))
-        return {"ok": True, "result": result}
+        return {"ok": True, "result": result,
+                **({"goal_revision": result["goal_revision"]} if "goal_revision" in result else {})}
 
     from cloud.api.main import _esp32_state
     from cloud.esp32.tool_executor import execute_physical
@@ -1076,10 +1140,13 @@ async def get_lamp_chat_run(unit_id: str, run_id: str,
     run = load_run(run_id, session["session_id"], "esp32_desk_led")
     if run is None:
         raise HTTPException(status_code=404, detail="lamp run not found")
+    if run.status == "cancelled":
+        return {"run_id": run.run_id, "result": "cancelled", "reply": "",
+                "question": None, "steps": run.steps, "goal_revision": run.goal_revision}
     if not run.reply_ready:
         return {"run_id": run.run_id, "trace_id": run.trace_id or run.run_id,
                 "result": "executing", "reply": "", "question": None,
-                "steps": run.steps}
+                "steps": run.steps, "goal_revision": run.goal_revision}
     event_id = run.reply_event_id or None
     if event_id is None:
         from cloud.agents.lamp.graph import stable_reply_event_id
@@ -1088,7 +1155,7 @@ async def get_lamp_chat_run(unit_id: str, run_id: str,
             "result": run.status, "reply": run.response,
             "emotion": run.emotion,
             "event_id": event_id,
-            "question": run.question or None, "steps": run.steps}
+            "question": run.question or None, "steps": run.steps, "goal_revision": run.goal_revision}
 
 @router.get("/api/commands/go2/requests/{request_id}")
 async def get_go2_direct_command(request_id: str, session: dict[str, Any] = Depends(require_session)):
@@ -1119,11 +1186,12 @@ async def resume_go2_command_task(task_id: str, req: CommandRequest,
     session = await begin_user_goal(session, task_id, resume_run=previous)
     from cloud.api.activity import user_intervention
     await user_intervention()
-    return await _internal_request(f"/api/go2/tasks/{task_id}/resume", "POST", session,
+    result = await _internal_request(f"/api/go2/tasks/{task_id}/resume", "POST", session,
                                    {"message": message,
                                     "selection": validate_training_selection(req.params.get("selection"), session, unit_id="go2"),
                                     'behavior_draft': validate_behavior_input(req.params.get('behavior_draft'),
                                         session, unit_id='go2', editing=True)})
+    return {**result, "goal_revision": session["goal_revision"]}
 
 
 @router.get("/api/commands/{unit_id}/tasks/{task_id}")
