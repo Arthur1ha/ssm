@@ -30,8 +30,9 @@ def validate_policy_definition(definition, records, catalog):
         if (not behavior.get('reusable') or behavior.get('trigger') or behavior.get('emotion') is not None
                 or behavior.get('situation') or 'agent_autonomous' not in behavior['origins']):
             raise ResponsePolicyError('candidate_requires_pure_behavior', details=candidate['teaching_id'])
-        # Use the original validator to check the event's source/schema and its
-        # permission on every first-step alternative. This copy is validation
+        # Use the original validator to check the event's own source/schema.
+        # Candidate steps are validated independently below; an event does not
+        # whitelist the candidate's first transition. This copy is validation
         # input only; it never becomes an executable or persisted teaching.
         probe = {**deepcopy(behavior), 'reusable': False, 'trigger': deepcopy(trigger)}
         try:

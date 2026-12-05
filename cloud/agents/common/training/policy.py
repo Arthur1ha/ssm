@@ -121,8 +121,8 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
         previous_states[field] = {edge.get('completion_state', edge['dst']) for edge in selected}
         if trigger and index == 0:
             event = next((item for item in catalog['events'] if item['id'] == trigger['event_id']), None)
-            if event is None or any(trigger['event_id'] not in edge['events'] for edge in selected):
-                raise ValueError('unknown event for the first step')
+            if event is None:
+                raise ValueError('unknown trigger event')
             validate_shared_trigger(trigger, catalog)
             if event.get('params_schema'):
                 _validate_schema(event['params_schema'], trigger['where'])

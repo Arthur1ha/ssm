@@ -355,7 +355,12 @@ for(const choice of lampChoices) {
 const blink=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='BLINK');
 const blinkDef=B.definitionFor([B.compatibleStep(blink,{field:'ism',value:'OFF'},{count:3})]);
 assert.deepEqual(B.definitionIssues(blinkDef,lamp.catalog),[]);
-assert.throws(()=>B.setTrigger(blinkDef,items.events[0],{},lamp.catalog),/不支持/);
+const unboundEvent={id:'test.unbound',kind:'event',fields:{detected:'boolean'},schema:{type:'object',properties:{detected:{type:'boolean'}},required:['detected'],additionalProperties:false}};
+const unboundCatalog={...lamp.catalog,events:[...lamp.catalog.events,unboundEvent]};
+assert(B.capabilities(lamp.card,unboundCatalog).events.some(event=>event.id==='test.unbound'),
+  'The event shelf is sourced from the event catalog, not action allowlists.');
+assert.doesNotThrow(()=>B.setTrigger(blinkDef,unboundEvent,{detected:true},unboundCatalog),
+  'A declared event can start a behavior even when the selected transition does not list it.');
 const unavailable=items.events.filter(event=>event.available===false);
 assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
 assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');

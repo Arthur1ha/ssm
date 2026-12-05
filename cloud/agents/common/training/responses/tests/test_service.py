@@ -25,7 +25,7 @@ def policy_env(monkeypatch, tmp_path):
             'state_machine': {'regions': [{'id': 'body', 'state_field': 'body_state',
                 'states': ['idle', 'active'], 'transitions': [{
                     'src': 'idle', 'dst': 'idle', 'trigger': action, 'action': action,
-                    'training_events': ['sensor.signal']} for action in ('GREET', 'DANCE')]}]}}
+                    'training_events': []} for action in ('GREET', 'DANCE')]}]}}
     monkeypatch.setattr(training, '_targets', lambda space: {card['unit_id']: card} if space == 'main' else {})
     emitted = []
     monkeypatch.setattr(training, '_emit', lambda event, **details: emitted.append((event, details)))

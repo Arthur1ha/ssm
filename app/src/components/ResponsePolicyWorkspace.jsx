@@ -43,7 +43,9 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,canEdit=false,o
   const patchCandidate=(index,change)=>patchDefinition({candidates:draft.definition.candidates.map((item,at)=>at===index?{...item,...change}:item)});
   const event=events.find(item=>item.id===draft?.definition.trigger.event_id);
   const eventSpec=B.eventSpec(event,draft?.definition.trigger.where || {});
-  const supported=record=>R.pure(record) && (!event || B.stepEdges(record.definition.steps?.[0],catalog).every(edge=>edge.events?.includes(event.id)));
+  // Response events and candidate behaviors are separate contracts. The event
+  // is validated against its own schema; each behavior validates its own steps.
+  const supported=record=>R.pure(record);
   const options=available.filter(supported);
   const issues=[];
   if(draft){

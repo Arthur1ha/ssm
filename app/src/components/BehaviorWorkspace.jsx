@@ -514,14 +514,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         const loose=graphRef.current.materials.find(row=>row.id===target.material);
         if(!loose || (loose.kind==='event')===(material.kind==='event'))throw new Error('请把事件与动作组合，或放到兼容的状态、转换上。');
         const event=loose.kind==='event' ? loose : material,action=loose.kind==='event' ? material : loose;
-        const first=action.transitions?.find(row=>row.events?.includes(event.id));
-        if(!first)throw new Error('这个动作不支持所选事件。');
+        const first=action.transitions?.[0];
+        if(!first)throw new Error('这个动作当前没有可用的状态转换。');
         changeGraph(previous=>{
           const source=endNodeFor(previous,first.state_field,first.src,{x:point.x-310,y:point.y+100});
           const id=uid('edge');
           const destination=endNodeFor(previous,first.state_field,B.endState(first),source),via=[];
           previous.edges.push({id,source:source.id,target:destination.id,via,name:action.label,base:false,dirty:true,
-            definition:B.definitionFor([B.compatibleStep(action,{field:first.state_field,value:first.src},action.params)],{event_id:event.id,where:B.copy(event.params || B.eventDefaults(event))})});
+            definition:B.definitionFor([B.compatibleStep(action,null,action.params)],{event_id:event.id,where:B.copy(event.params || B.eventDefaults(event))})});
           previous.materials=previous.materials.filter(row=>row.id!==loose.id && row.id!==material.material_id);
           setSelected(id);return previous;
         });
@@ -933,7 +933,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}
     const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || parameterIssues[0] || velocityIssue || '';
-    const eventOptions=capabilities.events.filter(option=>definition && B.stepEdges(definition.steps[0],catalog).every(row=>row.events?.includes(option.id)));
+    const eventOptions=capabilities.events;
     const eventCards=capabilities.eventCards.map(group=>group.variants?{...group,variants:group.variants.filter(option=>eventOptions.some(row=>row.id===option.id))}:group)
       .filter(group=>!group.manual && (group.variants?group.variants.length:eventOptions.some(option=>option.id===group.id)));
     const selectTeachingEvent=event=>{
@@ -1013,7 +1013,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(item.readOnly || item.observation || item.structural)return null;
     const declaredEvent=capabilities.events.find(row=>row.id===definition.trigger?.event_id);
     const event=B.eventSpec(declaredEvent,definition.trigger?.where);
-    const eventOptions=capabilities.events.filter(option=>!definition.steps.length || B.stepEdges(definition.steps[0],catalog).every(row=>row.events?.includes(option.id)));
+    const eventOptions=capabilities.events;
     const eventCards=capabilities.eventCards.map(group=>group.variants?{...group,variants:group.variants.filter(option=>eventOptions.some(row=>row.id===option.id))}:group)
       .filter(group=>!group.manual && (group.variants ? group.variants.length : eventOptions.some(option=>option.id===group.id)));
     const selectedEventGroup=eventCards.find(group=>group.id===event?.id || group.variants?.some(option=>option.id===event?.id));
