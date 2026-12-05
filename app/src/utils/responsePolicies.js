@@ -6,15 +6,19 @@ const ResponsePolicies = (() => {
     && !record.definition.trigger && !record.definition.emotion && !record.definition.situation
     && record.definition.origins?.includes('agent_autonomous');
   const candidate = record => ({teaching_id:record.teaching_id,revision:record.revision,conditions:[],situation:''});
-  const fresh = event => ({policy_id:null,revision:0,name:'新的响应策略',desired_status:'enabled',
+  const fresh = event => ({policy_id:null,revision:0,name:'新的事件规则',desired_status:'enabled',
     definition:{trigger:event ? {event_id:event.id,where:BehaviorDraft.eventDefaults(event)} : {event_id:'',where:{}},
-      mode:'agent',candidates:[],instructions:''}});
+      mode:'fixed',candidates:[],instructions:''}});
   const draft = policy => copy({policy_id:policy.policy_id,revision:policy.revision,name:policy.name,
     desired_status:policy.desired_status,definition:policy.definition});
-  const actionText = (record,catalog) => (record?.definition?.steps || []).map(step => {
+  const actionText = (record,catalog) => {
+    const definition=record?.definition;
+    if(definition?.graph)return `完整行为 · ${definition.graph.nodes.length} 个状态 · ${definition.graph.transitions.length} 条转换`;
+    return (definition?.steps || []).map(step => {
     const edge=catalog?.transitions?.find(item=>step.transition_ids.includes(item.id));
     return edge ? catalog?.presentation?.actions?.[edge.action] || edge.destination_label || edge.action : '能力待同步';
-  }).join(' → ');
+    }).join(' → ');
+  };
   const errors = {
     revision_conflict:'策略已有新版本，修改已保留，请重新载入后编辑。',
     capability_changed:'设备能力已变化，修改已保留，请重新载入后检查。',

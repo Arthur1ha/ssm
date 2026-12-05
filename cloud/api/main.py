@@ -200,10 +200,16 @@ def _on_esp32_message(client, userdata, msg):
         unit_id  = parts[2]
         msg_type = parts[3]
         if msg_type == "status" and raw.strip() != "online":
+            from cloud.space.registry import card_device_id
+            from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+            device_cards = get_registry().get_all_cards()
+            affected = {unit_id} | {card['unit_id'] for card in device_cards.values()
+                if card.get('unit_id') and card_device_id(card) == unit_id}
+            for member in affected:
+                cancel_active_behavior(member)
             activity = get_activity_store().current()
             if activity:
-                from cloud.space.registry import card_device_id
-                for card in get_registry().get_all_cards().values():
+                for card in device_cards.values():
                     member = card.get("unit_id")
                     state = activity.get("devices", {}).get(member)
                     if (state and state.get("status") == "joined"

@@ -1,0 +1,64 @@
+/* Response references and the device's state graph share one world. The
+   selection purple identifies intent; physical state styling stays unchanged. */
+.response-composition-scene { position:absolute; inset:0; width:0; height:0; }
+.composition-connections { position:absolute; inset:0; width:1px; height:1px; overflow:visible; pointer-events:none; }
+.composition-connection path { fill:none; stroke:var(--color-rule-border); stroke-width:1.5; vector-effect:non-scaling-stroke; }
+.composition-connections marker path { fill:none; stroke:var(--color-rule); stroke-width:1.5; }
+.composition-connection.is-chosen path { stroke:var(--color-rule); stroke-width:2; }
+.composition-connection.is-outcome path,.composition-connection.is-empty path { stroke:var(--color-border-strong); stroke-dasharray:4 5; }
+.composition-connection.is-expansion path { stroke:var(--color-rule-border); stroke-dasharray:3 4; }
+.composition-branch-label { display:block; max-width:190px; overflow:hidden; padding:3px 7px; border:0; border-radius:4px; background:var(--color-bg); color:var(--color-text-dim); white-space:nowrap; text-overflow:ellipsis; cursor:pointer; font:var(--text-caption)/1.4 var(--font-sans); pointer-events:auto; }
+.composition-branch-label:hover { color:var(--color-rule); }
+.composition-node { position:absolute; display:flex; flex-direction:column; padding:13px 16px; border:1px solid var(--color-border-strong); border-radius:var(--radius-card); background:var(--color-surface-1); color:var(--color-text); box-shadow:0 7px 20px rgba(0,0,0,.12); }
+.composition-node.is-selected { border-color:var(--color-rule); box-shadow:0 0 0 3px var(--color-rule-surface); }
+.composition-node button { color:inherit; font-family:var(--font-sans); }
+.composition-node__handle { display:flex; align-items:center; gap:7px; width:100%; padding:0 0 8px; border:0; background:transparent; color:var(--color-text-dim)!important; font-size:var(--text-caption); text-align:left; cursor:grab; touch-action:none; }
+.composition-node__handle:active { cursor:grabbing; }
+.composition-node__grip { margin-left:auto; color:var(--color-text-dim); opacity:0; transition:opacity .15s; }
+.composition-node:hover .composition-node__grip,.composition-node__handle:focus-visible .composition-node__grip { opacity:.7; }
+.composition-node__primary { display:block; width:100%; overflow:hidden; padding:0; border:0; background:transparent; color:var(--color-text-heading)!important; font-size:var(--text-title); font-weight:var(--weight-title); line-height:1.5; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+.composition-node p { display:-webkit-box; overflow:hidden; margin:7px 0 0; color:var(--color-text-dim); font:var(--text-caption)/1.6 var(--font-sans); -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
+.composition-glyph { display:inline-flex; flex:0 0 16px; align-items:center; justify-content:center; width:16px; height:16px; font-size:18px; }
+.composition-glyph--event { color:var(--color-feedback); }
+.composition-glyph--decision { color:var(--color-rule); }
+.composition-diamond { display:block; width:9px; height:9px; border:1px solid currentColor; border-radius:1px; transform:rotate(45deg); }
+.composition-port { position:absolute; top:50%; width:7px; height:7px; margin-top:-4px; border:1px solid var(--color-rule-border); border-radius:50%; background:var(--color-surface-1); }
+.composition-port--in { left:-4px; }
+.composition-port--out { right:-4px; }
+.composition-decision { border-color:var(--color-rule-border); background:var(--color-rule-surface); }
+.composition-decision .composition-node__primary { color:var(--color-rule)!important; }
+.composition-behavior { padding-bottom:10px; }
+.composition-behavior.is-expanded { border-color:var(--color-rule-border); }
+.composition-behavior.is-chosen { border-color:var(--color-rule); }
+.composition-behavior.is-unavailable .composition-node__primary { color:var(--color-text-dim)!important; }
+.composition-behavior .composition-node__handle { padding-right:18px; }
+.composition-behavior .composition-behavior__actions { -webkit-line-clamp:1; }
+.composition-behavior__footer { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:auto; padding-top:12px; color:var(--color-text-dim); font:var(--text-micro)/1.5 var(--font-sans); }
+.composition-expand { padding:3px 0; border:0; background:transparent; color:var(--color-rule)!important; cursor:pointer; font-size:var(--text-caption); white-space:nowrap; }
+.composition-remove { position:absolute; top:8px; right:9px; display:flex; align-items:center; justify-content:center; width:22px; height:22px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--color-text-dim)!important; font-size:16px; line-height:1; opacity:0; cursor:pointer; }
+.composition-node:hover .composition-remove,.composition-remove:focus-visible { opacity:1; }
+.composition-remove:hover { background:var(--color-danger-dim); color:var(--color-danger)!important; }
+.composition-add { position:absolute; display:flex; align-items:center; justify-content:center; gap:8px; border:1px dashed var(--color-border-strong); border-radius:var(--radius-btn); background:transparent; color:var(--color-text-dim); font-family:var(--font-sans); cursor:pointer; }
+.composition-add strong { font-size:var(--text-caption); font-weight:var(--weight-label); }
+.composition-add.is-empty { flex-wrap:wrap; align-content:center; padding:20px; background:var(--color-surface-1); }
+.composition-add small { flex:0 0 100%; color:var(--color-text-dim); font-size:var(--text-caption); }
+.composition-add:hover:not(:disabled) { border-color:var(--color-rule-border); color:var(--color-rule); }
+.composition-add:disabled { cursor:default; opacity:.4; }
+.composition-outcome { position:absolute; display:flex; align-items:center; justify-content:flex-start; gap:12px; padding:10px 13px; border:1px dashed var(--color-border-strong); border-radius:var(--radius-btn); background:var(--color-bg); color:var(--color-text-dim); text-align:left; font:var(--text-caption)/1.4 var(--font-sans); cursor:pointer; }
+.composition-outcome > span:first-child { font:20px var(--font-mono); opacity:.6; }
+.composition-outcome small { display:block; margin-top:3px; font-size:var(--text-micro); color:var(--color-text-dim); opacity:.8; }
+.composition-outcome.is-chosen { color:var(--color-rule); border-color:var(--color-rule-border); }
+.composition-behavior-frame { position:absolute; border:1px solid var(--color-rule-border); border-radius:var(--radius-card); background:rgba(184,164,255,.025); pointer-events:none; }
+.composition-behavior-frame > header { display:flex; align-items:center; justify-content:space-between; gap:20px; height:44px; margin:0 18px; border-bottom:1px solid var(--color-border); color:var(--color-text-dim); font:var(--text-caption)/1.4 var(--font-sans); pointer-events:auto; }
+.composition-behavior-frame > header > span { display:flex; align-items:center; gap:7px; white-space:nowrap; }
+.composition-behavior-frame > header i { display:block; width:5px; height:5px; border-radius:50%; background:var(--color-rule); }
+.composition-behavior-frame > header > div { display:flex; align-items:center; gap:14px; }
+.composition-behavior-frame > header button { min-height:26px; padding:3px 0; border:0; background:transparent; color:var(--color-rule); font:inherit; cursor:pointer; white-space:nowrap; }
+.response-composition-scene :is(button):focus-visible { outline:2px solid var(--color-rule); outline-offset:4px; }
+.response-composition-scene button:disabled { cursor:default; opacity:.4; }
+@media(hover:none) {
+  .composition-node__grip,.composition-remove { opacity:.7; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .composition-node__grip { transition:none; }
+}

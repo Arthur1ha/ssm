@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--authoring','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--authoring','--independent-events','--behavior-graph','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -31,6 +31,8 @@ lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring'
     'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
 print(json.dumps({key:{'card':card,'catalog':catalog_for(card)} for key,card in [('go2',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
+if(process.argv.includes('--independent-events'))
+  for(const edge of fixture.go2.catalog.transitions)edge.events=[];
 const compile = file => transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code;
 const html = fs.readFileSync('app/index.html','utf8');
 
@@ -312,6 +314,118 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.evaluate(()=>__writes.length),0,'Editing colors cannot save a rule or dispatch a physical command.');
       assert.deepEqual(errors,[]);
       console.log('PASS: peer parameter/action colors use named categories, swatches and mobile selectors without RGB inputs or edit side effects.');
+      return;
+    }
+    if(process.argv.includes('--independent-events')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.click('[aria-label="展开教导导航"]');
+      await page.click('[aria-label="新建行为"]');
+      await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
+      await page.click('[data-capability-tab="states"]');
+      const canvas=await page.$eval('.behavior-board__canvas',node=>{const r=node.getBoundingClientRect();return{x:r.left,y:r.top};});
+      for(const [state,x,y] of [['standing',160,100],['sitting',470,200]]){
+        await page.$eval(`[data-behavior-capability="body_state:${state}"]`,node=>node.click());
+        await page.mouse.click(canvas.x+x,canvas.y+y);
+      }
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===2);
+      const [standing,sitting]=await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.dataset.behaviorNode));
+      await page.$eval(`[data-behavior-node="${standing}"] .behavior-state__content`,node=>node.click());
+      await page.click('[aria-label="从站立连线"]');
+      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__content`);
+      const editor='[data-behavior-focus-edge]';
+      await page.waitForSelector(editor,{visible:true});
+      await page.select(`${editor} [aria-label="触发事件"]`,'vision.hand_gesture');
+      await page.waitForSelector(`${editor} [data-field="gesture"]`);
+      await page.select(`${editor} [data-field="gesture"]`,'Closed_Fist');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Choosing an independent event cannot save or execute.');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[aria-label="保存状态机"]:not([disabled])');
+      await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__records.length===1 && !document.querySelector('.behavior-save'));
+      const saved=await page.evaluate(()=>structuredClone(__records[0]));
+      assert.equal(saved.definition.trigger,null);
+      assert.deepEqual(saved.definition.graph.transitions[0].trigger,{event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}});
+      assert.equal(saved.definition.graph.transitions[0].steps.length,1);
+      assert.equal(saved.definition.steps.length,0);
+      assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body.connections),undefined,
+        'The whole behavior is one Record, not independent board-group records.');
+      assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false,
+        'Saving an independent event/action combination does not execute it.');
+      await page.waitForSelector('[aria-label="启动完整行为"]:not([disabled])');
+      await page.click('[aria-label="启动完整行为"]');
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
+      const execution=await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior'));
+      assert.deepEqual(execution.body.params.definition,saved.definition,
+        'Explicit execution sends the complete saved definition through the existing command boundary.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: independent gesture/action selection, final validation, save/reload and explicit behavior execution with simulated APIs.');
+      return;
+    }
+    if(process.argv.includes('--behavior-graph')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{
+        const catalog=__fixtures.go2.catalog,step=(action,src)=>BehaviorDraft.stepFor(catalog.transitions.find(edge=>edge.action===action && edge.src===src));
+        __records=[{teaching_id:'graph_interaction',revision:1,name:'坐下互动',desired_status:'enabled',loaded_revision:1,
+          capability_hash:catalog.hash,definition:{...BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([])),graph:{
+            entry:'start',terminals:['done'],nodes:[{id:'start',field:'body_state',value:'standing'},
+              {id:'seated',field:'body_state',value:'sitting'},{id:'done',field:'body_state',value:'standing'}],
+            transitions:[{id:'sit',source:'start',target:'seated',trigger:null,conditions:[],steps:[step('Sit','standing')]},
+              {id:'rise',source:'seated',target:'done',trigger:{event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}},conditions:[],steps:[step('RiseSit','sitting')]}],
+          }}}];
+        const card={...__fixtures.go2.card,_online:true};
+        __root.render(React.createElement(FsmDevicePage,{key:'graph-check',unitId:card.unit_id,device:card,
+          liveState:{state:__state},actor:'admin',sessionId:'workspace-test',onBack(){}}));
+      });
+      await page.waitForSelector('[data-teaching-library-item="graph_interaction"]');
+      await page.click('[aria-label="展开教导导航"]');
+      await page.click('[data-teaching-library-item="graph_interaction"]');
+      await page.waitForSelector('[data-behavior-edge="rise"]');
+      assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),3,'Repeated standing states retain independent node identities.');
+      assert.equal(await page.$eval('[data-behavior-node="start"] [data-behavior-node-role]',node=>node.textContent),'起点');
+      assert.equal(await page.$eval('[data-behavior-node="done"] [data-behavior-node-role]',node=>node.textContent),'结束');
+      await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
+      const editor='[data-behavior-focus-edge="rise"]';
+      assert.equal(await page.$eval(`${editor} [data-field="gesture"]`,node=>node.value),'Closed_Fist');
+      assert.equal(await page.$$eval(`${editor} [aria-label="触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      await page.select(`${editor} [data-field="gesture"]`,'Open_Palm');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,
+        await page.$eval('[aria-label="保存状态机"]',node=>node.title));
+      await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__records[0].revision===2 && !document.querySelector('.behavior-save'));
+      const save=await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save'));
+      assert.equal(save.body.teaching_id,'graph_interaction');assert.equal(save.body.expected_revision,1);
+      assert.equal(save.body.connections,undefined);
+      assert.equal(save.body.definition.graph.transitions.length,2);
+      assert.deepEqual(save.body.definition.graph.transitions[1].trigger.where,{gesture:'Open_Palm'});
+      assert.equal(await page.evaluate(()=>__records.length),1);
+      assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);
+      await page.click('[aria-label="启动完整行为"]');
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
+      const run=await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior'));
+      assert.deepEqual(run.body.params.definition,save.body.definition,'The whole graph is sent through the original execution boundary.');
+      await page.waitForFunction(()=>!document.querySelector('[aria-label="启动完整行为"]').disabled).catch(async error=>{
+        console.error('Graph startup state',await page.evaluate(()=>({buttons:[...document.querySelectorAll('.behavior-board__heading button')].map(node=>({label:node.getAttribute('aria-label'),disabled:node.disabled,title:node.title})),notices:[...document.querySelectorAll('.behavior-notice,.device-page__notice')].map(node=>node.textContent)})));
+        throw error;
+      });
+      await page.click('[aria-label="新建行为"]');
+      await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
+      await page.click('[data-capability-tab="states"]');
+      await page.$eval('[data-behavior-capability="body_state:standing"]',node=>node.click());
+      const point=await page.$eval('.behavior-board__canvas',node=>{const rect=node.getBoundingClientRect();return{x:rect.left+180,y:rect.top+150};});
+      await page.mouse.click(point.x,point.y);
+      await page.waitForSelector('[data-behavior-node]');
+      await page.click('[data-capability-tab="actions"]');
+      const hello=await page.evaluate(()=>BehaviorDraft.capabilities(__fixtures.go2.card,__fixtures.go2.catalog).actions.flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello').id);
+      await page.$eval(`[data-behavior-capability="${hello}"]`,node=>node.click());
+      await page.$eval('[data-behavior-node] .behavior-state__content',node=>node.click());
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===2);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$$eval('[data-behavior-node-role]',nodes=>nodes.length),2,
+        'Adding a same-pose action creates independent initial/completion nodes instead of an automatic self-loop.');
+      assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false);
+      assert.deepEqual(errors,[]);
+      console.log('PASS: one behavior Record, repeated physical states, internal event editing, explicit entry/terminal markers, whole-graph save and startup.');
       return;
     }
     if(process.argv.includes('--recognition-events')) {
@@ -656,7 +770,7 @@ const html = fs.readFileSync('app/index.html','utf8');
     }
     if(process.argv.includes('--connections')) {
       await page.setViewport({width:1440,height:1000});
-      await page.click('[aria-label="展开教导导航"]');await page.click('[aria-label="新建教导"]');
+      await page.click('[aria-label="展开教导导航"]');await page.click('[aria-label="新建行为"]');
       await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
       const row='[data-teaching-library-row="draft"]';
       const before=await page.$eval(`${row} .teaching-library__entry`,node=>node.getBoundingClientRect().toJSON());
@@ -679,16 +793,17 @@ const html = fs.readFileSync('app/index.html','utf8');
       }
       const [standing,sitting]=await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.dataset.behaviorNode));
       const close=async()=>{await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('.behavior-board__focus-layer'));};
-      const connect=async(from,to,label)=>{
+      const connect=async(from,to,label,event)=>{
         await page.$eval(`[data-behavior-node="${from}"] .behavior-state__content`,node=>node.click());
         await page.click(`[data-behavior-node="${from}"] .behavior-state__connect`);
         await page.click(`[data-behavior-node="${to}"] .behavior-state__content`);
         await page.waitForSelector('[data-behavior-focus-edge]',{visible:true});
         assert.equal(await page.$eval('[data-behavior-focus-edge] [data-field="action"]',node=>node.selectedOptions[0].textContent),label);
         assert.equal(await page.$('.behavior-port-preview,.behavior-notice--error'),null,'Finishing a connection leaves no ghost line or restriction');
+        if(event)await page.select('[data-behavior-focus-edge] [aria-label="触发事件"]',event);
         await close();
       };
-      await connect(standing,sitting,'坐下');await connect(sitting,standing,'坐姿起身');
+      await connect(standing,sitting,'坐下');await connect(sitting,standing,'坐姿起身','vision.hand_gesture');
       assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),2);
       await page.$eval(`[data-behavior-node="${sitting}"] .behavior-state__content`,node=>node.click());
       await page.click(`[data-behavior-node="${sitting}"] .behavior-state__connect`);
@@ -710,20 +825,20 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[aria-label="保存状态机"]');
       await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
       const saved=await page.evaluate(()=>structuredClone(__records[0]));
-      assert.equal(saved.board.edges.length,2,'Both directions are submitted and saved');
+      assert.equal(saved.definition.graph.transitions.length,2,'Both directions belong to one complete behavior Record');
       assert.equal(await page.$$eval('[data-teaching-library-item]',nodes=>nodes.filter(node=>node.textContent.includes('双向动作')).length),1);
       await page.click('.teaching-library__base');
       await page.click(`[data-teaching-library-item="${saved.teaching_id}"]`);
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-edge]').length===2);
       const directions=await page.$$eval('[data-behavior-edge]',nodes=>nodes.map(node=>node.textContent));
-      assert(directions.some(text=>text.includes('坐下')) && directions.some(text=>text.includes('坐姿起身')),'Reopening preserves both independent definitions');
+      assert(directions.some(text=>text.includes('坐下')) && directions.some(text=>text.includes('坐姿起身')),'Reopening preserves both internal transitions');
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'two-directions.png')});}
-      const first=await page.$eval('[data-behavior-edge]',node=>node.dataset.behaviorEdge);
+      const first=await page.$$eval('[data-behavior-edge]',nodes=>nodes.at(-1).dataset.behaviorEdge);
       await page.$eval(`[data-behavior-edge="${first}"]`,node=>node.click());
       await page.click('[data-behavior-focus-edge] .behavior-remove-event');
       await page.click('[aria-label="保存状态机"]');
       await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      assert.equal(await page.evaluate(()=>__records[0].board.edges.length),1,'Removing one direction updates the same saved board');
+      assert.equal(await page.evaluate(()=>__records[0].definition.graph.transitions.length),1,'Removing one direction updates the same behavior identity');
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false);
       assert.deepEqual(errors,[]);
       console.log('PASS: compact right-side menu, inline rename, both connection directions saved/reopened, independent edge removal, blank/Escape/error cancellation and no physical dispatch.');
@@ -745,7 +860,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await assertTools();
       assert.equal(await page.$('.behavior-board__footer,.behavior-name,.behavior-save'),null);
       await page.click('[aria-label="展开教导导航"]');
-      await page.click('[aria-label="新建教导"]');
+      await page.click('[aria-label="新建行为"]');
       await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
       await page.click('[data-capability-tab="states"]');
       const canvas=await page.$eval('.behavior-board__canvas',node=>{const r=node.getBoundingClientRect();return{x:r.left,y:r.top};});
@@ -767,7 +882,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$('.behavior-board__footer,.behavior-board input[aria-label="教导名称"]'),null,
         'Selecting a state does not reveal a name editor or a footer');
       assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,'Save remains available when a state is selected');
-      await page.click('[aria-label="管理教导：新的教导"]');
+      await page.click('[aria-label="管理教导：新的行为"]');
       assert.deepEqual(await page.$$eval('.teaching-library__menu button',nodes=>nodes.map(node=>node.textContent)),['重命名','删除']);
       await page.click('.teaching-library__menu button:first-child');
       await page.click('.teaching-library__rename',{clickCount:3});
@@ -779,8 +894,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
       const first=await page.evaluate(()=>structuredClone(__records[0]));
       assert.equal(first.name,'测试动作');assert.equal(first.revision,1);
-      assert.equal(first.definition.trigger.event_id,'vision.person_presence');
-      assert.equal(first.definition.steps.length,1);
+      assert.equal(first.definition.trigger,null);
+      assert.equal(first.definition.graph.transitions[0].trigger.event_id,'vision.person_presence');
+      assert.equal(first.definition.graph.transitions[0].steps.length,1);
       assert.equal(await page.$('.training-change--open'),null,'Saving does not open a second confirmation');
       await page.click('[aria-label="管理教导：测试动作"]');
       await page.click('.teaching-library__menu button:first-child');
@@ -896,7 +1012,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         'The base state machine has no save-as-teaching entry');
       await closeEditor();
       await page.click('[aria-label="展开教导导航"]');
-      await page.click('[aria-label="新建教导"]');
+      await page.click('[aria-label="新建行为"]');
       assert.equal(await page.$('.teaching-navigation-confirm'),null,'Local base edits do not produce an unsaved-teaching navigation prompt');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===0);
       assert.equal(await page.$$eval('.behavior-board__footer button',buttons=>buttons.some(button=>button.textContent==='恢复草案')),false,

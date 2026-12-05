@@ -97,6 +97,16 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     if not available(execution) or event['deadline'] <= time.time():
         return {'result': 'blocked', 'error': 'shared_event_unavailable'}
     catalog = catalog_for(card)
+    from cloud.agents.common.training.graph_runtime import active_event_intent, prepare_event_resume
+    internal = await invoke_blocking(active_event_intent, 'go2', event,
+                                    go2.state_snapshot(), space_id=execution.space_id)
+    if internal is not None:
+        if internal.get('replayed'):
+            return {'result': 'ok', 'matched': True, 'replayed': True}
+        prepared, execution, run_id = prepare_event_resume(internal, execution)
+        result = await run_training_behavior(prepared, execution, run_id=run_id,
+                                             availability=available)
+        return {**result, 'matched': True}
     from cloud.agents.common.training.responses.service import list_policies
     from cloud.agents.common.training.responses.runtime import prepare_response, response_run_id
     records = await invoke_blocking(store.list_records, 'go2', space_id=execution.space_id)

@@ -38,6 +38,7 @@ _ID_FIELDS = ("event_id", "source_event_id", "trace_id", "run_id", "parent_run_i
               "target_unit_id", "trigger_message_id", "reply_to", "conversation_id",
               "observation_event_id", "observation_id", "transition_id", "device_epoch",
               "frame_id", "teaching_id", "training_ref", "activity_id", "question_id", "game_instance_id",
+              "training_graph_run_id", "training_transition_id",
               "response_policy_id", "response_policy_revision")
 _RESULT_FIELDS = {
     "action": {"ism_state", "confirmation", "device_connected", "execution_phase",
@@ -51,6 +52,8 @@ _RESULT_FIELDS = {
     "configuration": {"constraint_id", "expires_at", "saved", "loaded"},
     "training": {"teaching_id", "training_ref", "revision", "training_revision", "name",
                  "step_index", "step_number", "step_count", "total_steps", "training_run_finished",
+                 "training_graph_run_id", "training_transition_id", "training_graph_visit",
+                 "behavior_graph_waiting", "behavior_graph_finished", "node_id",
                  "saved", "loaded", "skipped", "goal_state", "response_policy_id", "response_policy_revision"},
     "decision": {"choice", "teaching_id", "revision", "response_policy_id", "response_policy_revision",
                  "replayed", "simulation", "executed"},
@@ -252,7 +255,7 @@ def public_process_facts(value: dict) -> dict:
         if isinstance(item, str) and item:
             result[key] = canonical_capability(item[:120]) if key in {"action", "tool"} else item[:400]
     for key in ("sequence", "model_turn", "ts", "as_of", "version", "revision",
-                "training_revision", "step_number", "step_index", "completed_count", "failed_count", "goal_revision", "frame_id"):
+                "training_revision", "training_graph_visit", "step_number", "step_index", "completed_count", "failed_count", "goal_revision", "frame_id"):
         item = value.get(key)
         if type(item) in (int, float) and math.isfinite(item):
             result[key] = item
@@ -260,7 +263,7 @@ def public_process_facts(value: dict) -> dict:
     if isinstance(observation, dict):
         fields = ("found", "frame_id", "as_of", "scene_summary", "proximity_reason", "proximity")
         if result.get("result_kind") == "training":
-            fields += ("event", "detected", "recognized", "target")
+            fields += ("event", "detected", "recognized", "target", "gesture", "posture")
         result["observation"] = {key: _scalar(observation[key], 240) for key in fields
             if key in observation and (observation[key] is None or
                 isinstance(observation[key], (str, bool, int, float)))}
@@ -328,10 +331,25 @@ def training_step_facts(record: dict, resolved: dict, *, run_id: str,
                   "executing" if phase == "call" else "observed",
         "public_result": result or {},
     }
+    graph_run = resolved.get('training_graph_run_id') or (result or {}).get('training_graph_run_id')
+    graph_transition = resolved.get('training_transition_id') or (result or {}).get('training_transition_id')
+    if graph_run:
+        facts['parent_run_id'] = graph_run if graph_run != run_id else None
+        facts['training_graph_run_id'] = graph_run
+        if graph_transition:
+            facts['training_transition_id'] = graph_transition
+        visit = resolved.get('training_graph_visit', (result or {}).get('training_graph_visit'))
+        if type(visit) is int:
+            facts['training_graph_visit'] = visit
+            identity = f'{run_id}:{record["teaching_id"]}:{record["revision"]}:{graph_transition}:{visit}:{index}:{phase}'
+            facts['source_event_id'] = 'evt_' + uuid.uuid5(uuid.NAMESPACE_URL, identity).hex
+            facts['step_id'] = f'{run_id}:{graph_transition}:{visit}:{index}'
+            facts['sequence'] = visit * 1000 + sequence
     trigger = (record.get("definition") or {}).get("trigger") or {}
     observed = observation if isinstance(observation, dict) else {}
     ts = observed.get("ts")
-    if (trigger.get("event_id") and observed.get("id") == trigger["event_id"]
+    observation_kind = trigger.get('event_id') or (observed.get('id') if graph_run and graph_transition else None)
+    if (observation_kind and observed.get("id") == observation_kind
             and isinstance(observed.get("event_id"), str) and observed["event_id"]
             and type(ts) in (int, float) and math.isfinite(ts) and ts >= 0):
         facts.update(observation_event_id=observed["event_id"],
@@ -341,7 +359,7 @@ def training_step_facts(record: dict, resolved: dict, *, run_id: str,
             facts["frame_id"] = frame_id
         values = observed.get("values") if isinstance(observed.get("values"), dict) else {}
         facts["observation"] = {"event": observed["id"], "as_of": ts,
-                                **{key: values[key] for key in ("detected", "recognized", "target")
+                                **{key: values[key] for key in ("detected", "recognized", "target", "gesture", "posture")
                                    if key in values}}
     return public_process_facts(facts)
 

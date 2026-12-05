@@ -27,6 +27,7 @@
 .teaching-library__delete:disabled { cursor: default; opacity: .5; }
 .teaching-library__error { flex: 0 0 auto; max-height: 100px; overflow-y: auto; margin: 3px 5px; color: var(--color-danger); font: var(--text-caption)/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .teaching-library__new { margin-bottom: 6px; color: var(--color-rule); }
+.teaching-library__group-label { display: block; margin: 9px 11px 3px; color: var(--color-text-dim); font-size: 10px; }
 .teaching-library button:focus-visible { outline: 2px solid var(--color-rule); outline-offset: -2px; }
 .teaching-navigation-confirm { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: var(--color-scrim,#0008); }
 .teaching-navigation-confirm > section { width: min(360px,100%); padding: 16px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-card,10px); background: var(--color-surface-2); }

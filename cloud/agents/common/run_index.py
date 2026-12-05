@@ -162,6 +162,41 @@ class FileRunIndex:
             return None
         return row
 
+    def active_behavior(self, unit_id: str, space_id: str = 'main') -> dict | None:
+        """Read only the pointer; the original Graph checkpoint owns all state."""
+        key = 'behavior-active:' + space_id + ':' + unit_id
+        if not self._paths(key)[0].exists():
+            return None
+        return self.get(key, space_id, agent_id=unit_id)
+
+    def set_active_behavior(self, unit_id: str, space_id: str, graph_run_id: str,
+                            thread_id: str) -> None:
+        key = 'behavior-active:' + space_id + ':' + unit_id
+        with self._locked(key, exclusive=True) as path:
+            self._write(path, {'run_id': key, 'agent_id': unit_id,
+                'session_id': space_id, 'thread_id': thread_id,
+                'graph_run_id': graph_run_id, 'created_at': time.time()})
+
+    def claim_active_behavior(self, unit_id: str, space_id: str, graph_run_id: str,
+                              thread_id: str, *, expected_run_id: str | None) -> bool:
+        key = 'behavior-active:' + space_id + ':' + unit_id
+        with self._locked(key, exclusive=True) as path:
+            current = self._read(path, key)
+            if (current.get('graph_run_id') if current else None) != expected_run_id:
+                return False
+            self._write(path, {'run_id': key, 'agent_id': unit_id,
+                'session_id': space_id, 'thread_id': thread_id,
+                'graph_run_id': graph_run_id, 'created_at': time.time()})
+            return True
+
+    def clear_active_behavior(self, unit_id: str, space_id: str,
+                              graph_run_id: str) -> None:
+        key = 'behavior-active:' + space_id + ':' + unit_id
+        with self._locked(key, exclusive=True) as path:
+            row = self._read(path, key)
+            if row is not None and row.get('graph_run_id') == graph_run_id:
+                path.unlink(missing_ok=True)
+
     def cleanup_expired(self, ttl_seconds: float, *, now: float | None = None) -> int:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")

@@ -9,6 +9,9 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
 
+Identifier = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')]
+
+
 class Condition(StrictModel):
     field: StrictStr
     op: Literal['eq', 'in']
@@ -27,10 +30,33 @@ class Step(StrictModel):
     goal_state: StrictStr | None = Field(default=None, description='仅明确姿态或生命周期目标使用；当前真实状态已满足时可跳过，不能用于打招呼等命令动作')
 
 
+class BehaviorNode(StrictModel):
+    id: Identifier
+    field: StrictStr
+    value: StrictStr
+
+
+class BehaviorTransition(StrictModel):
+    id: Identifier
+    source: Identifier
+    target: Identifier
+    trigger: Trigger | None = None
+    conditions: list[Condition] = Field(default_factory=list, max_length=24)
+    steps: list[Step] = Field(min_length=1, max_length=12)
+
+
+class BehaviorGraph(StrictModel):
+    entry: Identifier
+    terminals: list[Identifier] = Field(default_factory=list, max_length=64)
+    nodes: list[BehaviorNode] = Field(min_length=1, max_length=64)
+    transitions: list[BehaviorTransition] = Field(min_length=1, max_length=64)
+
+
 class Definition(StrictModel):
     reusable: StrictBool = Field(default=False,
         description='可复用完整行为仅在显式应用或响应策略选中时执行，不作为全局动作条件或默认参数；为true时trigger/situation/emotion必须为空')
-    steps: list[Step] = Field(min_length=1, max_length=12, description='有序的已有转换步骤；单动作也是仅含一步的教导')
+    steps: list[Step] = Field(default_factory=list, max_length=12, description='有序的已有转换步骤；与graph二选一')
+    graph: BehaviorGraph | None = None
     origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1)
     cooldown_s: StrictInt | StrictFloat | None = Field(default=None,
         description='仅用户明确要求重复执行间隔时填写秒数；未要求的新规则为null，修改其他内容保留原值。不得为避免重复自行补入冷却时间')
@@ -41,6 +67,14 @@ class Definition(StrictModel):
         description="自然语言适用情境，由智能体语义理解；不要求传感器事件或固定口令")
     emotion: Literal[*EMOTIONS] | None = Field(default=None,
         description="智能体自己本轮表达的情绪，复用回复 emotion；不是用户情绪或传感器观察。neutral 仅显示，不自动执行。无额外情境的唯一映射由 Graph 应用，动作仍受执行权限和真实回执约束")
+
+    @model_validator(mode='after')
+    def one_execution_definition(self):
+        if bool(self.steps) == (self.graph is not None):
+            raise ValueError('definition_requires_steps_or_graph')
+        if self.graph is not None and (not self.reusable or self.trigger or self.situation or self.emotion is not None):
+            raise ValueError('graph_requires_pure_behavior')
+        return self
 
 
 class Draft(StrictModel):
@@ -53,7 +87,6 @@ class Confirmation(StrictModel):
     expected_revision: StrictInt = Field(ge=0)
 
 
-Identifier = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')]
 CapabilityHash = Annotated[StrictStr, Field(pattern=r'^[a-f0-9]{64}$')]
 Timestamp = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
 BoardCoordinate = Annotated[StrictInt | StrictFloat, Field(ge=-100000, le=100000, allow_inf_nan=False)]
@@ -213,6 +246,12 @@ class BoardConnection(StrictModel):
     teaching_id: Identifier | None = None
     expected_revision: StrictInt = Field(default=0, ge=0)
     definition: Definition
+
+    @model_validator(mode='after')
+    def legacy_sequence_member(self):
+        if self.definition.graph is not None:
+            raise ValueError('board_connection_requires_sequence')
+        return self
 
 
 class VisualSaveRequest(ProposalRequest):

@@ -20,9 +20,12 @@ function useSessionTranscript(sessionId, scope, initialRows = []) {
 function trainingRuleText(record) {
   return record?.summaryText || record?.name || record?.source_text || '设备规则';
 }
+function trainingDefinitionSteps(definition) {
+  return definition?.graph ? (definition.graph.transitions || []).flatMap(edge=>edge.steps || []) : definition?.steps || [];
+}
 function trainingSteps(record) {
   const definition = record?.definition || record?.after?.definition || {};
-  return (definition.steps || []).map((step, index) => {
+  return trainingDefinitionSteps(definition).map((step, index) => {
     const summary = record?.stepSummaries?.find(item => item.step_index === index);
     return {...step, step_index:index, label:summary?.label || `第 ${index + 1} 步`,
       actionText:summary?.actionText,conditionText:summary?.conditionText || '', goalText:summary?.goalText || ''};
@@ -30,7 +33,7 @@ function trainingSteps(record) {
 }
 function trainingTransitionIds(record) {
   const definition = record?.definition || record?.after?.definition || {};
-  return [...new Set((definition.steps || []).flatMap(step => step.transition_ids || []))];
+  return [...new Set(trainingDefinitionSteps(definition).flatMap(step => step.transition_ids || []))];
 }
 function trainingPreviousRecord(record) {
   if (!record || record.revision === 1) return null;
@@ -38,7 +41,7 @@ function trainingPreviousRecord(record) {
 }
 function trainingRecordProjection(record, catalog) {
   if (!record || record.stepSummaries) return record;
-  return {...record,stepSummaries:(record.definition?.steps || []).map((step,index) => ({
+  return {...record,stepSummaries:trainingDefinitionSteps(record.definition).map((step,index) => ({
     step_index:index,label:[...new Set((step.transition_ids || []).map(id => {
       const edge = catalog?.transitions?.find(item => item.id === id);
       return edge ? `${edge.source_label || edge.src} → ${edge.destination_label || edge.dst}` : '能力已变化';
@@ -117,7 +120,7 @@ function trainingTransitionView(record,catalog) {
       .map(([key,value])=>trainingValueText(value,spec?.params_schema?.properties?.[key])).join('、')
     : definition.emotion!=null ? trainingEmotionLabels[definition.emotion] || definition.emotion : definition.situation || '';
   const eventText=trainingSharedEventText(trigger,catalog) || event+(eventParams ? `（${eventParams}）` : '');
-  const paths=(definition.steps || []).flatMap((step,stepIndex)=>(step.transition_ids || []).map(id=>{
+  const paths=trainingDefinitionSteps(definition).flatMap((step,stepIndex)=>(step.transition_ids || []).map(id=>{
     const edge=catalog?.transitions?.find(item=>item.id===id);
     const source=edge?.source_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.src] || '源状态待同步';
     const target=edge?.destination_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.dst] || '目标状态待同步';
@@ -126,7 +129,7 @@ function trainingTransitionView(record,catalog) {
     return {source,target,actionText:actionLabel || record?.stepSummaries?.find(item=>item.step_index===stepIndex)?.actionText || target,
       transitionId:id,stepIndex,eventText:pathEvent,chain:`${source} → ${pathEvent} → ${target}`};
   }));
-  const labels=key=>[...new Set(paths.filter(path=>path.stepIndex===(key==='source' ? 0 : (definition.steps || []).length-1))
+  const labels=key=>[...new Set(paths.filter(path=>path.stepIndex===(key==='source' ? 0 : trainingDefinitionSteps(definition).length-1))
     .map(path=>path[key]))].join(' / ');
   return {source:labels('source') || '源状态待同步',target:labels('target') || '目标状态待同步',event,eventParams,eventText,
     chain:paths.length ? [...new Set(paths.map(path=>path.chain))].join('；') : `源状态待同步 → ${eventText} → 目标状态待同步`,
@@ -169,7 +172,7 @@ function trainingRuleView(record, catalog) {
       return result;
     };
     const actions = [...new Set(edges.filter(Boolean).map(edge => catalog?.presentation?.actions?.[edge.action] || edge.action))];
-    return {label:(definition.steps || []).length > 1 ? `动作 ${step.step_index+1}` : '动作',
+    return {label:trainingDefinitionSteps(definition).length > 1 ? `动作 ${step.step_index+1}` : '动作',
       value:step.actionText || actions.join(' / ') || (step.label.includes('→') ? '能力待同步' : step.label),
       fields:Object.entries(step.defaults || {}).map(([key,value]) => field(key,value,schemas(key),`step:${step.step_index}:${key}`,
         catalog?.presentation?.parameters?.[edges.find(Boolean)?.action]?.[key])),
@@ -534,7 +537,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     if (!canEdit) throw new Error('需要管理员操作');
     const catalog = snapshotValue.current?.catalog;
     if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');
-    if (!draft?.definition?.steps?.length) throw new Error('请先连接事件与动作');
+    if (!trainingDefinitionSteps(draft?.definition).length) throw new Error('请先连接行为的状态与动作');
     const token = generation.current;
     // Save is the user's confirmation of this exact complete visual definition.
     const pending = proposals.find(item => item.proposal_id === draft.proposal_id && trainingProposalOpen(item));
@@ -555,6 +558,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       saved = await apiClient.request('/api/training/board/save', {method:'POST', body:{...body,save_id:visualSave.current.id}});
     } catch (error) {
       const code = error.data?.detail?.code;
+      if(code==='legacy_board_requires_new_behavior')throw new Error('这份旧画布包含独立事件教导，请新建完整行为重新编排；原有事件规则会保留。');
       if (error.status === 409) {
         void load();
         throw new Error(code === 'capability_changed' ? '设备能力已变化，草案已保留，请重新读取能力后确认'

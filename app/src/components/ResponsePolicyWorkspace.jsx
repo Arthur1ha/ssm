@@ -43,7 +43,9 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,canEdit=false,o
   const patchCandidate=(index,change)=>patchDefinition({candidates:draft.definition.candidates.map((item,at)=>at===index?{...item,...change}:item)});
   const event=events.find(item=>item.id===draft?.definition.trigger.event_id);
   const eventSpec=B.eventSpec(event,draft?.definition.trigger.where || {});
-  const supported=record=>R.pure(record) && (!event || B.stepEdges(record.definition.steps?.[0],catalog).every(edge=>edge.events?.includes(event.id)));
+  // Response events and candidate behaviors are separate contracts. The event
+  // is validated against its own schema; each behavior validates its own steps.
+  const supported=record=>R.pure(record);
   const options=available.filter(supported);
   const issues=[];
   if(draft){
@@ -91,7 +93,7 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,canEdit=false,o
   const selectedBehavior=records.find(item=>item.teaching_id===preview?.decision?.teaching_id);
   return <section className="response-workspace" aria-label="响应策略编辑与测试">
     <aside className="response-library" aria-label="响应策略">
-      <div className="response-library__heading"><strong>响应策略</strong>{canEdit && <button type="button" className="btn" onClick={()=>requestOpen(null)} disabled={policies.busy}>＋ 新建</button>}</div>
+      <div className="response-library__heading"><strong>事件规则</strong>{canEdit && <button type="button" className="btn" onClick={()=>requestOpen(null)} disabled={policies.busy}>＋ 新建</button>}</div>
       {!visiblePolicies.length && policies.loaded && <p>从一个事件开始，选择设备如何回应。</p>}
       {visiblePolicies.map(policy=><button type="button" key={policy.policy_id} className="response-library__entry"
         aria-pressed={draft?.policy_id===policy.policy_id} onClick={()=>requestOpen(policy)} disabled={policies.busy}>
@@ -128,12 +130,12 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,canEdit=false,o
                 situation:mode==='agent'?item.situation:'',conditions:mode==='fixed'?[]:item.conditions}))});}}>{Object.entries(R.modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
           {draft.definition.mode==='agent' && <label className="response-field"><span>选择偏好</span><textarea aria-label="智能选择偏好" rows={3} maxLength={2000} value={draft.definition.instructions}
             placeholder="希望设备根据什么选择？例如：适合热闹互动时表演，需要安静时简单招呼。" disabled={!canEdit || policies.busy} onChange={e=>patchDefinition({instructions:e.target.value})}/></label>}
-          <p className="response-hint">{draft.definition.mode==='fixed'?'事件发生后执行指定行为。':draft.definition.mode==='conditions'?'只有一个候选满足条件时执行；条件未知或多个候选同时符合时不启动行为。':'结合当次事件和可信情境选择，也可以不行动或判断信息不足。'}</p>
+          <p className="response-hint">{draft.definition.mode==='fixed'?'事件发生后从起点启动指定完整行为，内部转换按自己的事件和条件继续。':draft.definition.mode==='conditions'?'只有一个候选满足条件时执行；条件未知或多个候选同时符合时不启动行为。':'结合当次事件和可信情境选择，也可以不行动或判断信息不足。'}</p>
         </section>
       </div>
       <section className="response-candidates" aria-label="候选完整行为"><div className="response-section-heading"><h3>可以做什么</h3>
-        {canEdit && <button type="button" className="response-text-button" onClick={onCreateBehavior}>新建可复用行为 ↗</button>}</div>
-        {!available.length && <p className="response-empty">先在状态机白板保存一份可复用行为，再把它添加为候选。</p>}
+        {canEdit && <button type="button" className="response-text-button" onClick={onCreateBehavior}>新建行为 ↗</button>}</div>
+        {!available.length && <p className="response-empty">先保存一份完整行为，再配置事件启动它。</p>}
         {draft.definition.candidates.map((item,index)=>{
           const record=records.find(row=>row.teaching_id===item.teaching_id),outdated=record && record.revision!==item.revision;
           return <article className="response-candidate" key={index} data-response-candidate={index}>

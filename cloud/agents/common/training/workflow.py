@@ -48,6 +48,12 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     Reinvocation reads the same checkpoint and never replays completed steps.
     """
     from cloud.agents.common.training import service, store
+    from cloud.agents.common.training.graph_definition import is_graph, project_transition
+    if is_graph(prepared['record']['definition']) and context.training_transition_id is None:
+        from cloud.agents.common.training.graph_runtime import run_behavior_graph
+        return await run_behavior_graph(prepared, context, run_id=run_id, snapshot=snapshot,
+            ordered=run_training_workflow, execute=execute, before_step=before_step,
+            after_step=after_step, observe=observe, refresh_observation=refresh_observation)
     from cloud.agents.common.training.catalog import catalog_for, capability_matches
     from cloud.agents.common.training.events import (
         SHARED_EVENT_IDS, effective_action_params, event_cause,
@@ -68,7 +74,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     shared_trigger = bool(trigger and trigger['event_id'] in SHARED_EVENT_IDS)
     response_trigger = bool(context.response_policy_id)
     event_triggered = shared_trigger or response_trigger
-    occurrence = ((prepared.get('trigger_event') or context.trigger_event)
+    occurrence = context.training_graph_event or ((prepared.get('trigger_event') or context.trigger_event)
                   if event_triggered else context.trigger_event)
     key = sha256('\0'.join((context.space_id, unit_id, context.session_id,
                             run_id, reference, str(revision))).encode()).hexdigest()
@@ -84,7 +90,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                         trigger_ref=reference if shared_trigger else context.trigger_ref,
                         trigger_revision=revision if shared_trigger else context.trigger_revision,
                         trigger_observation_id=trigger['event_id'] if shared_trigger else context.trigger_observation_id,
-                        manual_behavior=prepared if prepared.get('transient') else context.manual_behavior)
+                        manual_behavior=(context.manual_behavior if context.training_transition_id else prepared)
+                            if prepared.get('transient') else context.manual_behavior)
 
     async def step(state: TeachingState) -> TeachingState:
         index = state.get('index', 0)
@@ -134,7 +141,9 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                 if execution.expires_at and execution.expires_at <= time.time():
                     raise ValueError('execution_context_expired')
             if prepared.get('transient'):
-                record = prepared['record']
+                record = (execution.manual_behavior['record']
+                          if execution.training_transition_id and execution.manual_behavior
+                          else prepared['record'])
             else:
                 records = await invoke_blocking(store.list_records, unit_id, space_id=execution.space_id)
                 record = next((row for row in records if row['teaching_id'] == reference), None)
@@ -151,12 +160,12 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     with store.partition_lock(unit_id, space_id=execution.space_id) as data:
                         return service.validate_response_application(
                             trusted, record, catalog, data['response_policies'], data['records'],
-                            require_fresh=not action_started)
+                            require_fresh=not (action_started or execution.training_graph_started))
                 policy = await invoke_blocking(recheck_response)
             if shared_trigger:
                 validate_trigger_event(trigger, execution.trigger_event, catalog, now=time.time(), require_fresh=False, record=record)
             current = await _call(snapshot)
-            if response_trigger and not action_started:
+            if response_trigger and not action_started and not execution.training_graph_started:
                 from cloud.agents.common.training.policy import evaluate_conditions
                 candidate = next(row for row in policy['definition']['candidates']
                                  if row['teaching_id'] == reference)
@@ -165,8 +174,14 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     now=time.time())
                 if reasons:
                     raise ValueError(reasons[0]['code'])
+            if context.training_transition_id is not None:
+                record = project_transition(record, context.training_transition_id)
             resolved = service.resolve_training_step(
                 record, catalog, index, current, execution.training_overrides or {})
+            if execution.training_graph_run_id:
+                resolved.update(training_graph_run_id=execution.training_graph_run_id,
+                    training_transition_id=execution.training_transition_id,
+                    training_graph_visit=execution.training_graph_visit)
             trusted = replace(execution, training_step_index=index,
                               response_action_started=action_started,
                               trigger_step_index=index if execution.trigger_ref else None,

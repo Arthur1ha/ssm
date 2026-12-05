@@ -112,8 +112,9 @@
       entries = all.filter(item => !navigation.includes(item));
       entries.push({...navigation[0], id: 'group:navigation', label: '导航', variants: navigation.map(item=>({...item,variantLabel:'x' in (item.schema?.properties || {})?'坐标':'地点'}))});
     }
-    const events = (catalog?.events || []).filter(event => (catalog?.transitions || []).some(edge => edge.trainable && edge.events?.includes(event.id)))
-      .map(event => {
+    // Events are independent observations. A behavior's state-machine steps
+    // validate what can execute; they do not whitelist which observation may start it.
+    const events = (catalog?.events || []).map(event => {
         const schema=copy(event.params_schema || {type:'object',properties:Object.fromEntries(Object.entries(event.fields || {}).map(([key,type])=>[key,{type}])),required:Object.keys(event.fields || {})});
         for(const [key,field] of Object.entries(schema.properties || {}))if(field.type==='boolean' && ['detected','recognized'].includes(key))field.readOnly=true;
         const visualLabels={'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
@@ -266,6 +267,20 @@
     return {...copy(definition),reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null,
       origins:['user_delegated','agent_autonomous']};
   }
+  function graphDefinition(board) {
+    const edges=(board.edges || []).filter(edge=>edge.definition && !edge.readOnly);
+    const endpoints=new Set(edges.flatMap(edge=>[edge.source,edge.completionTarget || edge.target]));
+    return {...reusableDefinition(board.behaviorDefinition || definitionFor([])),steps:[],graph:{
+      entry:board.entry || '',terminals:copy(board.terminals || []),
+      nodes:(board.nodes || []).filter(node=>!node.editorOwner || endpoints.has(node.id)).map(({id,field,value})=>({id,field,value})),
+      transitions:edges.map(edge=>({
+        id:edge.id,source:edge.source,target:edge.completionTarget || edge.target,
+        trigger:copy(edge.definition.trigger || null),conditions:copy(edge.conditions || []),steps:copy(edge.definition.steps || []),
+      })),
+    }};
+  }
+  const allSteps = definition => definition?.graph
+    ? definition.graph.transitions.flatMap(edge=>edge.steps || []) : definition?.steps || [];
   function optionsBetween(catalog, source, target, {base=false,states=null} = {}) {
     if (!source || !target) return [];
     const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
@@ -375,6 +390,18 @@
     return graph;
   }
   function graphFromRecord(card, catalog, record) {
+    const behavior=record?.definition || record?.after?.definition;
+    if(behavior?.graph){
+      const definition=copy(behavior),spec=definition.graph,layout=record.layout || record.after?.layout;
+      const nodes=spec.nodes.map((node,index)=>nodeFor(card,catalog,node.field,node.value,node.id,140+index*240,230));
+      const identity=recordIdentity(record),name=record.name || record.after?.name || '新的行为';
+      const edges=spec.transitions.map(edge=>({id:edge.id,source:edge.source,target:edge.target,via:[],
+        definition:definitionFor(edge.steps,edge.trigger),conditions:copy(edge.conditions || []),
+        name,base:false,editing:true,dirty:false,...identity}));
+      return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
+        name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
+        entry:spec.entry,terminals:copy(spec.terminals || []),dirty:false},layout);
+    }
     const board=record?.board || record?.after?.board;
     if(board?.edges?.length){
       const layout=board.layout || record.layout || record.after?.layout;
@@ -444,8 +471,8 @@
   }
   function setTrigger(definition, event, where, catalog) {
     if(event?.manual || event?.id==='manual')event=null;
-    const first = stepEdges(definition.steps[0], catalog);
-    if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
+    // A trigger starts a behavior; it neither selects nor authorizes a device
+    // transition. Event schema/source and transition legality are validated separately.
     const result = copy(definition);
     if(event)result.reusable=false;
     result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
@@ -484,6 +511,36 @@
     return unique(issues);
   }
   function definitionIssues(definition, catalog) {
+    if(definition?.graph){
+      const graph=definition.graph,nodes=graph.nodes || [],edges=graph.transitions || [],issues=[];
+      const ids=new Set(nodes.map(node=>node.id));
+      if(!ids.has(graph.entry))issues.push('请在状态菜单中设置行为起点。');
+      if((graph.terminals || []).includes(graph.entry))issues.push('行为起点不能同时作为结束节点。');
+      if(!edges.length)issues.push('请连接行为的状态与动作。');
+      if(ids.size!==nodes.length || new Set(edges.map(edge=>edge.id)).size!==edges.length)issues.push('行为节点或转换标识重复。');
+      for(const node of nodes)if(!catalog?.state_fields?.[node.field]?.enum?.includes(node.value))issues.push('行为引用的设备状态已变化。');
+      for(const id of graph.terminals || [])if(!ids.has(id))issues.push('行为结束节点已删除。');
+      for(const edge of edges){
+        const from=nodes.find(node=>node.id===edge.source),to=nodes.find(node=>node.id===edge.target);
+        if(!from || !to){issues.push('请连接转换的输入与输出状态。');continue;}
+        const nested=definitionFor(edge.steps || [],edge.trigger);
+        if(edge.trigger?.event_id==='system.timer')issues.push('定时事件请在外部事件规则中配置，用于启动整个行为。');
+        issues.push(...definitionIssues(nested,catalog));
+        const first=stepEdges(nested.steps[0],catalog),end=stepEnd(nested.steps[nested.steps.length-1],catalog);
+        if(!first.some(row=>row.state_field===from.field && row.src===from.value))issues.push('动作不能从转换的输入状态执行。');
+        if(end && (end.field!==to.field || end.value!==to.value))issues.push('动作完成状态与转换的输出状态不一致。');
+        if((graph.terminals || []).includes(edge.source))issues.push('结束节点不能再连接后续转换。');
+      }
+      const reached=new Set(ids.has(graph.entry)?[graph.entry]:[]);
+      for(let count=0;count<nodes.length;count++)for(const edge of edges)if(reached.has(edge.source))reached.add(edge.target);
+      if(nodes.some(node=>!reached.has(node.id)))issues.push('还有无法从起点到达的状态。');
+      const visiting=new Set(),visited=new Set();
+      const autoCycle=id=>{if(visiting.has(id))return true;if(visited.has(id))return false;visiting.add(id);
+        for(const edge of edges.filter(row=>row.source===id && !row.trigger))if(autoCycle(edge.target))return true;
+        visiting.delete(id);visited.add(id);return false;};
+      if(nodes.some(node=>autoCycle(node.id)))issues.push('循环中至少需要一个等待事件，不能无限自动执行。');
+      return unique(issues);
+    }
     if (!definition?.steps?.length) return ['请添加要执行的动作或技能。'];
     const issues = [], known = {};
     if (definition.steps.length > 12) issues.push('一条行为最多包含 12 个步骤。');
@@ -501,7 +558,6 @@
       }
       if (known[first.state_field] && !edges.some(edge => edge.src === known[first.state_field]) && step.goal_state !== known[first.state_field]) issues.push(`第 ${index + 1} 步无法从上一步的结束状态接续。`);
       for (const edge of edges) issues.push(...parameterIssues(edge.params_schema, step.defaults || {}, edge.selector_params || {}, `第 ${index + 1} 步：`));
-      if (index === 0 && definition.trigger && edges.some(edge => !edge.events?.includes(definition.trigger.event_id))) issues.push('当前首步骤不支持所选事件。');
       known[first.state_field] = endState(first);
     }
     if (definition.trigger) {
@@ -546,7 +602,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

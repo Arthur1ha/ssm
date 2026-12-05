@@ -53,6 +53,11 @@ class SelectEventResponse(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
 
+class ContinueBehaviorEvent(BaseModel):
+    """Resume the active behavior with the server-bound current event."""
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+
 def insufficient(reason: str) -> dict:
     return {'choice': 'insufficient_information', 'teaching_id': None,
             'reason': reason, 'evidence_refs': []}
@@ -95,6 +100,19 @@ def prepare_response(event: dict, policies: list[dict], records: list[dict],
         reasons = []
         if record.get('loaded_revision') != record['revision']:
             reasons.append({'code': 'awaiting_load'})
+        if record['definition'].get('graph'):
+            graph = record['definition']['graph']
+            entry = next(node for node in graph['nodes'] if node['id'] == graph['entry'])
+            if (facts.get('state') or {}).get(entry['field']) != entry['value']:
+                reasons.append({'code': 'source_state_unavailable'})
+            reasons.extend(evaluate_conditions(reference.get('conditions', []), facts, now=instant))
+            if reasons:
+                result['unavailable'].append({'teaching_id': record['teaching_id'], 'reasons': reasons})
+            else:
+                result['candidates'].append({**deepcopy(reference), 'name': record.get('name', ''),
+                    'steps': [], 'graph': deepcopy(graph), 'transition_id': None, 'params': {},
+                    'event_id': event['event_id'], 'deadline': event['deadline']})
+            continue
         first = record['definition']['steps'][0]
         reasons.extend(evaluate_conditions(first.get('conditions', []), facts, now=instant))
         branch_reasons = evaluate_conditions(reference.get('conditions', []), facts, now=instant)

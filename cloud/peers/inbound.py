@@ -206,16 +206,26 @@ def handle_api_peer_message(messenger, message: dict, state) -> None:
             nonlocal command_epoch, autonomy_epoch
             if not available():
                 raise PermissionError("peer_context_superseded")
-            if agent.get_autonomy_mode() != "reactive":
+            graph_run = getattr(_context, 'training_graph_run_id', None)
+            if graph_run:
+                from cloud.agents.common.run_index import FileRunIndex
+                owner = FileRunIndex().active_behavior(unit_id, _context.space_id)
+                if (not owner or owner['graph_run_id'] != graph_run
+                        or not getattr(_context, 'training_transition_id', None)):
+                    raise PermissionError('behavior_run_cancelled')
+            elif agent.get_autonomy_mode() != "reactive":
                 raise PermissionError("lamp_autonomy_manual")
-            task_id = _dispatch_mqtt_task(unit_id, action, params, session,
-                                          source="peer_autonomous", task_id=task_id)
-            agent.mark_peer_command(unit_id)
+            from dataclasses import asdict
+            task_id = _dispatch_mqtt_task(unit_id, action, params,
+                asdict(_context) if graph_run else session,
+                source='lamp_training' if graph_run else 'peer_autonomous', task_id=task_id)
+            if not graph_run:
+                agent.mark_peer_command(unit_id)
             # Advance only this command's versions. Adopting current values
             # could swallow a user takeover during the blocking publish.
-            if hasattr(agent, "_command_epoch"):
+            if not graph_run and hasattr(agent, "_command_epoch"):
                 command_epoch += 1
-            if hasattr(agent, "_autonomy_epoch"):
+            if not graph_run and hasattr(agent, "_autonomy_epoch"):
                 autonomy_epoch += 1
             messenger.send_progress(message["message_id"], task_id)
             return task_id

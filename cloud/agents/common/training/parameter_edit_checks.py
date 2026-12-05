@@ -227,11 +227,25 @@ def test_target_edit_rejects_mixed_parameters_and_unsupported_observations(editi
             'event_target': '花'}, {**editing.session, 'actor': 'visitor'})
 
 
-def test_target_edit_respects_declared_event_capabilities(visual_editing):
+def test_target_edit_is_independent_of_action_event_allowlists(visual_editing):
     env = visual_editing
     # Keep the saved hash aligned to the deliberately restricted fixture Card;
     # the normal stale-capability boundary is covered separately above.
     env.visual_card['state_machine']['regions'][0]['transitions'][0]['training_events'].remove('vision.target_presence')
+    catalog = catalog_for(env.visual_card)
+    with store.partition_lock(env.visual['unit_id'], space_id='main', write=True) as data:
+        data['records'][env.visual['teaching_id']]['capability_hash'] = catalog['hash']
+    record = {**env.visual, 'capability_hash': catalog['hash']}
+    saved = edit(env, record, event_target='花')
+    assert saved['revision'] == 2
+    assert saved['definition']['trigger'] == {
+        'event_id': 'vision.target_presence', 'where': {'target': '花', 'detected': True}}
+
+
+def test_target_edit_still_requires_a_declared_event(visual_editing):
+    env = visual_editing
+    env.visual_card['observations'] = [event for event in env.visual_card['observations']
+                                       if event['id'] != 'vision.target_presence']
     catalog = catalog_for(env.visual_card)
     with store.partition_lock(env.visual['unit_id'], space_id='main', write=True) as data:
         data['records'][env.visual['teaching_id']]['capability_hash'] = catalog['hash']

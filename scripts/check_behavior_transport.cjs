@@ -39,6 +39,10 @@ async function check(unitId, runId, failFirst) {
   await check('go2','go2_lost_response',true);
   await check('esp32_desk_led','lamp_original',false);
   await check('esp32_desk_led','lamp_lost_response',true);
+  const waitingContext=vm.createContext({});
+  vm.runInContext(source+'\nthis.bus=commandBus;',waitingContext);
+  assert.equal(waitingContext.bus.describe({result:'ok',status:'waiting',behavior_graph_waiting:true}),
+    '行为已启动，等待新事件','A waiting behavior must not be described as physically completed.');
   let submitted;
   const context = vm.createContext({crypto:webcrypto,AbortController,setTimeout,clearTimeout,
     apiClient:{async request(path,options) {submitted={path,body:options.body};return {result:'ok'};}}});

@@ -46,6 +46,13 @@ class ExecutionContext:
     training_step_index: int | None = None
     trigger_step_index: int | None = None
     training_run_id: str | None = None
+    # Server-owned position in one confirmed event-driven behavior Graph.
+    training_transition_id: str | None = None
+    training_graph_run_id: str | None = None
+    training_graph_event: dict | None = None
+    training_graph_start_event: dict | None = None
+    training_graph_started: bool = False
+    training_graph_visit: int | None = None
     # Bound by the device's response Graph after a trusted occurrence is selected.
     # These are never accepted from browser payloads or internal HTTP headers.
     response_policy_id: str | None = None
@@ -71,7 +78,10 @@ class ExecutionContext:
         selected = (self.training_ref, self.training_revision, self.training_overrides,
                     self.training_step_index, self.training_run_id, self.trigger_ref,
                     self.trigger_revision, self.trigger_step_index, self.trigger_event,
-                    self.manual_behavior, self.response_policy_id, self.response_policy_revision)
+                    self.manual_behavior, self.response_policy_id, self.response_policy_revision,
+                    self.training_transition_id, self.training_graph_run_id, self.training_graph_event,
+                    self.training_graph_start_event, self.training_graph_visit,
+                    True if self.training_graph_started else None)
         if self.origin_kind != 'user_delegated' or any(value is not None for value in selected):
             raise ValueError('invalid_direct_control_context')
         return False

@@ -3,6 +3,7 @@ from copy import deepcopy
 import math
 
 from cloud.agents.common.training.models import Definition
+from cloud.agents.common.training.graph_definition import is_graph, iter_steps
 from cloud.agents.common.training.catalog import capability_matches
 from cloud.agents.common.training.colors import color_category
 from cloud.peers.gateway import _validate_schema
@@ -12,7 +13,7 @@ from cloud.agents.common.training.events import (
 
 
 def definition_transition_ids(definition: dict) -> list[str]:
-    return list(dict.fromkeys(key for step in definition['steps'] for key in step['transition_ids']))
+    return list(dict.fromkeys(key for step in iter_steps(definition) for key in step['transition_ids']))
 
 
 def _partial_params(schema, params, *, fragment=False):
@@ -40,6 +41,8 @@ def _conditions_valid(conditions, catalog):
 def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dict | None = None,
                     *, transition_id: str | None = None) -> dict:
     """Resolve saved parameters without claiming a current source state."""
+    if is_graph(record['definition']):
+        raise ValueError('behavior_transition_required')
     steps = record['definition']['steps']
     if type(step_index) is not int or not 0 <= step_index < len(steps):
         raise ValueError('training_step_invalid')
@@ -71,6 +74,11 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
     if definition.get('reusable') and (trigger or definition.get('situation')
                                        or definition.get('emotion') is not None):
         raise ValueError('reusable_behavior_cannot_define_trigger_or_situation_or_emotion')
+    if is_graph(definition):
+        from cloud.agents.common.training.graph_definition import validate_graph
+        if definition['cooldown_s'] is not None:
+            raise ValueError('graph_cooldown_requires_start_rule')
+        return validate_graph(definition, catalog)
     if trigger and trigger['event_id'] == 'system.timer':
         from cloud.agents.common.training.timers import normalize_timer
         trigger['where'] = normalize_timer(trigger['where'])
@@ -121,8 +129,8 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
         previous_states[field] = {edge.get('completion_state', edge['dst']) for edge in selected}
         if trigger and index == 0:
             event = next((item for item in catalog['events'] if item['id'] == trigger['event_id']), None)
-            if event is None or any(trigger['event_id'] not in edge['events'] for edge in selected):
-                raise ValueError('unknown event for the first step')
+            if event is None:
+                raise ValueError('unknown trigger event')
             validate_shared_trigger(trigger, catalog)
             if event.get('params_schema'):
                 _validate_schema(event['params_schema'], trigger['where'])

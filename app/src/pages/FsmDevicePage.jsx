@@ -77,7 +77,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const openWorkspace = navigation => {
     const selected=navigation.kind==='record' ? training.records.find(item=>item.teaching_id===navigation.id)
       : navigation.kind==='proposal' ? training.proposals.find(item=>item.proposal_id===navigation.id) : null;
-    const transitionId=(selected?.definition || selected?.after?.definition)?.steps?.[0]?.transition_ids?.[0];
+    const transitionId=trainingTransitionIds(selected)[0];
     setWorkspaceTarget(navigation.kind==='record' ? {teaching_id:navigation.id}
       : navigation.kind==='proposal' ? {proposal_id:navigation.id} : navigation.kind==='new' ? {draft:true} : null);
     setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),
@@ -644,7 +644,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       setWorkspaceTarget({teaching_id:confirmedTargetId});
       setTrainingSelection(previous=>previous?.proposal_id===targetedProposal?.proposal_id
         ? {unit_id:unitId,teaching_id:confirmedTargetId,
-          transition_id:workspaceRecord.definition?.steps?.[0]?.transition_ids?.[0],
+          transition_id:trainingTransitionIds(workspaceRecord)[0],
           summaryText:workspaceRecord.name || previous.summaryText} : previous);
     }
   },[confirmedTargetId,workspaceRecord?.teaching_id,workspaceRecord?.revision]);
@@ -709,7 +709,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
               onClick={()=>setWorkspaceView('behavior')}>状态机与行为</button>
             <button type="button" role="tab" id={`workspace-response-${unitId}`} aria-controls={`panel-response-${unitId}`} aria-selected={workspaceView==='response'}
               tabIndex={workspaceView==='response'?0:-1}
-              onClick={()=>{void continuousVelocity.stop('view_changed');setWorkspaceView('response');}}>响应策略</button>
+              onClick={()=>{void continuousVelocity.stop('view_changed');setWorkspaceView('response');}}>事件规则</button>
           </div>
           <div className="device-workspace-panel" id={`panel-behavior-${unitId}`} role="tabpanel" aria-labelledby={`workspace-behavior-${unitId}`} hidden={workspaceView!=='behavior'}>
           <div className="teaching-workspace-shell">
@@ -752,7 +752,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             <ResponsePolicyWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
               canEdit={actor==='admin'} onDirtyChange={setResponseDirty}
               onViewBehavior={id=>{setWorkspaceView('behavior');navigateWorkspace({kind:'record',id});}}
-              onCreateBehavior={()=>{setWorkspaceView('behavior');navigateWorkspace({kind:'new',reusable:true,name:'新的可复用行为'});}}/>
+              onCreateBehavior={()=>{setWorkspaceView('behavior');navigateWorkspace({kind:'new',reusable:true,name:'新的行为'});}}/>
           </div>
         </div>
       )}

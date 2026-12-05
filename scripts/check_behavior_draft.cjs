@@ -355,7 +355,49 @@ for(const choice of lampChoices) {
 const blink=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='BLINK');
 const blinkDef=B.definitionFor([B.compatibleStep(blink,{field:'ism',value:'OFF'},{count:3})]);
 assert.deepEqual(B.definitionIssues(blinkDef,lamp.catalog),[]);
-assert.throws(()=>B.setTrigger(blinkDef,items.events[0],{},lamp.catalog),/不支持/);
+const unboundEvent={id:'test.unbound',kind:'event',fields:{detected:'boolean'},schema:{type:'object',properties:{detected:{type:'boolean'}},required:['detected'],additionalProperties:false}};
+const unboundCatalog={...lamp.catalog,events:[...lamp.catalog.events,unboundEvent]};
+assert(B.capabilities(lamp.card,unboundCatalog).events.some(event=>event.id==='test.unbound'),
+  'The event shelf is sourced from the event catalog, not action allowlists.');
+assert.doesNotThrow(()=>B.setTrigger(blinkDef,unboundEvent,{detected:true},unboundCatalog),
+  'A declared event can start a behavior even when the selected transition does not list it.');
+const independentDefinition=B.setTrigger(B.appendStep(blinkDef,
+  B.capabilities(lamp.card,unboundCatalog).actions.find(item=>item.action==='TURN_OFF'),{},unboundCatalog),
+  unboundEvent,{detected:true},unboundCatalog);
+const independentGraph=B.graphFromRecord(lamp.card,unboundCatalog,{name:'独立事件行为',definition:independentDefinition});
+const independentPayload=B.edgePayload(independentGraph.edges[0],unboundCatalog);
+assert.deepEqual(independentPayload.issues,[],
+  'Final editor validation must accept a declared event independently of action allowlists.');
+assert.equal(independentPayload.complete,true,'Independent event/action combinations remain saveable and executable.');
+assert.deepEqual(independentPayload.definition,independentDefinition,'The execution payload keeps the trigger and whole ordered behavior.');
+assert.deepEqual(B.graphFromRecord(lamp.card,unboundCatalog,{definition:independentPayload.definition}).edges[0].definition,
+  independentDefinition,'Reloading preserves the independent event and every step.');
+assert(B.definitionIssues({...independentDefinition,trigger:{event_id:'test.unknown',where:{detected:true}}},unboundCatalog).length,
+  'Undeclared events are still rejected.');
+assert(B.definitionIssues({...independentDefinition,trigger:{event_id:unboundEvent.id,where:{detected:'true'}}},unboundCatalog).length,
+  'Independent event selection still validates event parameters.');
+const invalidIndependent=B.copy(independentDefinition);invalidIndependent.steps[0].defaults.count=-1;
+assert(B.definitionIssues(invalidIndependent,unboundCatalog).length,'Action parameters remain validated independently.');
+const behaviorGraphDefinition={...B.reusableDefinition(B.definitionFor([])),graph:{
+  entry:'start',terminals:['done'],nodes:[{id:'start',field:'ism',value:'OFF'},
+    {id:'blinking',field:'ism',value:'BLINKING'},{id:'done',field:'ism',value:'OFF'}],
+  transitions:[{id:'blink',source:'start',target:'blinking',trigger:null,conditions:[],steps:[independentDefinition.steps[0]]},
+    {id:'off',source:'blinking',target:'done',trigger:{event_id:unboundEvent.id,where:{detected:true}},conditions:[],steps:[independentDefinition.steps[1]]}],
+}};
+assert.deepEqual(B.definitionIssues(behaviorGraphDefinition,unboundCatalog),[],
+  'One behavior owns its whole graph, including internal event-triggered transitions.');
+const restoredBehavior=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'whole_behavior',revision:4,
+  name:'完整互动',definition:behaviorGraphDefinition});
+assert.equal(restoredBehavior.behaviorGraph,true);
+assert.equal(restoredBehavior.behaviorIdentity.teaching_id,'whole_behavior');
+assert.deepEqual(B.graphDefinition(restoredBehavior),behaviorGraphDefinition,'Save/reload retains a single complete graph definition.');
+assert.equal(restoredBehavior.nodes.filter(node=>node.value==='OFF').length,2,'Initial and final instances may reference the same physical state.');
+assert.deepEqual(restoredBehavior.edges[1].definition.trigger,behaviorGraphDefinition.graph.transitions[1].trigger);
+assert.equal(B.allSteps(behaviorGraphDefinition).length,2);
+const noEntry=B.copy(behaviorGraphDefinition);noEntry.graph.entry='missing';
+assert(B.definitionIssues(noEntry,unboundCatalog).some(issue=>issue.includes('起点')));
+const internalTimer=B.copy(behaviorGraphDefinition);internalTimer.graph.transitions[1].trigger={event_id:'system.timer',where:{kind:'daily',time:'09:00',timezone:'Asia/Shanghai'}};
+assert(B.definitionIssues(internalTimer,unboundCatalog).some(issue=>issue.includes('外部事件规则')));
 const unavailable=items.events.filter(event=>event.available===false);
 assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
 assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');

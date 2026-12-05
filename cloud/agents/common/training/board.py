@@ -11,6 +11,7 @@ import time
 from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.models import BehaviorDraft, BoardLayout
 from cloud.agents.common.training.policy import validate_definition, step_parameters
+from cloud.agents.common.training.graph_definition import is_graph, project_transition
 
 
 def validate_layout(value, card):
@@ -36,8 +37,19 @@ def validate_draft(value, card, *, actor='admin'):
     draft['definition'] = validate_definition(draft['definition'], catalog)
     draft['layout'] = validate_layout(draft.get('layout'), card)
     # A visual definition is complete before it can enter a proposal or run.
-    for index in range(len(draft['definition']['steps'])):
-        step_parameters({'definition': draft['definition']}, catalog, index)
+    if is_graph(draft['definition']):
+        for edge in draft['definition']['graph']['transitions']:
+            projected = project_transition({'definition': draft['definition']}, edge['id'])
+            for index in range(len(projected['definition']['steps'])):
+                step_parameters(projected, catalog, index)
+        if draft['layout']:
+            nodes = {node['id']: node for node in draft['definition']['graph']['nodes']}
+            if any(node['id'] not in nodes or (node['field'], node['value'])
+                   != (nodes[node['id']]['field'], nodes[node['id']]['value']) for node in draft['layout']['nodes']):
+                raise ValueError('behavior_layout_state_mismatch')
+    else:
+        for index in range(len(draft['definition']['steps'])):
+            step_parameters({'definition': draft['definition']}, catalog, index)
     return draft
 
 
@@ -52,6 +64,8 @@ def save_visual(value, session):
 
     service._session(session, admin=True)
     request = VisualSaveRequest.model_validate(value)
+    if request.definition.graph is not None and request.connections is not None:
+        raise ValueError('behavior_graph_cannot_use_board_group')
     if request.connections is not None:
         return _save_connections(request, session)
     body = request.model_dump(exclude={'save_id', 'connections'}, exclude_unset=True)
@@ -89,6 +103,8 @@ def save_visual(value, session):
 
 def project_group(record, data):
     """Display grouping only; every edge remains an original executable Record."""
+    if is_graph(record['definition']):
+        return record
     members = data['board_groups'].get(record['teaching_id'])
     if not members:
         return record

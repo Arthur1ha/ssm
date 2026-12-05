@@ -59,6 +59,9 @@ def interrupt_training_behavior(context: ExecutionContext) -> None:
     """A new authorized user command ends pending taught transitions."""
     if context.training_run_id:
         return
+    if context.origin_kind == 'user_delegated':
+        from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+        cancel_active_behavior('go2', space_id=context.space_id)
     for entry in tuple(_training_behaviors.values()):
         if context.actor != 'admin' and entry['session_id'] != context.session_id:
             continue
@@ -69,12 +72,12 @@ def interrupt_training_behavior(context: ExecutionContext) -> None:
 
 
 def training_behavior_busy(context: ExecutionContext) -> bool:
-    return any(key != context.training_run_id and not entry['task'].done()
+    return any(key != (context.training_graph_run_id or context.training_run_id) and not entry['task'].done()
                for key, entry in _training_behaviors.items())
 
 
 def note_training_lease(context: ExecutionContext, lease) -> None:
-    entry = _training_behaviors.get(context.training_run_id)
+    entry = _training_behaviors.get(context.training_graph_run_id or context.training_run_id)
     if (entry is not None and not entry['interrupted']
             and entry['session_id'] == context.session_id):
         entry['lease_generation'] = lease.generation
@@ -120,9 +123,12 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         arguments = ({'cmd': action, **resolved['params']} if action in SPORT_COMMANDS
                      else resolved['params'])
         try:
-            facts = training_step_facts(prepared['record'], resolved, run_id=run_id,
+            from cloud.agents.common.training.graph_definition import project_transition
+            record = (project_transition(prepared['record'], trusted.training_transition_id)
+                      if trusted.training_transition_id else prepared['record'])
+            facts = training_step_facts(record, resolved, run_id=trusted.training_run_id or run_id,
                 phase=phase or ('result' if result is not None else 'call'),
-                result=result, observation=prepared.get('observation'))
+                result=result, observation=trusted.training_graph_event or prepared.get('observation'))
             if phase == 'observation' and not facts.get('observation_event_id'):
                 return
             publish_agent_event('agent_progress', agent_id='go2',
@@ -200,7 +206,7 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
 
     async def after_step(resolved, trusted, result):
         nonlocal own_life, completed_steps, step_inflight, lifecycle_event
-        lifecycle_event = trusted.trigger_event or lifecycle_event
+        lifecycle_event = trusted.training_graph_event or trusted.trigger_event or lifecycle_event
         step_inflight = False
         if result.get('result') == 'ok':
             completed_steps = resolved['step_index'] + 1
@@ -242,17 +248,21 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         raise
     finally:
         if not last_result.get('replayed'):
-            index = min(last_result.get('step_index', completed_steps), len(prepared['steps']) - 1)
+            is_graph = bool(prepared['record']['definition'].get('graph'))
+            index = (last_step['step_index'] if is_graph and last_step else
+                     max(0, min(last_result.get('step_index', completed_steps), len(prepared['steps']) - 1)))
             resolved = last_step if last_step and last_step['step_index'] == index else {
                 'step_index': index, 'transition_id': None, 'action': '', 'params': {}}
-            terminal = {**last_result, 'training_run_finished': True,
-                        'step_index': index, 'total_steps': len(prepared['steps']),
+            terminal = {**last_result, 'training_run_finished': not last_result.get('behavior_graph_waiting', False),
+                        'step_index': index, 'total_steps': last_result.get('total_steps', len(prepared['steps'])),
                         'step_count': last_result.get('step_count', completed_steps)}
             # Completion of a skipped goal is an observation, never a dispatch.
             if resolved.get('skip'):
                 terminal['skipped'] = True
             publish_step(resolved, replace(context, training_run_id=run_id,
-                                          training_step_index=index),
+                                          training_step_index=index,
+                                          training_graph_run_id=run_id if is_graph else None,
+                                          training_graph_event=prepared.get('graph_resume_event') or context.training_graph_event),
                          phase='finish', result=terminal)
         renewal.cancel()
         await asyncio.gather(renewal, return_exceptions=True)

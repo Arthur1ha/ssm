@@ -19,6 +19,9 @@ from cloud.agents.common.training.policy import (
     conflicts, validate_definition, definition_transition_ids, step_parameters, evaluate,
 )
 from cloud.agents.common.training import store
+from cloud.agents.common.training.graph_definition import (
+    graph_transition, is_graph, iter_steps, project_transition,
+)
 
 _IDENTIFIER = TypeAdapter(Identifier)
 _BOOT_ID = 'boot_' + uuid4().hex
@@ -146,7 +149,7 @@ def _explain(record, catalog):
                   'surprised': '惊讶', 'angry': '生气', 'sad': '难过', 'relaxed': '放松'}
         scope = '表达' + labels[definition['emotion']] + '时 · ' + scope
     summaries = []
-    for index, step in enumerate(definition['steps']):
+    for index, step in enumerate(iter_steps(definition)):
         selected = [edges[key] for key in step['transition_ids'] if key in edges]
         label = '、'.join(dict.fromkeys(
             f"{edge.get('source_label', edge['src'])} → {edge.get('destination_label', edge['dst'])}"
@@ -163,7 +166,7 @@ def _explain(record, catalog):
                           'conditionText': '，且'.join(_condition_text(item, catalog) for item in step['conditions']),
                           'defaults': deepcopy(step['defaults']),
                           'goal_state': step.get('goal_state'), 'goalText': goal_text})
-    return {'transitionLabel': '，然后'.join(step['label'] for step in summaries),
+    return {'transitionLabel': ('；' if is_graph(definition) else '，然后').join(step['label'] for step in summaries),
             'summaryText': record['name'],
             'changeText': ('删除这条规则：' + record['name'] if record['desired_status'] == 'removed'
                            else record.get('effect_text') or record['name']),
@@ -255,6 +258,10 @@ def propose(request: dict, session: dict, *, source_kind='conversation', proposa
                 raise TrainingError('revision_conflict', 409)
             if current['desired_status'] == 'removed':
                 raise TrainingError('teaching_removed', 409)
+            if is_graph(req.get('definition')) and any(
+                    current['teaching_id'] == parent or any(member['teaching_id'] == current['teaching_id'] for member in members)
+                    for parent, members in data['board_groups'].items()):
+                raise TrainingError('legacy_board_requires_new_behavior', 409)
             record = deepcopy(current)
             record.update(name=req['name'] or current['name'], source_text=source.text,
                           capability_hash=catalog['hash'], loaded_revision=None)
@@ -420,6 +427,8 @@ def update_parameters(teaching_id: str, request: dict, session: dict) -> dict:
             or patch['capability_hash'] not in {current['capability_hash'], catalog['hash']}):
         raise TrainingError('capability_changed', 409)
     definition = deepcopy(current['definition'])
+    if is_graph(definition):
+        raise TrainingError('behavior_graph_requires_full_definition')
 
     if 'event_target' in patch:
         # A visible target is an editable semantic parameter. Identity evidence
@@ -618,9 +627,11 @@ def teaching_baseline(record):
                  if version['desired_status'] == 'enabled'), record['created_at'])
 
 
-def resolve_training_step(record, catalog, step_index, current_state, overrides=None):
+def resolve_training_step(record, catalog, step_index, current_state, overrides=None, *, graph_transition_id=None):
     """Resolve one confirmed step against the current authoritative snapshot."""
     _check_catalog(record, catalog)
+    if is_graph(record['definition']):
+        record = project_transition(record, graph_transition_id)
     if len(record['definition']['steps']) > 1 and overrides:
         raise TrainingError('ambiguous_overrides: specify a separate teaching revision for a multi-step parameter change')
     prepared = step_parameters(record, catalog, step_index, overrides)
@@ -654,17 +665,18 @@ def validate_response_application(context, record, catalog, policies, records, *
     if context.response_policy_id is None and context.response_policy_revision is None:
         return None
     from cloud.agents.common.training.responses.service import validate_admission
+    occurrence = getattr(context, 'training_graph_start_event', None) or context.trigger_event
     if (not context.response_policy_id or type(context.response_policy_revision) is not int
             or context.origin_kind != 'agent_autonomous' or context.trigger_ref is not None
             or context.training_overrides or context.manual_behavior is not None
-            or not isinstance(context.trigger_event, dict)
-            or context.trigger_event.get('simulation') is True
-            or context.trigger_event.get('goal_revision') != context.goal_revision
+            or not isinstance(occurrence, dict)
+            or occurrence.get('simulation') is True
+            or occurrence.get('goal_revision') != context.goal_revision
             or policies is None):
         raise TrainingError('response_authorization_invalid')
     return validate_admission(
         context.response_policy_id, context.response_policy_revision,
-        record['teaching_id'], record['revision'], context.trigger_event,
+        record['teaching_id'], record['revision'], occurrence,
         catalog, policies, records, now=time.time(), require_fresh=require_fresh)
 
 
@@ -686,6 +698,20 @@ def _selected_application(records, card, catalog, current, action, params, conte
     if type(revision) is not int or selected['revision'] != revision:
         raise TrainingError('training_revision_changed', 409)
     _check_catalog(selected, catalog)
+    original = selected
+    behavior_edge = None
+    if is_graph(selected['definition']):
+        if not getattr(context, 'training_graph_run_id', None):
+            raise TrainingError('behavior_run_required')
+        from cloud.agents.common.run_index import FileRunIndex
+        pointer = FileRunIndex().active_behavior(card['unit_id'], context.space_id)
+        if pointer is None or pointer.get('graph_run_id') != context.training_graph_run_id:
+            raise TrainingError('behavior_run_cancelled')
+        try:
+            behavior_edge = graph_transition(selected, getattr(context, 'training_transition_id', None))
+            selected = project_transition(selected, behavior_edge['id'])
+        except ValueError as exc:
+            raise TrainingError(str(exc)) from exc
     index = (getattr(context, 'training_step_index', None) if context.training_ref
              else getattr(context, 'trigger_step_index', None))
     if type(index) is not int or not 0 <= index < len(selected['definition']['steps']):
@@ -693,11 +719,11 @@ def _selected_application(records, card, catalog, current, action, params, conte
     if context.response_policy_id is not None or context.response_policy_revision is not None:
         try:
             policy = validate_response_application(
-                context, selected, catalog, response_policies, records,
-                require_fresh=not context.response_action_started)
+                context, original, catalog, response_policies, records,
+                require_fresh=not (context.response_action_started or getattr(context, 'training_graph_started', False)))
             # Candidate conditions admit the whole chain. They are checked at
             # its first physical step, never imposed on all subsequent steps.
-            if not context.response_action_started:
+            if not (context.response_action_started or getattr(context, 'training_graph_started', False)):
                 from cloud.agents.common.training.policy import evaluate_conditions
                 candidate = next(row for row in policy['definition']['candidates']
                                  if row['teaching_id'] == reference)
@@ -707,6 +733,23 @@ def _selected_application(records, card, catalog, current, action, params, conte
                     raise TrainingError(reasons[0]['code'])
         except ValueError as exc:
             raise TrainingError(getattr(exc, 'code', str(exc))) from exc
+    if behavior_edge is not None:
+        if behavior_edge['trigger'] is not None:
+            try:
+                from cloud.agents.common.training.events import validate_trigger_event
+                validate_trigger_event(behavior_edge['trigger'], getattr(context, 'training_graph_event', None),
+                    catalog, now=time.time(), require_fresh=not context.response_action_started)
+            except ValueError as exc:
+                raise TrainingError(str(exc)) from exc
+        if index == 0:
+            from cloud.agents.common.training.policy import evaluate_conditions
+            source = next(node for node in original['definition']['graph']['nodes'] if node['id'] == behavior_edge['source'])
+            if current.get(source['field']) != source['value']:
+                raise TrainingError('source_state_unavailable')
+            reasons = evaluate_conditions(behavior_edge['conditions'],
+                {'state': current, 'state_fresh': True, 'requester': context.requester}, now=time.time())
+            if reasons:
+                raise TrainingError(reasons[0]['code'])
     if selected['definition']['trigger']:
         if (context.trigger_ref != reference or context.origin_kind != 'agent_autonomous'
                 or context.trigger_revision != selected['revision']
@@ -753,6 +796,8 @@ def evaluate_execution(card, current, action, params, context, records, completi
             records, card, catalog, current, action, params, context, response_policies)
     except (TrainingError, ValueError) as exc:
         return {**result, 'allowed': False, 'reasons': [{'code': getattr(exc, 'code', str(exc))}]}
+    if selected is not None:
+        records = [selected if row['teaching_id'] == selected['teaching_id'] else row for row in records]
     action_edges = [edge for edge in catalog['transitions'] if edge['action'] == action
                     and all(params.get(key) == value for key, value in edge['selector_params'].items())]
     current_edges = [edge for edge in action_edges if current.get(edge['state_field']) == edge['src']]
@@ -889,6 +934,14 @@ def _snapshot_execution_reasons(card, record, viewer, catalog):
                 origin_kind=origin, trigger_ref=record['teaching_id'] if definition['trigger'] else None)
     if not connected:
         return [{'code': 'device_offline'}]
+    if is_graph(definition):
+        entry = next(node for node in definition['graph']['nodes'] if node['id'] == definition['graph']['entry'])
+        fresh = (current.get('body_telemetry_fresh') is True if entry['field'] == 'body_state' else
+                 connected if entry['field'] in {'activity_state', 'life_state'} else
+                 type(current.get('_received_at')) in (int, float) and 0 <= time.time()-current['_received_at'] <= 30)
+        if not fresh:
+            return [{'code': 'state_unknown'}]
+        return [] if current.get(entry['field']) == entry['value'] else [{'code': 'source_state_unavailable'}]
     try:
         prepared = resolve_training_step(record, catalog, 0, current)
     except (TrainingError, ValueError) as exc:

@@ -138,6 +138,8 @@ class ESP32Agent(ReactiveMind):
         """切换自主模式；非法值抛 ValueError。"""
         if mode not in _VALID_AUTONOMY_MODES:
             raise ValueError(f"未知自主模式: {mode}")
+        from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+        cancel_active_behavior(self._find_led_unit())
         with self._control_view_lock:
             self._command_epoch += 1
         self._autonomy_epoch += 1
@@ -164,6 +166,8 @@ class ESP32Agent(ReactiveMind):
 
     def mark_user_command(self, unit_id: str) -> None:
         """Invalidate older behaviors; reactive mode also yields temporarily."""
+        from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+        cancel_active_behavior(unit_id)
         with self._control_view_lock:
             self._command_epoch += 1
         self._game_output_preserved_since = None
@@ -178,6 +182,8 @@ class ESP32Agent(ReactiveMind):
 
     def mark_peer_command(self, unit_id: str) -> None:
         """Peer requests get a shorter reactive hold without cancelling peer work."""
+        from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+        cancel_active_behavior(unit_id)
         with self._control_view_lock:
             self._command_epoch += 1
         if self._autonomy_mode != "reactive":

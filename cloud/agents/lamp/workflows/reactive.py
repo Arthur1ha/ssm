@@ -396,7 +396,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                         'training_ref': record['teaching_id'], 'training_revision': record['revision'],
                         'training_overrides': {}}
             trigger_event = intent.get('trigger_event')
-            if trigger_event:
+            if trigger_event and not record['definition'].get('graph'):
                 from cloud.agents.common.training.events import effective_action_params, repeated_event_effect
                 current = (agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {})
                 try:
@@ -427,8 +427,14 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
             if response:
                 prepared.update(response_policy_id=context.response_policy_id,
                                 response_policy_revision=context.response_policy_revision)
+            graph_run_id = None
+            if intent.get('graph_resume'):
+                from cloud.agents.common.training.graph_runtime import prepare_event_resume
+                prepared, context, graph_run_id = prepare_event_resume(intent['graph_resume'], context)
+            elif trigger_event:
+                prepared.update(trigger_event=trigger_event, observation=trigger_event)
             result = asyncio.run(run_training_behavior(prepared, context,
-                run_id=state['run_id'] + ':' + call['id'], agent=agent,
+                run_id=graph_run_id or state['run_id'] + ':' + call['id'], agent=agent,
                 availability=lambda: state['autonomy_epoch'] == agent._autonomy_epoch
                                      and agent._device_online()))
             agent._last_reactive_tool_result = result
@@ -793,7 +799,17 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
                           'goal_revision': revision}
             response = prepare_response(occurrence, list_policies(agent._find_led_unit(), space_id='main'),
                                         records, catalog_for(card), facts, now=now)
-            if response['matched']:
+            from cloud.agents.common.training.graph_runtime import active_event_intent
+            internal = active_event_intent(agent._find_led_unit(), occurrence,
+                {**received, 'connected': card.get('online') is True})
+            if internal is not None:
+                if internal.get('replayed'):
+                    return None
+                candidates = [{'teaching_id': internal['state']['reference'],
+                    'revision': internal['state']['revision'], 'transition_id': None,
+                    'event_id': event_id, 'graph_resume': internal, 'trigger_event': occurrence}]
+                response = {'matched': False}
+            elif response['matched']:
                 sense['response_selection'] = response
                 sense['trigger_event'] = occurrence
                 candidates = response['candidates']
@@ -906,6 +922,40 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
 def run_reactive_sensor_event(agent, event: dict, *, now: float | None = None,
                               **kwargs) -> ReactiveState | None:
     """Process one listener observation through the lamp's sensor Graph."""
+    # An explicit behavior also listens in manual mode. Its own original
+    # execution wrapper retains the origin's mode/hold/epoch gates; global
+    # reactive eligibility must not discard its internal events beforehand.
+    from cloud.agents.common.training.graph_runtime import active_event_intent, prepare_event_resume
+    observed = event.get('trigger_event') if event.get('kind') == 'training_event' else None
+    if observed is None and event.get('event_kind', 'event') == 'event':
+        unit, payload = str(event.get('unit_id', '')), event.get('payload') or {}
+        if unit.endswith('_sound') and payload.get('detected') is True:
+            observed = {'id': 'sensor.sound_detected', 'values': {'detected': True}, 'ts': payload.get('ts', 0)}
+        elif unit.endswith('_light') and payload.get('level') in {'BRIGHT', 'NORMAL', 'DIM', 'DARK'}:
+            observed = {'id': 'sensor.light_changed', 'values': {'level': payload['level']}, 'ts': payload.get('ts', 0)}
+    if (isinstance(observed, dict) and agent._device_online()
+            and not getattr(agent, '_peer_game_id', None)
+            and event.get('autonomy_epoch', agent._autonomy_epoch) == agent._autonomy_epoch):
+        from cloud.space.execution import ExecutionContext
+        from cloud.space.user_goals import get_goal_registry
+        occurrence = {**observed, 'event_id': observed.get('event_id') or '%s:%s:%s' % (
+            event.get('unit_id', ''), observed['ts'], json.dumps(observed['values'], sort_keys=True)),
+            'deadline': observed.get('deadline', observed['ts'] + 5),
+            'goal_revision': observed.get('goal_revision', event.get('goal_revision', get_goal_registry().current()['revision']))}
+        uid = agent._find_led_unit()
+        current = agent._state.actuator_snapshot().get(uid, {}).get('state') or {}
+        internal = active_event_intent(uid, occurrence, {**current, 'connected': True})
+        if internal is not None:
+            if internal.get('replayed'):
+                return {'status': 'ok', 'replayed': True, 'steps': [], 'sense': {}}
+            incoming = ExecutionContext('agent_auto', 'visitor', False, origin_kind='agent_autonomous',
+                expires_at=int(time.time() + 180), goal_revision=occurrence['goal_revision'])
+            prepared, restored, graph_run_id = prepare_event_resume(internal, incoming)
+            from cloud.agents.lamp.workflows.runtime import run_training_behavior
+            result = asyncio.run(run_training_behavior(prepared, restored, run_id=graph_run_id, agent=agent))
+            agent._last_reactive_tool_result = result
+            return {'status': result['result'], 'run_id': graph_run_id,
+                    'steps': result.get('steps', []), 'sense': {}, 'behavior_result': result}
     autonomy_epoch = agent._autonomy_epoch
     prepared = prepare_sensor_event(agent, event, now=now)
     if prepared is None:

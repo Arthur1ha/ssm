@@ -158,13 +158,19 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                     "delegated_skill" if run.parent_run_id else "device_chat")
     run_model = None
     response_turn = None
+    behavior_turn = None
     if (context.trigger_event and context.trigger_event.get('id') == 'peer.message'
             and task_adapter is None and not lighting_only and not context.manual_behavior):
         from cloud.agents.common.training import service as training_service, store as training_store
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.training.responses.service import list_policies
         from cloud.agents.common.training.responses.runtime import prepare_response
-        policies = list_policies(unit_id, space_id=context.space_id)
+        from cloud.agents.common.training.graph_runtime import active_event_intent
+        behavior_turn = active_event_intent(unit_id,
+            {**context.trigger_event, 'goal_revision': context.goal_revision},
+            lambda: agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {},
+            space_id=context.space_id)
+        policies = [] if behavior_turn else list_policies(unit_id, space_id=context.space_id)
         if policies:
             card = cards.get_registry().get_card(unit_id)
             training_service.load_runtime(card, context)
@@ -200,6 +206,15 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             submitted = task_adapter.submit(name, params)
             if submitted is not None:
                 return submitted
+        if name == 'continue_behavior_event' and behavior_turn:
+            if behavior_turn.get('replayed'):
+                return {'result': 'ok', 'replayed': True, 'final': True}
+            from cloud.agents.common.training.graph_runtime import prepare_event_resume
+            from cloud.agents.lamp.workflows.runtime import run_training_behavior
+            prepared, trusted, original_run_id = prepare_event_resume(behavior_turn, context)
+            result = await run_training_behavior(prepared, trusted, run_id=original_run_id,
+                                                 agent=agent, dispatch=dispatch)
+            return {**result, 'final': True}
         if name == 'select_event_response' and response_turn and response_turn['matched']:
             from dataclasses import replace
             from cloud.agents.common.runner import invoke_blocking
@@ -360,6 +375,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                       game_setup=context.session_id.startswith("peer_game_color_"))
         if task_adapter is not None:
             declarations = task_adapter.declarations(declarations)
+        if behavior_turn:
+            from cloud.agents.common.training.responses.runtime import ContinueBehaviorEvent
+            declarations['continue_behavior_event'] = ContinueBehaviorEvent
         if response_turn and response_turn['matched']:
             from cloud.agents.common.training.responses.runtime import SelectEventResponse
             declarations['select_event_response'] = SelectEventResponse
@@ -372,7 +390,8 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             finalize=finalize, checkpointer=saver, on_progress=progress,
             effectful=lambda name: name not in READ_ONLY_TOOLS and name not in {"list_training", "submit_game_decision"},
             resume=resume, resume_value=text if resume else None,
-            initial_tool=(('select_event_response', {}) if response_turn and response_turn['matched'] else
+            initial_tool=(('continue_behavior_event', {}) if behavior_turn else
+                ('select_event_response', {}) if response_turn and response_turn['matched'] else
                 ('apply_training', {
                 'unit_id': unit_id, 'teaching_id': context.training_ref,
                 'revision': context.training_revision,
@@ -412,10 +431,14 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
         emit_agent_event("reply.emitted", trace_id=run.trace_id or run.run_id,
                          run_id=run.run_id, agent_id=unit_id, session_id=run.session_id,
                          reply_kind="final", channel="http", reply=reply)
+    behavior = next(((step.get('result') or {}) for step in reversed(run.steps)
+                     if 'behavior_graph_waiting' in (step.get('result') or {})), {})
     return {"run_id": run.run_id, "trace_id": run.trace_id or run.run_id,
             "result": status, "reply": reply,
             "emotion": normalize_emotion(run.emotion), "reply_source": run.reply_source,
             "event_id": run.reply_event_id or None,
             "question": run.question or None, "steps": run.steps,
             "task_id": next((s.get("result", {}).get("task_id") for s in reversed(run.steps)
-                             if s.get("result", {}).get("task_id")), None)}
+                             if s.get("result", {}).get("task_id")), None),
+            **{key: behavior[key] for key in ('behavior_graph_waiting', 'behavior_graph_finished',
+                'training_graph_run_id', 'node_id') if key in behavior}}

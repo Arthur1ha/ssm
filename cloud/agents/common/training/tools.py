@@ -33,7 +33,17 @@ class ProposeTraining(BaseModel):
     """提出长期教导草案，待用户在卡片确认；不保存或执行动作。
 
     先用 list_training 查询目录和已有记录，只引用真实支持的转换。
-    definition.steps 是唯一有序执行定义，单动作也只有一步。每步 transition_ids 是各合法
+    单链行为使用 definition.steps，单动作也只有一步。完整事件驱动行为使用
+    reusable=true、steps=[] 和 definition.graph，顶层 trigger/situation/emotion 为空。
+    graph 包含 entry、terminals、nodes 和 transitions；节点引用目录的状态字段与值，
+    每条转换有 id/source/target/trigger/conditions/steps。trigger=null 表示到达源节点后继续，
+    非空 trigger 表示等待新鲜事件；conditions 是当前转换的准入条件，不代替等待事件。
+    graph 内各转换的 steps 保存真实动作链；整张图只有一个行为 ID 和版本。
+    内部转换不使用 system.timer，定时只用于外部规则启动整个行为；图 cooldown_s 保持 null。
+    用户要求长期响应可用空 terminals；明确完成才设置结束节点，同一物理状态可有多个节点实例。
+    不把多事件要求缩成一串自动连续动作，不自行增加持续在场条件或循环次数。
+    保存图不启动运行；启动规则只引用整个行为，内部路线由事件和条件确定。
+    每步 transition_ids 是各合法
     源状态的候选，conditions 约束该步骤，defaults 是该步骤的真实动作参数。
     普通步骤仅同动作；明确姿态goal可引用到同一目标的不同合法姿态动作，例如
     站立goal同时绑定躺姿起身与坐姿起身，按实际姿态选择；候选数组顺序不是执行顺序。
@@ -43,13 +53,14 @@ class ProposeTraining(BaseModel):
     将“只有主人能唤醒”放 wake 步骤的 requester_is_owner 条件，不能塞进 situation。
     未限定请求来源的全入口硬约束，origins 同时包含 user_delegated 和 agent_autonomous。
     参数情境未选中不影响其他请求；条件只限制其绑定转换，不扩散到其他步骤。
-    要求观察后主动执行必须绑定真实 trigger 且 origins 含 agent_autonomous；
+    旧单链要求观察后主动执行必须绑定真实 trigger 且 origins 含 agent_autonomous；
+    完整图的观察触发放在对应内部转换的 trigger，不放顶层 trigger。
     “你开心时做动作”等自身情绪表达设置 definition.emotion，复用回复的情绪枚举，
     不设置观察 trigger；无额外情境时 situation=null，按用户要求保存完整动作参数。
     情绪表达未限定来源时 origins 包含 user_delegated 和 agent_autonomous，覆盖对话与活动；
     用户明确只在聊天或只在自主活动中表达时尊重其范围，仍由用户确认草案后生效。
     情绪映射与观察触发不可混用；用户开心等他人情绪不得当作自身 emotion。
-    观察条件只放 trigger.where，动作参数一律放 steps 中的 defaults。
+    观察条件只放对应 trigger.where，动作参数一律放对应 steps 中的 defaults。
     看到书本、食物等物体时，用目录中的 vision.target_presence，where={target:具体物体描述,detected:true}；
     目标作为教导参数动态增加，不自造 vision.book 等事件。此观察仅判断画面中可见物体，不能识别人物身份或不可见意图。
     看到陌生人用 vision.stranger_recognized，where={recognized:true}，必须来自本次有效身份识别未匹配登记人员。
@@ -64,7 +75,7 @@ class ProposeTraining(BaseModel):
     失败重试必须保留触发器、身份限制和动作顺序，修正参数或如实说明能力缺项。
     制定规则无需当前已经满足条件；不得编造请求者身份或额外插入未授权动作。
     忠实保存用户要求，不自行添加执行间隔、冷却时间、持续在场条件、重复次数或准备动作。
-    观察 trigger 仅启动整条 steps 链，不要求原观察在后续步骤始终成立。
+    旧单链观察 trigger 仅启动整条 steps 链，不要求原观察在后续步骤始终成立。
     用户未明确要求执行间隔时，新规则 cooldown_s=null；修改其他内容时保留原间隔。
     同一观察事件去重和执行中避免并发由运行层处理，不得为“避免重复”自行设置60秒等间隔。
     """
@@ -163,7 +174,8 @@ def _preserve_event_request(arguments, attempts, catalog):
     def actions(step):
         return {(edges[key]['action'], json.dumps(edges[key].get('selector_params', {}), sort_keys=True))
                 for key in step.get('transition_ids', []) if key in edges and edges[key].get('action')}
-    new_steps = definition.get('steps', [])
+    from cloud.agents.common.training.graph_definition import iter_steps
+    new_steps = iter_steps(definition)
     for attempt in attempts:
         old = attempt.get('params') or {}
         if (attempt.get('tool') != 'propose_training' or old.get('unit_id') != arguments.get('unit_id')
@@ -171,7 +183,7 @@ def _preserve_event_request(arguments, attempts, catalog):
                 or old.get('teaching_id') != arguments.get('teaching_id')):
             continue
         before = old.get('definition') or {}
-        old_steps = before.get('steps', [])
+        old_steps = iter_steps(before)
         if not old_steps:
             continue
         old_actions = set().union(*(actions(step) for step in old_steps))
@@ -180,6 +192,21 @@ def _preserve_event_request(arguments, attempts, catalog):
                    or bool(old_actions & new_actions))
         if not related:
             continue
+        if before.get('graph'):
+            previous_graph, current_graph = before['graph'], definition.get('graph')
+            if (not current_graph or previous_graph.get('entry') != current_graph.get('entry')
+                    or previous_graph.get('terminals', []) != current_graph.get('terminals', [])
+                    or previous_graph.get('nodes') != current_graph.get('nodes')):
+                raise ValueError('training_graph_changed_on_retry: preserve the requested states, entry and endings')
+            previous_edges = previous_graph.get('transitions', [])
+            current_edges = current_graph.get('transitions', [])
+            if len(previous_edges) != len(current_edges):
+                raise ValueError('training_graph_changed_on_retry: preserve every transition')
+            for previous, current in zip(previous_edges, current_edges):
+                if any(previous.get(key) != current.get(key) for key in ('id', 'source', 'target', 'trigger')):
+                    raise ValueError('training_graph_changed_on_retry: preserve transition events and connections')
+                if any(condition not in current.get('conditions', []) for condition in previous.get('conditions', [])):
+                    raise ValueError('training_guard_removed_on_retry')
         if before.get('emotion') is not None and before['emotion'] != definition.get('emotion'):
             raise ValueError('training_emotion_changed_on_retry: preserve the requested emotional expression')
         trigger, updated = before.get('trigger'), definition.get('trigger')
@@ -425,6 +452,8 @@ async def prepare_training_application(
         raise ValueError('training_origin_mismatch')
     catalog = snapshot['catalog']
     definition = validate_definition(record['definition'], catalog)
+    if definition.get('graph') and args['overrides']:
+        raise ValueError('graph_parameters_fixed: revise the complete behavior to change graph parameters')
     execution_context = None
     if definition['trigger']:
         from cloud.agents.common.training.events import SHARED_EVENT_IDS, validate_trigger_event

@@ -121,7 +121,7 @@ class _ObservationTeachingListener:
             self._task.cancel()
 
     def _behavior_identity(self, context: ExecutionContext) -> tuple:
-        return (context.training_run_id, context.trigger_ref, context.trigger_revision,
+        return (context.training_graph_run_id or context.training_run_id, context.trigger_ref, context.trigger_revision,
                 context.trigger_mode_epoch, context.trigger_person_id,
                 context.response_policy_id, context.response_policy_revision)
 
@@ -136,7 +136,7 @@ class _ObservationTeachingListener:
         if (snapshot.get('epoch') != self._device_epoch
                 or snapshot.get('control_mode') == 'remote'
                 or (snapshot.get('life_state') == 'play'
-                    and (snapshot.get('life_task_id') != context.training_run_id
+                    and (snapshot.get('life_task_id') != (context.training_graph_run_id or context.training_run_id)
                          or snapshot.get('life_owner') != context.session_id))
                 or snapshot.get('pending_action')
                 or snapshot.get('navigation_active')
@@ -344,6 +344,21 @@ class _ObservationTeachingListener:
         occurrence = {**event, 'id': self._observation_id, 'ts': observed_at,
                       'values': values, 'goal_revision': context.goal_revision}
         facts = {'state': snapshot, 'state_fresh': snapshot.get('body_telemetry_fresh') is True}
+        from cloud.agents.common.training.graph_runtime import active_event_intent, prepare_event_resume
+        internal = await invoke_blocking(active_event_intent, 'go2', occurrence, snapshot,
+                                        space_id=context.space_id)
+        if internal is not None:
+            if internal.get('replayed'):
+                self.last_result = {'result': 'ok', 'replayed': True}
+                return
+            prepared, resumed, graph_run_id = prepare_event_resume(internal, context)
+            from cloud.go2.service import run_training_behavior
+            self._dispatching_task = asyncio.current_task()
+            try:
+                self.last_result = await run_training_behavior(prepared, resumed, run_id=graph_run_id)
+            finally:
+                self._dispatching_task = None
+            return
         response = prepare_response(occurrence, list_policies('go2', space_id=context.space_id),
                                     records, catalog, facts, now=time.time())
         candidates = (response['candidates'] if response['matched'] else training_event_candidates(
@@ -683,6 +698,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
     def configure(self, **kwargs) -> None:
         previous_epoch = self._device_epoch
         super().configure(**kwargs)
+        if not self._enabled or previous_epoch not in (None, self._device_epoch):
+            from cloud.agents.common.training.graph_runtime import cancel_active_behavior
+            cancel_active_behavior('go2', space_id=self._context.space_id)
         if not self._enabled or previous_epoch != self._device_epoch:
             self._last_target_frame = None
             self._motion_session = None
@@ -879,7 +897,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
         # Motion-only rules need neither an identity provider nor an object
         # catalog. In particular, do not rebuild the catalog on every frame
         # just to discover that no matching visual demand exists.
-        if not visual_records and not policies:
+        from cloud.agents.common.training.graph_runtime import active_observations
+        internal = active_observations('go2', go2.state_snapshot(), space_id=self._context.space_id)
+        if not visual_records and not policies and not internal:
             return []
         catalog = catalog_for(_build_go2_card())
         for record in visual_records:
@@ -910,6 +930,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
             # created; the policy is resolved again when a fresh event occurs.
             records.append({'teaching_id': policy['policy_id'], 'revision': policy['revision'],
                             'definition': {'trigger': deepcopy(trigger)}})
+        records.extend(row for row in internal if row['definition']['trigger']['event_id'] in visual_ids)
         return records
 
     def _read_target_signatures(self) -> dict[str, tuple]:

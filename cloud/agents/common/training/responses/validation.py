@@ -30,16 +30,25 @@ def validate_policy_definition(definition, records, catalog):
         if (not behavior.get('reusable') or behavior.get('trigger') or behavior.get('emotion') is not None
                 or behavior.get('situation') or 'agent_autonomous' not in behavior['origins']):
             raise ResponsePolicyError('candidate_requires_pure_behavior', details=candidate['teaching_id'])
-        # Use the original validator to check the event's source/schema and its
-        # permission on every first-step alternative. This copy is validation
-        # input only; it never becomes an executable or persisted teaching.
-        probe = {**deepcopy(behavior), 'reusable': False, 'trigger': deepcopy(trigger)}
         try:
+            # A rule starts the whole behavior. Internal graph events remain
+            # part of that behavior and never become rule-selected paths.
+            checked_behavior = validate_definition(behavior, catalog)
+            if checked_behavior.get('graph'):
+                from cloud.agents.common.training.graph_definition import project_transition
+                projected = project_transition(record, checked_behavior['graph']['transitions'][0]['id'])
+                probe_behavior = projected['definition']
+            else:
+                projected = record
+                probe_behavior = checked_behavior
+            # Reuse the event schema/source validator without persisting the
+            # temporary combination or binding the event to a device action.
+            probe = {**deepcopy(probe_behavior), 'reusable': False, 'trigger': deepcopy(trigger)}
             checked = validate_definition(probe, catalog)
             trigger = checked['trigger']
             _conditions_valid(candidate['conditions'], catalog)
-            for index in range(len(behavior['steps'])):
-                step_parameters(record, catalog, index)
+            for index in range(len(projected['definition']['steps'])):
+                step_parameters(projected, catalog, index)
         except ValueError as exc:
             raise ResponsePolicyError('invalid_response_policy', details=str(exc)) from exc
     definition['trigger'] = trigger

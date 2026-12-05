@@ -191,6 +191,10 @@ def capability_matches(record: dict, catalog: dict) -> bool:
     """Accept only current or provably unchanged pre-extension definitions."""
     if record.get('capability_hash') == catalog['hash']:
         return True
+    if (record.get('definition') or {}).get('graph') is not None:
+        # Graphs are new executable definitions. Old per-transition event
+        # fingerprints cannot authorize internal graph events or edges.
+        return False
     if record.get('capability_hash') not in catalog.get('compatible_hashes', []):
         return False
     contract = catalog.get('compatible_hash_contracts', {}).get(record.get('capability_hash'))

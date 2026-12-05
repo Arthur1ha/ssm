@@ -284,6 +284,11 @@ def entry(tmp_path, monkeypatch):
     monkeypatch.setattr(go2_graph, 'runtime_for', lambda _: None)
     monkeypatch.setenv("SSM_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
     monkeypatch.setenv("SSM_EFFECT_LEDGER_DIR", str(tmp_path / "effects"))
+    monkeypatch.setenv("SSM_RUN_INDEX_DIR", str(tmp_path / "index"))
+    monkeypatch.setenv("SSM_USER_GOALS_DIR", str(tmp_path / "goals"))
+    log_dir = tmp_path / 'logs'
+    log_dir.mkdir()
+    monkeypatch.setattr('cloud.observability.logging_config._event_log_dir', log_dir)
     monkeypatch.setattr(go2_graph, "get_store", lambda: Go2RunView(
         checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
         index=FileRunIndex(tmp_path / "index")))
@@ -329,7 +334,9 @@ async def test_rule_revisions_use_existing_graph_and_preserve_rule_reference(ent
     args = {'operation': 'create' if pending else 'update', 'unit_id': 'go2',
             'name': '挥手后间隔45秒', 'effect_text': '每次挥手结束后，隔45秒才会再次挥手。',
             'definition': definition}
-    if not pending:
+    if pending:
+        args['supersedes_proposal_id'] = 'draft_greeting'
+    else:
         args.update(teaching_id='rule_greeting', base_revision=4)
     model = ScriptedModel([
         AIMessage(content='', tool_calls=[{'name': 'list_training',

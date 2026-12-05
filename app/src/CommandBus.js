@@ -177,6 +177,7 @@ const commandBus = {
   },
 
   describe(result) {
+    if (result?.behavior_graph_waiting === true) return '行为已启动，等待新事件';
     if (result?.dispatch_only && result?.result === 'accepted') return '指令已发送';
     if (result?.result === 'needs_clarification' && result.question) return processUserText(result.question) || '请补充执行所需的信息';
     if (result?.error === 'training_blocked' && result.reasons?.length) return result.reasons.map(reason => reason.code === 'cooldown' ? `冷却中，还需等待 ${Math.ceil(reason.remaining_s)} 秒` : ({condition_unsatisfied:'未满足教导条件',condition_unknown:'无法确认教导条件',awaiting_load:'教导等待加载'})[reason.code] || '教导暂时无法执行').join('；');

@@ -49,13 +49,17 @@ def _result(run: GraphRun) -> dict:
     if status == "partial":
         status = next((s["result"]["result"] for s in reversed(steps)
                        if s["result"]["result"] != "ok"), "error")
+    behavior = next((step['result'] for step in reversed(steps)
+                     if 'behavior_graph_waiting' in step['result']), {})
     return {"run_id": run.run_id, "trace_id": run.trace_id or run.run_id,
             "result": status, "response": run.response,
             "emotion": normalize_emotion(run.emotion), "reply_source": run.reply_source,
             "event_id": run.reply_event_id or None,
             "actions_taken": [s["tool"] for s in steps if s["result"]["result"] == "ok"],
             "tool_results": steps, "question": run.question or None,
-            "llm_available": status != "error"}
+            "llm_available": status != "error",
+            **{key: behavior[key] for key in ('behavior_graph_waiting', 'behavior_graph_finished',
+                'training_graph_run_id', 'node_id') if key in behavior}}
 
 
 async def run_go2_loop(session_id: str, message: str, *, context: ExecutionContext,
@@ -171,6 +175,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
     publish_reply = publish_reply and not delegated
 
     response_turn = None
+    behavior_turn = None
     if (context.trigger_event and context.trigger_event.get('id') == 'peer.message'
             and task_adapter is None and allowed_tools is None and tool_guard is None
             and skill_id in (None, 'go2_chat') and not context.manual_behavior):
@@ -179,8 +184,15 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.training.responses.service import list_policies
         from cloud.agents.common.training.responses.runtime import prepare_response
+        from cloud.agents.common.training.graph_runtime import active_event_intent
         from cloud.go2.card import _build_go2_card
-        policies = await invoke_blocking(list_policies, 'go2', space_id=context.space_id)
+        behavior_turn = await invoke_blocking(active_event_intent, 'go2',
+            {**context.trigger_event, 'goal_revision': context.goal_revision}, lambda: go2.state_snapshot(),
+            space_id=context.space_id)
+        if behavior_turn:
+            initial_tool = ('continue_behavior_event', {})
+        policies = ([] if behavior_turn else
+                    await invoke_blocking(list_policies, 'go2', space_id=context.space_id))
         if policies:
             card = _build_go2_card()
             await invoke_blocking(training_service.load_runtime, card, context)
@@ -253,7 +265,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
     # claiming an interaction. Other accepted Graph tasks own play until their
     # true terminal or clarification event, including time spent waiting on LLM.
     read_or_life = initial_tool is not None and (
-        initial_tool[0] in READ_ONLY_TOOLS or initial_tool[0] in {'go2_life', 'apply_training', 'select_event_response'}
+        initial_tool[0] in READ_ONLY_TOOLS or initial_tool[0] in {'go2_life', 'apply_training', 'select_event_response', 'continue_behavior_event'}
         or (initial_tool[0] in TOOL_REGISTRY and TOOL_REGISTRY[initial_tool[0]].motion))
     if runtime is not None and not runtime.active_reason() and not read_or_life:
         if context.origin_kind != 'agent_autonomous':
@@ -283,6 +295,16 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             submitted = task_adapter.submit(name, arguments)
             if submitted is not None:
                 return submitted
+        if name == 'continue_behavior_event' and behavior_turn:
+            if behavior_turn.get('replayed'):
+                return {'result': 'ok', 'replayed': True, 'final': True}
+            from cloud.agents.common.training.graph_runtime import prepare_event_resume
+            from cloud.go2.service import run_training_behavior
+            prepared, trusted, original_run_id = prepare_event_resume(behavior_turn, context)
+            result = await run_training_behavior(prepared, trusted, run_id=original_run_id,
+                **({'availability': training_availability} if training_availability is not None else {}))
+            motion_unconfirmed = result.get('result') in {'accepted', 'executing', 'unknown', 'timeout'}
+            return {**result, 'final': True}
         if name == 'select_event_response' and response_turn and response_turn['matched']:
             from cloud.agents.common.training.responses.runtime import (
                 claim_choice, commit_choice, publish_decision, response_run_id,
@@ -503,6 +525,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             return current
 
         declarations = tool_schemas(context)
+        if behavior_turn:
+            from cloud.agents.common.training.responses.runtime import ContinueBehaviorEvent
+            declarations['continue_behavior_event'] = ContinueBehaviorEvent
         if response_turn and response_turn['matched']:
             from cloud.agents.common.training.responses.runtime import SelectEventResponse
             declarations['select_event_response'] = SelectEventResponse

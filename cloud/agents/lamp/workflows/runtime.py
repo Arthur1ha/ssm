@@ -59,15 +59,19 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
         tool = (PHYSICAL_ACTIONS.get(resolved['action']) or {}).get('tool', resolved['action'])
         phase = 'observed' if result is not None else 'executing'
         autonomous = context.origin_kind == 'agent_autonomous'
-        occurrence = trusted.trigger_event or {}
+        occurrence = trusted.training_graph_event or trusted.trigger_event or {}
+        step_run_id = trusted.training_run_id or run_id
         publish_agent_event('agent_progress', agent_id=unit_id,
             session_id='' if autonomous else context.session_id,
             scope='space' if autonomous else 'session', space_id=context.space_id,
             source='autonomous' if autonomous else 'training',
-            run_id=run_id, parent_run_id=correlation.get("run_id") or context.training_run_id or '',
+            run_id=step_run_id, parent_run_id=trusted.training_graph_run_id or correlation.get("run_id") or context.training_run_id or '',
             trace_id=correlation.get("trace_id") or run_id,
-            step_id=f'{run_id}:training:{index}',
-            event_id=f'{run_id}:training:{index}:{phase}',
+            step_id=f'{step_run_id}:training:{index}',
+            event_id=f'{step_run_id}:training:{index}:{phase}',
+            training_graph_run_id=trusted.training_graph_run_id,
+            training_transition_id=trusted.training_transition_id,
+            training_graph_visit=trusted.training_graph_visit,
             teaching_id=prepared['training_ref'], version=prepared['training_revision'],
             response_policy_id=trusted.response_policy_id,
             response_policy_revision=trusted.response_policy_revision,
@@ -113,9 +117,23 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
                    unit_id=unit_id, session_id=context.session_id)
 
     try:
-        return await run_training_workflow(prepared, context, run_id=run_id,
+        result = await run_training_workflow(prepared, context, run_id=run_id,
                                            snapshot=snapshot, execute=execute,
                                            before_step=before_step, after_step=after_step, observe=observe)
+        if 'behavior_graph_waiting' in result:
+            from cloud.api.intents import publish_agent_event
+            from cloud.agents.common.progress_facts import public_tool_result
+            publish_agent_event('agent_progress', agent_id=unit_id,
+                session_id='' if context.origin_kind == 'agent_autonomous' else context.session_id,
+                scope='space' if context.origin_kind == 'agent_autonomous' else 'session',
+                space_id=context.space_id, source='training', run_id=run_id,
+                training_graph_run_id=run_id, step_id=run_id + ':graph:' + str(result.get('transition_count', 0)),
+                event_id=run_id + ':graph:' + str(result.get('transition_count', 0)) + ':result',
+                fact_kind='result', result_kind='training', stage='observed', tool='run_behavior',
+                public_result={**public_tool_result(result, result_kind='training'),
+                               'training_run_finished': not result.get('behavior_graph_waiting')},
+                status=result['result'])
+        return result
     finally:
         if getattr(agent, '_training_behavior_run_id', None) == run_id:
             agent._training_behavior_run_id = None

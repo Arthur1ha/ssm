@@ -77,18 +77,21 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
       <button type="button" className={'teaching-library__entry teaching-library__base'+(!target?' is-selected':'')}
         aria-pressed={!target} onClick={()=>onNavigate({kind:'base'})}>基础状态机</button>
       <div className="teaching-library__list">
-        {records.map(record=>{
+        {[{label:'行为',records:records.filter(record=>record.definition?.reusable)},
+          {label:'已有教导',records:records.filter(record=>!record.definition?.reusable)}].filter(group=>group.records.length).map(group=><React.Fragment key={group.label}>
+        <span className="teaching-library__group-label">{group.label}</span>
+        {group.records.map(record=>{
           const pending=proposal?.teaching_id===record.teaching_id,selected=target?.teaching_id===record.teaching_id || pending;
           const navigation=pending?{kind:'proposal',id:proposal.proposal_id}:{kind:'record',id:record.teaching_id};
           return renderEntry({...record,name:selected && draftName?draftName:pending?proposal.after?.name:record.name},navigation,{selected});
-        })}
+        })}</React.Fragment>)}
         {newProposal && renderEntry({name:draftName || proposal.after?.name},
           {kind:'proposal',id:proposal.proposal_id},{selected:true})}
         {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:true,draft:true})}
       </div>
       {removeError && <p className="teaching-library__error" role="alert">{removeError}</p>}
-      {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建教导"
-        onClick={()=>onNavigate({kind:'new'})}>＋ 新建</button>}
+      {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
+        onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}>＋ 新建行为</button>}
     </div>
   </nav>;
 }
