@@ -49,6 +49,23 @@ assert(waiting.includes('等待设备加载')&&waiting.includes('保存不表示
 assert(render({...c,confirmed:true},[behavior,waving]).includes('响应策略已保存'));
 assert.equal(context.trainingProposalBehavior(c),null,'A policy-only proposal has no canvas projection');
 assert.equal(context.trainingProposalBehavior(bundle([behavior,waving],[]),'wave').after.name,'挥手');
+const projected=context.trainingProposalBehavior(b,'dance');
+assert.deepEqual(JSON.parse(JSON.stringify(projected.response_trigger)),policy.definition.trigger,
+  'The behavior projection displays the unambiguous companion policy event');
+assert.equal(projected.response_policy_pending_create,true);
+assert.equal(projected.response_policy,undefined,'An allocated pending policy is not a persisted version zero');
+const updateProjection=context.trainingProposalBehavior({...b,policies:[{...b.policies[0],operation:'update',expected_revision:1,
+  after:{...policy,revision:2}}]},'dance');
+assert.deepEqual(JSON.parse(JSON.stringify(updateProjection.response_policy)),{policy_id:'lamp-dance',revision:1});
+assert.equal(updateProjection.response_policy_pending_create,undefined);
+assert.equal(context.trainingProposalBehavior({...b,confirmed:true},'dance').response_policy.revision,1);
+assert.equal(context.trainingProposalBehavior({...b,policies:[b.policies[0],{...b.policies[0],after:{...policy,policy_id:'another'}}]},'dance').response_trigger,
+  undefined,'Multiple fixed relationships are not guessed');
+assert.equal(context.trainingProposalBehavior({...b,policies:[{...b.policies[0],after:intelligent}]},'dance').response_trigger,
+  undefined,'Complex policies are not projected as one editable event/action relationship');
+assert.equal(context.trainingProposalBehavior({...b,policies:[{...b.policies[0],after:{...policy,definition:{...policy.definition,
+  candidates:[{teaching_id:'dance',revision:2}]}}}]},'dance').response_trigger,
+  undefined,'A relationship to another behavior version is not projected');
 const normalized=JSON.parse(JSON.stringify(context.BehaviorDraft.authorDefinition(definition)));
 assert.deepEqual(normalized,{steps:definition.steps,graph:null,origins:definition.origins});
 const graphDefinition={...definition,steps:[],graph:{entry:'one',terminals:['two'],nodes:[],transitions:[{
@@ -98,13 +115,19 @@ async function hookCheck(){
     if(path==='/api/training/proposals' && options.method==='POST'){
       writes.push({path,body:JSON.parse(JSON.stringify(options.body))});
       const {user_text,...request}=options.body;
-      next={...live,proposal_id:'replacement',request,behaviors:[{...live.behaviors[0],after:{...behavior,name:'新的跳舞'}}]};
+      next={...live,proposal_id:'replacement',request,
+        behaviors:request.behaviors.map((item,index)=>({...live.behaviors[index],...item,
+          after:{...(live.behaviors[index]?.after || behavior),name:item.name,revision:item.expected_revision+1}})),
+        policies:request.policies.map((item,index)=>({...item,after:{...(live.policies[index]?.after || policy),
+          policy_id:item.policy_id || live.policies[index]?.after?.policy_id || 'added-policy',revision:item.expected_revision+1,
+          desired_status:item.operation==='remove'?'removed':item.desired_status || 'enabled',
+          definition:item.definition || live.policies[index]?.after?.definition}}))};
       return next;
     }
     if(path==='/api/training/proposals/replacement/confirm'){
       confirmations++;
       if(confirmations===1)throw new Error('simulated lost confirmation response');
-      return {saved:true,executed:false,proposal_id:'replacement',behaviors:[next.behaviors[0].after],policies:[policy]};
+      return {saved:true,executed:false,proposal_id:'replacement',behaviors:next.behaviors.map(item=>item.after),policies:next.policies.map(item=>item.after)};
     }
     return regular(path,options);
   };
@@ -117,6 +140,105 @@ async function hookCheck(){
     'Editing a pending behavior preserves the companion policy and its local reference');
   assert(!('reusable' in replacements[0].body.behaviors[0].definition));
   assert.equal(confirmations,2);
+  const originalRequest=live.request;
+  const complex={operation:'create',expected_revision:0,name:'保留智能策略',desired_status:'disabled',
+    definition:{...intelligent.definition,candidates:[{behavior_key:'behavior-1',conditions:[],situation:'挥手'}]}};
+  const complexPreview={operation:'create',expected_revision:0,after:{...intelligent,policy_id:'untouched-policy',desired_status:'disabled'}};
+  live={...live,behaviors:[...live.behaviors,{key:'behavior-1',operation:'create',expected_revision:0,after:waving}],
+    policies:[...live.policies,complexPreview],request:{...originalRequest,
+      behaviors:[...originalRequest.behaviors,{key:'behavior-1',operation:'create',expected_revision:0,name:'挥手',definition:normalized,layout:null}],
+      policies:[...originalRequest.policies,complex]}};
+  await read().loadHistory();
+  const changedTrigger={...policy.definition.trigger,where:{...policy.definition.trigger.where,value:'ON'}};
+  const eventEdit={...edit,response_trigger:changedTrigger};
+  const changed=await read().saveDraft(eventEdit);
+  assert.equal(changed.response_policy.policy_id,'lamp-dance');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.request.policies[0].definition.trigger)),changedTrigger);
+  assert.deepEqual(JSON.parse(JSON.stringify(next.request.policies[1])),complex,'Other policies survive event edits');
+  assert.deepEqual(JSON.parse(JSON.stringify(next.request.behaviors[1])),live.request.behaviors[1],'Other behaviors survive event edits');
+  await read().loadHistory();
+  const beforeManual=writes.length;
+  await assert.rejects(()=>read().saveDraft({...edit,response_trigger:null}),/不能在原草案中移除/);
+  assert.equal(writes.length,beforeManual,'Clearing an allocated create policy must fail before any write');
+  live={...live,request:{...live.request,policies:[{...originalRequest.policies[0],operation:'update',
+    policy_id:'lamp-dance',expected_revision:1},complex]},policies:[{...live.policies[0],operation:'update',expected_revision:1,
+      after:{...policy,revision:2}},complexPreview]};
+  await read().loadHistory();
+  const removed=await read().saveDraft({...edit,response_trigger:null,response_policy:{policy_id:'lamp-dance',revision:2}});
+  assert.equal(next.request.policies[0].operation,'remove');
+  assert.equal(next.request.policies[0].expected_revision,1);
+  assert.equal(removed.response_policy,null);
+  assert.deepEqual(JSON.parse(JSON.stringify(next.request.policies[1])),complex);
+  live={...live,request:{...live.request,policies:[complex]},policies:[complexPreview]};
+  await read().loadHistory();
+  await read().saveDraft(eventEdit);
+  assert.deepEqual(JSON.parse(JSON.stringify(next.request.policies[0])),complex,'A complex policy is not guessed as the event relationship');
+  assert.equal(next.request.policies[1].definition.mode,'fixed');
+  assert.equal(next.request.policies[1].definition.candidates[0].behavior_key,'behavior-0');
 }
-hookCheck().then(()=>console.log('PASS: independent behavior, combined teaching, existing candidate references, skip, exact receipts, backend-derived scope, and retired draft rejection.'))
+async function canvasResponseCheck(){
+  const cells=[];let cursor=0,stored=[],policies=[],history=[],posts=0,confirmations=0,boardSaves=0;
+  let loseProposal=true,loseConfirmation=true,partialReceipt=false;
+  context.React={useState(initial){const at=cursor++;if(!(at in cells))cells[at]=typeof initial==='function'?initial():initial;
+    return [cells[at],value=>{cells[at]=typeof value==='function'?value(cells[at]):value;}];},
+    useRef(initial){const at=cursor++;return cells[at] || (cells[at]={current:initial});},useCallback:fn=>fn,useEffect(){}};
+  context.apiClient={async request(path,options={}){
+    if(path==='/api/devices/go2/training')return {unit_id:'go2',catalog,behaviors:stored,records:stored,policies};
+    if(path.split('?')[0]==='/api/training/proposals' && !options.method)return {proposals:history};
+    if(path==='/api/training/proposals' && options.method==='POST'){
+      posts++;
+      const {user_text,...request}=JSON.parse(JSON.stringify(options.body)),edit=request.behaviors[0],rule=request.policies[0];
+      const after={...behavior,teaching_id:edit.teaching_id || 'canvas-dance',name:edit.name,
+        revision:edit.expected_revision+1,definition:edit.definition};
+      const afterPolicy={...policy,policy_id:rule.policy_id || 'canvas-policy',revision:rule.expected_revision+1,
+        desired_status:rule.operation==='remove'?'removed':'enabled',definition:rule.definition || policies[0]?.definition};
+      history.push({proposal_id:'canvas-'+posts,unit_id:'go2',capability_hash:'current',request,
+        source_text:user_text,expected_revision:0,confirmation_allowed:true,
+        behaviors:[{...edit,after}],policies:[{...rule,after:afterPolicy}]});
+      if(loseProposal){loseProposal=false;throw new Error('lost proposal response');}
+      return history.at(-1);
+    }
+    if(path.endsWith('/confirm')){
+      confirmations++;
+      const proposal=history.find(item=>path.includes('/'+item.proposal_id+'/'));
+      if(loseConfirmation){loseConfirmation=false;throw new Error('lost canvas confirmation');}
+      if(partialReceipt)return {saved:true,executed:false,proposal_id:proposal.proposal_id,behaviors:[],policies:[]};
+      stored=proposal.behaviors.map(item=>item.after);policies=proposal.policies.map(item=>item.after);
+      return {saved:true,executed:false,proposal_id:proposal.proposal_id,behaviors:stored,policies};
+    }
+    if(path==='/api/training/board/save'){
+      boardSaves++;return {...behavior,teaching_id:'manual-behavior',revision:1};
+    }
+    throw new Error('Unexpected canvas request '+path);
+  },addEventListener(){},removeEventListener(){}};
+  const read=()=>{cursor=0;return context.useTraining('go2',{sessionId:'session',canEdit:true});};
+  await read().load();
+  const draft={name:'跳舞',definition,response_trigger:policy.definition.trigger};
+  await assert.rejects(()=>read().saveDraft(draft),/lost canvas confirmation/);
+  assert.equal(posts,1,'A lost proposal response is recovered from its exact new session history entry');
+  const first=await read().saveDraft(draft);
+  assert.equal(posts,1,'A confirmation timeout must reuse its allocated proposal');
+  assert.equal(confirmations,2);
+  assert.equal(first.response_policy.policy_id,'canvas-policy');
+  assert.deepEqual(JSON.parse(JSON.stringify(first.response_trigger)),policy.definition.trigger);
+  const request=history[0].request;
+  assert.equal(request.policies[0].definition.candidates[0].behavior_key,request.behaviors[0].key);
+  assert.deepEqual(Object.keys(request.behaviors[0].definition).sort(),['graph','origins','steps']);
+  assert.equal(boardSaves,0,'An event/action save cannot issue separate behavior and policy writes');
+  const update={...first,expected_revision:first.revision,response_trigger:{...policy.definition.trigger,where:{...policy.definition.trigger.where,value:'ON'}}};
+  const updated=await read().saveDraft(update);
+  assert.equal(history[1].request.behaviors[0].operation,'update');
+  assert.equal(history[1].request.policies[0].operation,'update');
+  assert.equal(history[1].request.policies[0].policy_id,'canvas-policy');
+  assert.equal(updated.response_policy.revision,2,'Editing an associated event retains its exact policy identity');
+  const manual=await read().saveDraft({...updated,expected_revision:updated.revision,response_trigger:null});
+  assert.equal(history[2].request.policies[0].operation,'remove');
+  assert.equal(history[2].request.policies[0].expected_revision,2);
+  assert.equal(manual.response_policy,null,'Switching to user request atomically removes only the associated policy');
+  await read().saveDraft({name:'手动行为',definition});
+  assert.equal(boardSaves,1,'A manual behavior needs no response policy');
+  partialReceipt=true;
+  await assert.rejects(()=>read().saveDraft({...draft,name:'不完整回执'}),/完整教导保存回执/);
+}
+hookCheck().then(canvasResponseCheck).then(()=>console.log('PASS: independent behavior, combined teaching, canvas event splitting/update/removal, lost-response recovery, existing candidate references, exact receipts, backend-derived scope, and retired draft rejection.'))
   .catch(error=>{console.error(error);process.exitCode=1;});

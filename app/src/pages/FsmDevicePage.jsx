@@ -498,7 +498,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   };
   const saveBehavior = async payload => {
     const saved=await training.saveDraft(payload);
-    if (saved?.teaching_id)setWorkspaceTarget({teaching_id:saved.teaching_id});
+    if (saved?.teaching_id && payload.workspace_kind!=='base')setWorkspaceTarget({teaching_id:saved.teaching_id});
     return saved;
   };
   const renameTeaching=(navigation,name)=>{

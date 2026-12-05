@@ -27,8 +27,24 @@ function trainingProposalBehavior(proposal, teachingId) {
     && (!teachingId || (item.after || item.before)?.teaching_id===teachingId));
   if(!item)return null;
   const record=item.after || item.before;
+  const linked=(proposal.policies || []).filter(change=>{
+    const policy=change.after || change.before,candidates=policy?.definition?.candidates || [];
+    return change.operation!=='remove' && policy?.desired_status!=='removed'
+      && policy?.definition?.mode==='fixed' && candidates.length===1
+      && candidates[0].teaching_id===record.teaching_id && candidates[0].revision===record.revision;
+  });
+  const context={};
+  if(linked.length===1) {
+    const change=linked[0],policy=change.after || change.before;
+    context.response_trigger=policy.definition.trigger;
+    if(trainingProposalOpen(proposal) && change.operation==='create')context.response_policy_pending_create=true;
+    else {
+      const revision=trainingProposalOpen(proposal)?change.expected_revision:policy.revision;
+      if(revision>0)context.response_policy={policy_id:policy.policy_id,revision};
+    }
+  }
   return {...proposal,...item,teaching_id:record.teaching_id,name:record.name,
-    bundle_expected_revision:proposal.expected_revision,expected_revision:item.expected_revision};
+    bundle_expected_revision:proposal.expected_revision,expected_revision:item.expected_revision,...context};
 }
 function trainingSnapshotRecords(snapshot,update) {
   if(!snapshot)return snapshot;
@@ -46,6 +62,14 @@ function trainingBundleReceipt(proposal,receipt) {
         && found.desired_status===expected.desired_status;
     });
   });
+}
+// Request models may add defaults. Recovery must match every authored value
+// while accepting only those extra server fields.
+function trainingRequestMatches(actual,expected) {
+  if(expected===null || typeof expected!=='object')return actual===expected;
+  if(Array.isArray(expected))return Array.isArray(actual) && actual.length===expected.length
+    && expected.every((value,index)=>trainingRequestMatches(actual[index],value));
+  return actual!=null && Object.entries(expected).every(([key,value])=>trainingRequestMatches(actual[key],value));
 }
 function trainingDefinitionSteps(definition) {
   return definition?.graph ? (definition.graph.transitions || []).flatMap(edge=>edge.steps || []) : definition?.steps || [];
@@ -534,6 +558,38 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         behaviors:request.behaviors.map(item=>item.key===change.key?{...item,
           name:draft.name?.trim() || '新的行为',definition:BehaviorDraft.authorDefinition(draft.definition),
           layout:draft.layout || null}:item)};
+      const editingTrigger=Object.hasOwn(draft,'response_trigger');
+      let linkedPolicy=-1;
+      if(editingTrigger) {
+        if(draft.response_policy) {
+          linkedPolicy=(pending.policies || []).findIndex(item=>(item.after || item.before)?.policy_id===draft.response_policy.policy_id);
+          if(linkedPolicy<0)throw new Error('关联事件规则已变化，请重新读取完整教导');
+        } else {
+          const related=request.policies.map((item,index)=>({item,index})).filter(({item})=>item.operation!=='remove'
+            && item.definition?.mode==='fixed' && item.definition.candidates?.length===1
+            && item.definition.candidates[0].behavior_key===change.key);
+          if(related.length===1)linkedPolicy=related[0].index;
+        }
+        body.policies=[...request.policies];
+        if(linkedPolicy>=0) {
+          const policy=request.policies[linkedPolicy];
+          if(!draft.response_trigger) {
+            // A superseding bundle must retain all newly allocated members.
+            // Never silently retain an event after the user selected manual.
+            if(policy.operation==='create')throw new Error('这份教导包含新建事件规则，不能在原草案中移除；请取消原教导后创建手动行为');
+            body.policies[linkedPolicy]={operation:'remove',policy_id:policy.policy_id,
+              expected_revision:policy.expected_revision};
+          } else {
+            if(policy.operation==='remove')throw new Error('关联事件规则正在删除，请重新读取完整教导');
+            body.policies[linkedPolicy]={...policy,definition:{...policy.definition,trigger:draft.response_trigger}};
+          }
+        } else if(draft.response_trigger) {
+          linkedPolicy=body.policies.length;
+          body.policies.push({operation:'create',expected_revision:0,name:('事件响应：'+(draft.name?.trim() || '新的行为')).slice(0,120),
+            desired_status:'enabled',definition:{trigger:draft.response_trigger,mode:'fixed',instructions:'',
+              candidates:[{behavior_key:change.key,conditions:[],situation:''}]}});
+        }
+      }
       const signature=JSON.stringify(['bundle',scope,body]);
       if(visualSave.current?.signature!==signature)visualSave.current={signature,proposal:null};
       const attempt=visualSave.current;
@@ -546,7 +602,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
           // Recover that exact descendant instead of creating another bundle.
           const original=await apiClient.request(`/api/training/proposals/${encodeURIComponent(pending.proposal_id)}`);
           const descendant=original.superseded_by && await apiClient.request(`/api/training/proposals/${encodeURIComponent(original.superseded_by)}`);
-          if(!descendant || JSON.stringify(descendant.request)!==JSON.stringify(body))throw error;
+          if(!descendant || !trainingRequestMatches(descendant.request,body))throw error;
           attempt.proposal=descendant;
         }
       }
@@ -562,9 +618,73 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         setProposals(previous=>previous.map(item=>item.proposal_id===pending.proposal_id?{...item,superseded:true,superseded_by:proposal.proposal_id}:item));
         void load();void loadHistory();
       }
-      return saved;
+      if(!editingTrigger)return saved;
+      const savedPolicy=linkedPolicy>=0 ? receipt.policies.find(item=>item.policy_id===
+        (proposal.policies[linkedPolicy].after || proposal.policies[linkedPolicy].before)?.policy_id) : null;
+      return {...saved,response_trigger:draft.response_trigger || null,
+        response_policy:savedPolicy && savedPolicy.desired_status!=='removed'
+          ? {policy_id:savedPolicy.policy_id,revision:savedPolicy.revision}:null};
     }
     const updating = !!draft.teaching_id && draft.expected_revision > 0;
+    if(draft.response_trigger || draft.response_policy) {
+      // The base canvas edits one event/action relationship. Keep the event
+      // outside the authored behavior and confirm both objects atomically.
+      const linked=draft.response_policy,trigger=draft.response_trigger || null;
+      if(linked && (!linked.policy_id || !Number.isInteger(linked.revision) || linked.revision<1))
+        throw new Error('关联事件规则版本缺失，请重新读取后保存');
+      const name=draft.name?.trim() || '新的行为',key='canvas_behavior';
+      const body={unit_id:unitId,capability_hash:catalog.hash,supersedes_proposal_id:null,
+        behaviors:[{key,operation:updating?'update':'create',teaching_id:updating?draft.teaching_id:null,
+          expected_revision:updating?draft.expected_revision:0,name,effect_text:null,
+          definition:BehaviorDraft.authorDefinition(draft.definition),layout:draft.layout || null}],
+        policies:[trigger ? {operation:linked?'update':'create',policy_id:linked?.policy_id || null,
+          expected_revision:linked?.revision || 0,name:('事件响应：'+name).slice(0,120),desired_status:'enabled',
+          definition:{trigger,mode:'fixed',instructions:'',candidates:[{behavior_key:key,
+            teaching_id:null,revision:null,conditions:[],situation:''}]}}
+          : {operation:'remove',policy_id:linked.policy_id,expected_revision:linked.revision}]};
+      const signature=JSON.stringify(['canvas_response',scope,body]);
+      if(visualSave.current?.signature!==signature)visualSave.current={signature,proposal:null,started:false,baseline:null};
+      const attempt=visualSave.current,sourceText='通过基础状态机保存：'+name;
+      const recover=async()=>{
+        const history=await apiClient.request(`/api/training/proposals?unit_id=${encodeURIComponent(unitId)}`);
+        const found=(history.proposals || []).filter(item=>!attempt.baseline.has(item.proposal_id)
+          && item.unit_id===unitId && item.source_text===sourceText && trainingRequestMatches(item.request,body));
+        if(found.length!==1)throw new Error('教导创建结果尚未确认，请重新读取后重试');
+        attempt.proposal=found[0];
+      };
+      invalidateReads();
+      if(!attempt.proposal) {
+        if(attempt.started)await recover();
+        else {
+          const history=await apiClient.request(`/api/training/proposals?unit_id=${encodeURIComponent(unitId)}`);
+          attempt.baseline=new Set((history.proposals || []).map(item=>item.proposal_id));
+          attempt.started=true;
+          try {
+            attempt.proposal=await apiClient.request('/api/training/proposals',{
+              method:'POST',body:{...body,user_text:sourceText}});
+          } catch(error) {
+            if(error.status && error.status<500){attempt.started=false;throw error;}
+            await recover();
+          }
+        }
+      }
+      const proposal=attempt.proposal;
+      const receipt=await apiClient.request(`/api/training/proposals/${encodeURIComponent(proposal.proposal_id)}/confirm`,{
+        method:'POST',body:{expected_revision:0,capability_hash:catalog.hash}});
+      if(!trainingBundleReceipt(proposal,receipt))
+        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+      const identity=proposal.behaviors.find(item=>item.key===key)?.after?.teaching_id;
+      const saved=receipt.behaviors.find(item=>item.teaching_id===identity);
+      const savedPolicy=receipt.policies.find(item=>item.policy_id===(proposal.policies[0].after || proposal.policies[0].before)?.policy_id);
+      if(!saved || !savedPolicy)throw new Error('尚未取得行为与事件规则保存回执，请重新读取后确认');
+      if(current(token)){
+        applyReceipt(receipt,unitId);setError('');
+        setProposals(previous=>[...previous.filter(item=>item.proposal_id!==proposal.proposal_id),{...proposal,confirmed:true}]);
+        void load();void loadHistory();
+      }
+      return {...saved,response_trigger:trigger,response_policy:savedPolicy.desired_status==='removed'?null:
+        {policy_id:savedPolicy.policy_id,revision:savedPolicy.revision}};
+    }
     const body = {unit_id:unitId, operation:updating ? 'update' : 'create',
       name:draft.name?.trim() || '新的行为', definition:BehaviorDraft.authorDefinition(draft.definition),
       expected_revision:updating ? draft.expected_revision : 0,

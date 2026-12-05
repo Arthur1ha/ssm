@@ -397,6 +397,11 @@
   }
   function graphFromRecord(card, catalog, record) {
     const behavior=record?.definition || record?.after?.definition;
+    const responseContext={
+      ...(Object.hasOwn(record || {},'response_trigger')?{response_trigger:copy(record.response_trigger)}:{}),
+      ...(record?.response_policy?{response_policy:copy(record.response_policy)}:{}),
+      ...(record?.response_policy_pending_create?{response_policy_pending_create:true}:{}),
+    };
     if(behavior?.graph){
       const definition=copy(behavior),spec=definition.graph,layout=record.layout || record.after?.layout;
       const nodes=spec.nodes.map((node,index)=>nodeFor(card,catalog,node.field,node.value,node.id,140+index*240,230));
@@ -417,7 +422,7 @@
       error:'教导中的能力已变化，请展开动作重新选择。',
       edges:[{id:'behavior_main',source:null,target:null,via:[],definition,
         name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
-        ...recordIdentity(record),base:false,dirty:false}]};
+        ...recordIdentity(record),...responseContext,base:false,dirty:false}]};
     let current = nodeFor(card,catalog,first.state_field,first.src,'behavior_start',120,230);
     const sources=new Map();
     for (const edge of firstEdges) {
@@ -439,7 +444,7 @@
     const graph={nodes,materials:[],kind:record?.proposal_id && !record?.confirmed?'proposal':'saved',dirty:false,
       edges:[{id:'behavior_main',source:nodes[0].id,target:current.id,via,definition,
         name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
-        ...recordIdentity(record),base:false,dirty:false}]};
+        ...recordIdentity(record),...responseContext,base:false,dirty:false}]};
     return restoreLayout(graph,record?.layout || record?.after?.layout);
   }
   function recordIdentity(record) {
@@ -590,6 +595,8 @@
       readOnly:true,issues:['这是设备真实反馈，只用于展示状态变化。']};
     const issues = definitionIssues(edge?.definition, catalog);
     return {definition: copy(edge?.definition), name: edge?.name || '新的教导',
+      ...(Object.hasOwn(edge || {},'response_trigger')?{response_trigger:copy(edge.response_trigger)}:{}),
+      ...(edge?.response_policy?{response_policy:copy(edge.response_policy)}:{}),
       teaching_id: edge?.teaching_id, revision: edge?.revision,
       expected_revision: edge?.expected_revision ?? edge?.revision ?? 0,
       proposal_id: edge?.proposal_id, supersedes_proposal_id: edge?.proposal_id,
