@@ -149,7 +149,7 @@ async def test_misnested_graph_origins_are_repaired_before_one_real_proposal(
     assert speaker.inputs == [] and current.reply_source == 'tool_receipt'
     closing_receipts = [json.loads(message.content) for message in reply_messages('本次真实结果', current)
                         if isinstance(message, ToolMessage)]
-    assert 'catalog' not in closing_receipts[0]
+    assert closing_receipts[0]['catalog'] == current.steps[0]['result']['catalog']
     assert catalog['hash'] == proposal['capability_hash']
 
 

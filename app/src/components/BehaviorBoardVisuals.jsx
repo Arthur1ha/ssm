@@ -22,13 +22,13 @@ function BehaviorStateMark({view}) {
   return <span className="behavior-state-mark" aria-hidden="true">{mark}</span>;
 }
 
-function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0}) {
+function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0,showEvent=true}) {
   const eventText=eventLabel || '事件',actionText=actionLabel || '动作';
   const count=Number.isFinite(remainingCount)?Math.max(0,Math.floor(remainingCount)):0;
   return <span className="behavior-transition__summary"
-    title={`${eventText} · ${actionText}${count?`（另有 ${count} 个动作）`:''}`}>
-    <span className="behavior-transition__event">{eventText}</span>
-    <span className="behavior-transition__divider" aria-hidden="true">·</span>
+    title={`${showEvent?`${eventText} · `:''}${actionText}${count?`（另有 ${count} 个动作）`:''}`}>
+    {showEvent && <><span className="behavior-transition__event">{eventText}</span>
+      <span className="behavior-transition__divider" aria-hidden="true">·</span></>}
     <span className="behavior-transition__action">{actionText}</span>
     {count>0 && <span className="behavior-transition__count" aria-label={`另有 ${count} 个动作`}>+{count}</span>}
   </span>;

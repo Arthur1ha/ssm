@@ -12,7 +12,6 @@ from collections.abc import Callable
 from cloud.agents.common.runner import GraphRun as Run
 from cloud.agents.common.emotions import REPLY_INSTRUCTIONS, normalize_emotion, parse_emotional_reply
 from cloud.agents.common.messages import reply_messages
-from cloud.agents.common.model_context import input_budget, token_count
 from cloud.agents.common.outcomes import effective_steps, outcome_summary
 from cloud.agents.common.tool_results import SUCCESS, UNCERTAIN
 from cloud.observability import emit_agent_event
@@ -105,9 +104,6 @@ async def finalize_reply(run: Run, *, model, instructions,
                   trace_id=run.trace_id or run.run_id, session_id=run.session_id)
     expression_emotion = normalize_emotion(run.emotion) if run.emotion_step_id else None
     try:
-        if run.response == "本次所需信息超过上下文预算，未继续派发操作；已有回执仍保留。":
-            run.reply_source = "runtime"
-            return run
         outcomes = [(step, step.get("result") or {}) for step in effective_steps(run.steps)]
         receipt_only = (run.status in UNCERTAIN
             or any(result.get("result") not in SUCCESS for _, result in outcomes)
@@ -133,8 +129,7 @@ async def finalize_reply(run: Run, *, model, instructions,
             messages = reply_messages(prompt + "\n" + REPLY_INSTRUCTIONS, run,
                                       context=context)
             emit_agent_event("model.request", **fields, input=messages, goal=run.goal,
-                             template_version="factual-reply-v2", input_tokens_estimate=token_count(messages),
-                             input_token_budget=input_budget())
+                             template_version="factual-reply-v2")
             client = model if hasattr(model, "ainvoke") else model()
             response = await asyncio.wait_for(client.ainvoke(messages),
                                               timeout=max(0.1, run.deadline - time.time()))

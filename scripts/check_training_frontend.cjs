@@ -213,6 +213,8 @@ async function canvasResponseCheck(){
   },addEventListener(){},removeEventListener(){}};
   const read=()=>{cursor=0;return context.useTraining('go2',{sessionId:'session',canEdit:true});};
   await read().load();
+  await assert.rejects(()=>read().saveDraft({name:'设备定义',definition,workspace_kind:'base'}),/基础状态机由设备声明/);
+  assert.equal(posts,0,'A base control cannot be saved as an editable definition');
   const draft={name:'跳舞',definition,response_trigger:policy.definition.trigger};
   await assert.rejects(()=>read().saveDraft(draft),/lost canvas confirmation/);
   assert.equal(posts,1,'A lost proposal response is recovered from its exact new session history entry');

@@ -6,7 +6,7 @@ const ResponsePolicies = (() => {
     && !record.definition.trigger && !record.definition.emotion && !record.definition.situation
     && record.definition.origins?.includes('agent_autonomous');
   const candidate = record => ({teaching_id:record.teaching_id,revision:record.revision,conditions:[],situation:''});
-  const fresh = event => ({policy_id:null,revision:0,name:'新的事件规则',desired_status:'enabled',
+  const fresh = event => ({policy_id:null,revision:0,name:'新的事件响应',desired_status:'enabled',
     definition:{trigger:event ? {event_id:event.id,where:BehaviorDraft.eventDefaults(event)} : {event_id:'',where:{}},
       mode:'fixed',candidates:[],instructions:''}});
   const draft = policy => copy({policy_id:policy.policy_id,revision:policy.revision,name:policy.name,
@@ -24,7 +24,7 @@ const ResponsePolicies = (() => {
     capability_changed:'设备能力已变化，修改已保留，请重新载入后检查。',
     response_policy_conflict:'同一事件已有启用的响应策略，请调整事件条件或停用原策略。',
     candidate_unavailable:'候选行为当前不可引用，请检查行为是否已保存并启用。',
-    candidate_revision_changed:'候选行为已有新版本，请更新引用后保存。',
+    candidate_revision_changed:'行为内容已更新，请重新读取后保存。',
     candidate_requires_pure_behavior:'请先把候选保存为可复用行为，再添加到策略。',
     invalid_response_policy:'策略尚不完整，请检查事件、候选行为和选择条件。',
   };

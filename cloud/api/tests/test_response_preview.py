@@ -36,6 +36,25 @@ def preview_env(policy_env, monkeypatch, tmp_path):
     return env
 
 
+def test_preview_resolves_latest_behavior_without_upgrading_or_executing_old_content(preview_env):
+    env = preview_env
+    old = env.records[0]
+    latest = store.commit({**old, 'definition': deepcopy(env.records[1]['definition'])},
+                         expected_revision=old['revision'], proposal_id='preview-behavior-edit')
+    with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
+        data['records'][old['teaching_id']]['loaded_revision'] = latest['revision']
+    request = deepcopy(env.payload)
+    request['definition'].update(mode='fixed', instructions='', candidates=[
+        request['definition']['candidates'][0]])
+    before = store.list_records(env.card['unit_id'], space_id='main')
+    _, policy, prepared, event, _, _ = response_preview._prepare(request, env.session)
+    assert policy['definition']['candidates'][0]['revision'] == latest['revision']
+    assert prepared['candidates'][0]['revision'] == latest['revision']
+    assert prepared['candidates'][0]['steps'] == latest['definition']['steps']
+    assert event['simulation'] is True
+    assert store.list_records(env.card['unit_id'], space_id='main') == before
+
+
 @pytest.mark.asyncio
 async def test_preview_requires_admin_cookie_csrf_and_never_dispatches(client, app, preview_env, monkeypatch):
     env = preview_env

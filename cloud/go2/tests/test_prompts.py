@@ -1,5 +1,4 @@
 from cloud.agents.go2.prompt_contract import PROMPT_VERSION, build_prompt
-import pytest
 
 
 def test_fixed_rules_survive_personality_and_history_injection():
@@ -18,29 +17,21 @@ def test_fixed_rules_survive_personality_and_history_injection():
     assert bundle.metadata["tool_version"] == "tools-v1"
 
 
-def test_budget_preserves_fixed_rules_and_current_request():
-    baseline = build_prompt("daily_summary", user_input="", budget_chars=2000)
-    budget = len(baseline.system) + 150
+def test_large_prompt_preserves_every_section_in_full():
+    sections = {
+        'personality': '性格' * 10000, 'memory': '旧记忆' * 20000,
+        'tools': '完整工具定义' * 10000, 'device_state': '当前设备事实' * 10000,
+        'tool_results': '设备只接受了命令' * 10000, 'user_input': '现在完成了吗' * 10000,
+    }
     bundle = build_prompt(
-        "daily_summary", personality="性格" * 100, memory="旧记忆" * 200,
-        tool_results="设备只接受了命令", user_input="现在完成了吗", budget_chars=budget,
+        "daily_summary", **sections,
     )
-    assert len(bundle.system) + len(bundle.human) <= budget
-    assert "现在完成了吗" in bundle.human
-    assert "设备只接受了命令" in bundle.human
-    assert "memory" in bundle.metadata["truncated_segments"]
+    for key, value in sections.items():
+        assert value in bundle.human
+        assert bundle.metadata['segment_lengths'][key] == len(value)
 
 
 def test_daily_summary_template_retains_version_and_fixed_scope():
     bundle = build_prompt("daily_summary", user_input="概括昨天的记录")
     assert PROMPT_VERSION in bundle.system
     assert bundle.metadata["task"] == "daily_summary"
-
-
-def test_tiny_budget_rejects_incomplete_tool_declarations():
-    baseline = build_prompt("daily_summary")
-    with pytest.raises(ValueError, match="tool declarations"):
-        build_prompt(
-            "daily_summary", tools="go2_move(direction, speed, duration)" * 20,
-            budget_chars=len(baseline.system) + 100,
-        )

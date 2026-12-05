@@ -8,13 +8,14 @@ from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.events import validate_trigger_event
 from cloud.agents.common.training.responses.models import DeletePolicy, ResponsePolicy, SavePolicy
 from cloud.agents.common.training.responses.validation import (
-    ResponsePolicyError, match_policy, triggers_overlap, validate_policy_definition,
+    ResponsePolicyError, match_policy, resolve_policy_references, triggers_overlap, validate_policy_definition,
 )
 
 
 def list_policies(unit_id, space_id='main'):
     with store.partition_lock(unit_id, space_id=space_id) as data:
-        return deepcopy(list(data['response_policies'].values()))
+        return [resolve_policy_references(policy, data['records'])
+                for policy in data['response_policies'].values()]
 
 
 def _check_version(current, expected):
@@ -53,7 +54,8 @@ def save(request, session):
         _check_version(current, args['expected_revision'])
         if current is None and len(data['response_policies']) >= 500:
             raise ResponsePolicyError('response_policy_limit', 409)
-        definition = args['definition']
+        definition = resolve_policy_references({**args, 'space_id': session['space_id']},
+                                              data['records'])['definition']
         if args['desired_status'] == 'enabled':
             definition = validate_policy_definition(definition, data['records'], catalog)
             if definition['trigger']['event_id'] == 'system.timer':
@@ -104,11 +106,12 @@ def snapshot(unit_id, session):
         for current in data['response_policies'].values():
             if current['desired_status'] == 'removed':
                 continue
+            current = resolve_policy_references(current, data['records'])
             reasons = []
             try:
                 if current['capability_hash'] != catalog['hash']:
                     raise ResponsePolicyError('capability_changed', 409)
-                validate_policy_definition(current['definition'], data['records'], catalog)
+                current['definition'] = validate_policy_definition(current['definition'], data['records'], catalog)
             except (ResponsePolicyError, ValueError) as exc:
                 reasons.append({'code': getattr(exc, 'code', 'invalid_response_policy'),
                                 'details': getattr(exc, 'details', str(exc))})
@@ -136,12 +139,16 @@ def validate_admission(policy_id, policy_revision, teaching_id, teaching_revisio
     if policy['capability_hash'] != catalog['hash']:
         raise ResponsePolicyError('capability_changed', 409)
     candidate = next((row for row in policy['definition']['candidates']
-                      if row['teaching_id'] == teaching_id and row['revision'] == teaching_revision), None)
+                      if row['teaching_id'] == teaching_id), None)
     if candidate is None:
         raise ResponsePolicyError('response_candidate_not_selected', 409)
     record = indexed_records.get(teaching_id)
     if not record or record['space_id'] != policy['space_id']:
         raise ResponsePolicyError('candidate_unavailable', 409)
+    # Future occurrences follow the latest behavior. This occurrence retains
+    # its selected version, so an edit cannot resume or replay an old action.
+    if record['revision'] != teaching_revision:
+        raise ResponsePolicyError('candidate_revision_changed', 409, details=teaching_id)
     # Changes to unrelated candidates do not invalidate a behavior already
     # admitted. Every field of the selected reference is still checked.
     definition = {**policy['definition'], 'mode': 'agent', 'candidates': [candidate]}
@@ -152,7 +159,7 @@ def validate_admission(policy_id, policy_revision, teaching_id, teaching_revisio
                                record=policy if trigger['event_id'] == 'system.timer' else None)
     except ValueError as exc:
         raise ResponsePolicyError(str(exc), 409) from exc
-    return deepcopy(policy)
+    return resolve_policy_references(policy, indexed_records)
 
 
 revalidate_admission = validate_admission

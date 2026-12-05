@@ -108,7 +108,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 - 教导事实保留确切 ID/版本、`device_epoch/run_id/step_id/step_index`；图行为增加 `training_graph_run_id/training_transition_id/training_graph_visit`，保留父子执行归属。`behavior_graph_waiting` 表示等待新事件，`behavior_graph_finished` 表示整图终结；转换完成不替代整图完成。整次终结以 `public_result.training_run_finished=true` 及 `step_count/total_steps/result` 表示。策略选择使用 `result_kind=response_selection`，保留策略 ID/版本，不表示物理完成。
 - 可选 `emotion` 为 `neutral/happy/curious/confused/surprised/angry/sad/relaxed`，错误或缺失降为 neutral；只是本轮表达，不是用户情绪或动作证据。物理表达须经过显式行为调用或响应策略及原执行门禁；回复情绪不自动追加动作。
 - 未恢复的失败、未知结果及教导草案状态以真实回执生成最终回复，模型发言不能将其升级为完成、保存或生效。草案确认保存、执行器加载与物理完成分别判定；参数纠错保留原草案的行为、响应策略及其事件和身份条件。最终回复携带原用户目标代次，发布前复核仍属当前目标。
-- 模型输入中的工具调用及回执按原调用身份成对保留；重复只读快照可去重，大型详情预览须显式标记省略，不能作为完整执行证据或新授权。输入裁剪不改检查点和动作账本；结果未知仍查询原任务。`model.request` 的 `input_tokens_estimate/input_token_budget` 表示保守输入估算与预算，不表示服务商实际用量。
+- 模型输入中当前运行已观测的工具调用及回执按原调用身份完整成对保留，不按输入 token 预算省略或丢弃内容。检查点和动作账本保留原记录；结果未知仍查询原任务。
 
 ## 空间活动与定向消息
 

@@ -10,7 +10,7 @@ from cloud.agents.common.training.models import (
 
 class ResponseCandidate(StrictModel):
     teaching_id: Identifier
-    revision: int = Field(strict=True, ge=1)
+    revision: int = Field(strict=True, ge=1, description='后端解析的当前行为版本；引用随行为更新，不固定旧版本')
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
     situation: StrictStr = Field(default='', max_length=2000)
 

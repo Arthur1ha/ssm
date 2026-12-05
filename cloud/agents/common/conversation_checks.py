@@ -78,7 +78,7 @@ def test_legacy_history_uses_final_ready_reply_and_keeps_chronological_order():
         "我喜欢紫色", "记住了", "第二个问题", "第二个回复"]
 
 
-def test_dialogue_keeps_recent_complete_pairs_with_a_budget():
+def test_dialogue_keeps_recent_complete_pairs():
     messages = [message for number in range(12) for message in (
         HumanMessage(content=f"question {number}"), AIMessage(content=f"answer {number}"))]
     recent = trim_dialogue(messages)
@@ -89,7 +89,7 @@ def test_dialogue_keeps_recent_complete_pairs_with_a_budget():
     assert recent[-1].content == "answer 11"
 
 
-def test_pending_clarification_keeps_latest_answer_within_history_budget():
+def test_pending_clarification_keeps_latest_answer():
     messages = [message for number in range(12) for message in (
         HumanMessage(content=f"question {number}"), AIMessage(content=f"answer {number}"))]
     messages.append(HumanMessage(content="暖一点吧"))
@@ -98,6 +98,11 @@ def test_pending_clarification_keeps_latest_answer_within_history_budget():
     assert isinstance(recent[0], HumanMessage)
     assert recent[-1].content == "暖一点吧"
     assert recent[-2].content == "answer 11"
+
+
+def test_recent_dialogue_keeps_long_user_request_and_answer_in_full():
+    messages = [HumanMessage(content='完整要求' * 10000), AIMessage(content='完整回复' * 10000)]
+    assert trim_dialogue(messages) == messages
 
 
 @pytest.mark.asyncio

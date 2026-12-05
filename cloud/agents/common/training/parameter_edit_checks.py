@@ -85,6 +85,34 @@ def test_parameter_changes_keep_conditions_and_fixed_parameters(editing):
         edit(editing, saved, steps=[{'step_index': 0, 'params': {'mode': 'signal'}}])
 
 
+def test_parameter_edit_updates_every_response_reference_and_future_parameters(editing):
+    from cloud.agents.common.training.responses import service as responses
+    from cloud.agents.common.training.responses.runtime import prepare_response
+
+    env, old = editing, editing.signal
+    policies = []
+    for detected in (True, False):
+        policies.append(responses.save({'unit_id': old['unit_id'], 'expected_revision': 0,
+            'capability_hash': old['capability_hash'], 'name': '信号响应', 'definition': {
+                'trigger': {'event_id': 'object.appeared', 'where': {'target': '书本', 'detected': detected}},
+                'mode': 'fixed', 'candidates': [{'teaching_id': old['teaching_id'], 'revision': old['revision']}]},
+            'desired_status': 'enabled'}, env.session)['policy'])
+    latest = edit(env, old, steps=[{'step_index': 0, 'params': {'level': .7}}])
+    references = responses.list_policies(old['unit_id'])
+    assert all(row['definition']['candidates'][0]['revision'] == latest['revision'] for row in references)
+    assert all(row['revision'] == 1 for row in references)
+    # Simulate executor loading only in this test's temporary partition.
+    with store.partition_lock(old['unit_id'], space_id='main', write=True) as data:
+        data['records'][old['teaching_id']]['loaded_revision'] = latest['revision']
+    instant = time.time()
+    response = prepare_response({'id': 'object.appeared', 'event_id': 'fresh-observation',
+        'values': {'target': '书本', 'detected': True}, 'ts': instant, 'deadline': instant + 5},
+        policies, store.list_records(old['unit_id'], space_id='main'), catalog_for(env.cards[old['unit_id']]),
+        {'state_fresh': True, 'state': {'body_state': 'idle'}}, now=instant)
+    assert response['candidates'][0]['params'] == {'mode': 'signal', 'level': .7, 'style': 'soft'}
+    assert response['candidates'][0]['revision'] == latest['revision']
+
+
 @pytest.mark.parametrize('patch', [
     {'event_params': {'target': '书本'}}, {'event_target': '主人'}, {'emotion': 'happy'},
     {'cooldown_s': 10}, {'action': 'BLINK'}, {'definition': {}},

@@ -76,7 +76,7 @@ def test_save_reads_reusable_candidates_and_preserves_audit_on_remove(policy_env
     assert all(kind == 'training.updated' for kind, _ in env.emitted)
 
 
-def test_save_rejects_conflict_stale_version_and_candidate_changes(policy_env):
+def test_save_rejects_policy_conflicts_and_follows_latest_behavior(policy_env):
     env = policy_env
     policy = service.save(env.payload, env.session)['policy']
     with pytest.raises(ResponsePolicyError, match='response_policy_conflict'):
@@ -87,12 +87,32 @@ def test_save_rejects_conflict_stale_version_and_candidate_changes(policy_env):
     with pytest.raises(ResponsePolicyError, match='revision_conflict'):
         service.save(update, env.session)
     behavior = env.records[0]
-    store.commit(behavior, expected_revision=1, proposal_id='changed-behavior')
+    latest = store.commit(behavior, expected_revision=1, proposal_id='changed-behavior')
     snapshot = service.snapshot(env.card['unit_id'], env.session)
-    assert snapshot['policies'][0]['valid'] is False
-    assert snapshot['policies'][0]['validation_reasons'][0]['code'] == 'candidate_revision_changed'
-    with pytest.raises(ResponsePolicyError, match='candidate_revision_changed'):
-        service.save({**update, 'expected_revision': 2}, env.session)
+    assert snapshot['policies'][0]['valid'] is True
+    assert snapshot['policies'][0]['revision'] == changed['revision']
+    assert snapshot['policies'][0]['definition']['candidates'][0]['revision'] == latest['revision']
+    saved = service.save({**update, 'expected_revision': 2}, env.session)['policy']
+    assert saved['definition']['candidates'][0]['revision'] == latest['revision']
+
+
+def test_all_policy_projections_follow_updates_without_rewriting_policy_history(policy_env):
+    env = policy_env
+    first = service.save(env.payload, env.session)['policy']
+    other = deepcopy(env.payload)
+    other['definition']['trigger']['where']['detected'] = False
+    second = service.save(other, env.session)['policy']
+    latest = store.commit(env.records[0], expected_revision=1, proposal_id='new-behavior')
+    with store.partition_lock(env.card['unit_id'], space_id='main') as data:
+        before = deepcopy(data)
+    policies = service.list_policies(env.card['unit_id'])
+    assert {row['policy_id'] for row in policies} == {first['policy_id'], second['policy_id']}
+    assert all(row['revision'] == 1 and row['history'] == [] for row in policies)
+    assert all(row['definition']['candidates'][0]['revision'] == latest['revision'] for row in policies)
+    projected = training.snapshot(env.card['unit_id'], env.session)['policies']
+    assert projected == policies
+    with store.partition_lock(env.card['unit_id'], space_id='main') as data:
+        assert data == before
 
 
 @pytest.mark.parametrize('patch,code', [
@@ -140,6 +160,21 @@ def test_admission_checks_selected_version_and_event_without_nested_storage(poli
     records[selected['teaching_id']]['revision'] += 1
     with pytest.raises(ResponsePolicyError, match='candidate_revision_changed'):
         check()
+    assert check(teaching_revision=2)['definition']['candidates'][0]['revision'] == 2
+
+
+@pytest.mark.parametrize('status', ['disabled', 'removed'])
+def test_latest_disabled_or_removed_behavior_is_never_replaced_by_old_content(policy_env, status):
+    env = policy_env
+    policy = service.save(env.payload, env.session)['policy']
+    latest = store.commit({**env.records[0], 'desired_status': status},
+                         expected_revision=1, proposal_id='unavailable-behavior')
+    snapshot = service.snapshot(env.card['unit_id'], env.session)
+    assert snapshot['policies'][0]['definition']['candidates'][0]['revision'] == latest['revision']
+    assert snapshot['policies'][0]['validation_reasons'][0]['code'] == 'candidate_unavailable'
+    with pytest.raises(ResponsePolicyError, match='candidate_unavailable'):
+        validate_policy_definition(policy['definition'], store.list_records(env.card['unit_id'], space_id='main'),
+                                   env.catalog)
 
 
 def test_runtime_conflict_is_rejected_even_if_storage_is_inconsistent(policy_env):

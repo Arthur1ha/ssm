@@ -7,8 +7,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.utils.function_calling import convert_to_openai_tool
-from cloud.agents.common.model_context import prepare_messages
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
@@ -111,10 +109,9 @@ def build_social_graph(
             f"空间：{state.get('space_summary', '')}"
         )
         try:
-            raw = await structured_model.ainvoke(prepare_messages([
+            raw = await structured_model.ainvoke([
                 SystemMessage(content=render_identity(profile) + "\n" + EXPRESSION_GUIDANCE
-                              + "\n" + EMOTION_INSTRUCTIONS), HumanMessage(content=prompt)],
-                              tools=[convert_to_openai_tool(SocialDecision)]))
+                              + "\n" + EMOTION_INSTRUCTIONS), HumanMessage(content=prompt)])
             decision = SocialDecision.model_validate(raw)
         except Exception as exc:
             return {"status": "error", "decision": {"error": type(exc).__name__}}

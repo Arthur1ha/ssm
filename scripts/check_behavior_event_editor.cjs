@@ -1,4 +1,4 @@
-/* Component-handler regression for event editing on the basic state machine.
+/* Component-handler regression for protected base controls and behavior event editing.
  * NODE_PATH must expose sucrase. Fixtures are declarations only; no browser,
  * server, model, saved teaching data or device is used.
  * Run: node scripts/check_behavior_event_editor.cjs
@@ -36,6 +36,7 @@ function workspace(fixture,extra={}) {
       return [cells[at],value=>{const next=typeof value==='function'?value(cells[at]):value;
         if(!Object.is(next,cells[at])){cells[at]=next;changed=true;}}];},
     useRef(initial){const at=cursor++;return cells[at] || (cells[at]={current:initial});},
+    useId(){const at=cursor++;return cells[at] || (cells[at]='instance-'+at);},
     useMemo(fn,deps){const at=cursor++;if(!equalDeps(cells[at]?.deps,deps))cells[at]={deps,value:fn()};return cells[at].value;},
     useCallback(fn,deps){return React.useMemo(()=>fn,deps);},
     useEffect(fn,deps){const at=cursor++;if(!equalDeps(cells[at]?.deps,deps)){
@@ -89,94 +90,31 @@ function workspace(fixture,extra={}) {
   return {context,render,all,find,graph,open,click,saved,executed,drafts,props};
 }
 
-async function basicEvents(key,action) {
-  const ui=workspace(fixtures[key]);
+async function protectedBase(key,action) {
+  const fixture=fixtures[key],declaration=plain(fixture),controls=[];
+  const ui=workspace(fixture,{liveState:{body_state:'standing',ism:'OFF',available_manual_actions:['Hello'],available_actions:['Hello','BLINK']},
+    onControl:async value=>controls.push(plain(value))});
   const original=plain(ui.graph());
   const base=original.edges.find(item=>item.controlTransition?.action===action && item.definition);
-  assert(base,'Fixture must expose a trainable base control');
-  let focused=ui.open(base.id);
-  assert(!ui.all(node=>node.props.children?.includes('编排为行为')).length,
-    'Editing must not require a separate conversion-to-behavior action');
-  let select=ui.find(node=>node.type==='select' && node.props['data-field']==='event',focused);
-  assert.equal(select.props.disabled,false,'Trainable base events are editable by an administrator');
-  assert.equal(select.props.value,'manual');
-  select.props.onChange({target:{value:'device.state_changed'}});ui.render();
-  focused=ui.find(node=>node.props['data-behavior-focus-edge']===base.id);
-  const edited=ui.graph().edges.find(item=>item.id===base.id);
-  assert(edited.editing && edited.dirty);
-  assert.equal(edited.response_trigger.event_id,'device.state_changed');
-  assert.equal(edited.definition.trigger,null,'The external start event stays outside the behavior definition');
-  assert.deepEqual(plain(ui.graph().edges.filter(item=>item.id!==base.id)),original.edges.filter(item=>item.id!==base.id),
-    'Editing one base transition never edits neighbouring controls');
-  const fields=ui.find(node=>node.type===ui.context.BehaviorParameterFields && node.props.eventFields,focused);
-  fields.props.onChange('value',key==='dog'?'BLINKING':'online');ui.render();
-  const draft=ui.drafts.at(-1);
-  assert.equal(draft.response_trigger.where.value,key==='dog'?'BLINKING':'online');
-  assert.equal(draft.definition.trigger,null);
-  assert.equal(draft.definition.steps.length,1,'Draft context contains just this base control');
-  const save=ui.find(node=>node.props['aria-label']==='保存状态机');
-  assert.equal(save.props.disabled,false,'A complete edited base transition has a save action: '+JSON.stringify(draft.issues));
-  await save.props.onClick();ui.render();
-  assert.equal(ui.saved.length,1);
-  assert.deepEqual(ui.saved[0].response_trigger,draft.response_trigger);
-  assert.equal(ui.saved[0].definition.trigger,null);
-  assert.equal(ui.executed.length,0,'Editing and saving events never performs a physical action');
-  const associated=ui.graph().edges.find(item=>item.id===base.id);
-  assert.equal(associated.response_policy.policy_id,'saved-policy','Further edits retain the precise saved policy identity');
-  assert.deepEqual(plain(associated.response_trigger),draft.response_trigger,
-    'The event remains visible after receiving the saved behavior and policy');
-  focused=ui.open(base.id);
-  const savedFields=ui.find(node=>node.type===ui.context.BehaviorParameterFields && node.props.eventFields,focused);
-  savedFields.props.onChange('value',key==='dog'?'ON':'connecting');ui.render();
-  await ui.find(node=>node.props['aria-label']==='保存状态机').props.onClick();ui.render();
-  assert.equal(ui.saved[1].expected_revision,1);
-  assert.equal(ui.saved[1].response_policy.policy_id,'saved-policy');
-  assert.equal(ui.saved[1].response_policy.revision,1,'A second save updates the exact existing policy version');
-  assert.equal(ui.graph().edges.find(item=>item.id===base.id).revision,2);
-  assert.equal(ui.graph().edges.find(item=>item.id===base.id).response_policy.revision,2);
-  focused=ui.open(base.id);
-  select=ui.find(node=>node.type==='select' && node.props['data-field']==='event',focused);
-  select.props.onChange({target:{value:'manual'}});ui.render();
-  assert.equal(ui.graph().edges.find(item=>item.id===base.id).response_trigger,null,
-    'Returning to user requests removes the external start event');
-  const manualDraft=ui.drafts.at(-1);
-  assert.equal(manualDraft.response_policy.policy_id,'saved-policy',
-    'Removing a saved trigger retains the policy version for its atomic removal');
-  assert.equal(manualDraft.response_trigger,null);
-  await ui.find(node=>node.props['aria-label']==='保存状态机').props.onClick();ui.render();
-  assert.equal(ui.saved.length,3);
-  assert.equal(ui.saved[2].expected_revision,2);
-  assert.equal(ui.saved[2].response_trigger,null);
-  assert.equal(ui.saved[2].response_policy.policy_id,'saved-policy');
-  assert.equal(ui.saved[2].response_policy.revision,2);
-  assert.equal(ui.graph().edges.find(item=>item.id===base.id).response_policy,null,
-    'A confirmed manual-only save clears the removed policy identity');
+  assert(base,'Fixture must expose a base control');
+  const focused=ui.open(base.id);
+  assert.equal(ui.all(node=>node.type==='select' && node.props['data-field']==='event',focused).length,0,
+    'Base controls cannot acquire external event triggers');
+  for(const label of ['接续动作','保存状态机'])assert.equal(ui.all(node=>node.props['aria-label']===label).length,0);
+  assert.equal(ui.all(node=>node.props['aria-label']==='设备能力').length,0,
+    'Authoring materials only appear inside a user behavior');
+  assert.equal(ui.all(node=>node.props['data-behavior-port']).length,0,
+    'The base graph cannot reconnect its native state transitions');
+  const graph=ui.graph();
+  assert.equal(ui.context.behaviorBoardUpdateDefinition(graph,base.id,{steps:[]},{}),graph,
+    'Definition updates reject the protected base graph before touching any data');
+  await ui.find(node=>node.props['data-behavior-play']===base.id,focused).props.onClick({stopPropagation(){}});ui.render();
+  assert.equal(controls.length,1,'Declared controls remain manually executable');
+  assert.equal(controls[0].action,action);
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
+  assert.equal(ui.drafts.at(-1),null,'Viewing a base control never becomes an authored behavior draft');
+  assert.deepEqual(plain(fixture),declaration,'Control inspection and execution preserve the source Card and catalog');
   return ui;
-}
-
-function materialEvents() {
-  const ui=workspace(fixtures.dog);
-  const original=plain(ui.graph());
-  const base=original.edges.find(item=>item.controlTransition?.action==='Hello');
-  let focused=ui.open(base.id);
-  const card=ui.find(node=>node.type===ui.context.BehaviorCapabilityCard && node.props.item.id==='vision.hand_gesture');
-  card.props.onChoose({...card.props.item,params:ui.context.BehaviorDraft.eventDefaults(card.props.item)});ui.render();
-  focused=ui.find(node=>node.props['data-behavior-focus-edge']===base.id);
-  ui.click(focused);ui.render();
-  let edited=ui.graph().edges.find(item=>item.id===base.id);
-  assert.equal(edited.response_trigger.event_id,'vision.hand_gesture',
-    'Placing an event capability on the base transition uses the same external-trigger editing path');
-  assert.equal(edited.definition.trigger,null);
-  const action=ui.find(node=>node.type===ui.context.BehaviorCapabilityCard
-    && node.props.item.kind!=='event' && node.props.item.action==='Dance1');
-  action.props.onChoose({...action.props.item,params:{}});ui.render();
-  focused=ui.find(node=>node.props['data-behavior-focus-edge']===base.id);
-  ui.click(focused);ui.render();
-  edited=ui.graph().edges.find(item=>item.id===base.id);
-  assert.equal(edited.definition.steps.length,2,'Actions can be appended directly without a conversion button');
-  assert.equal(edited.response_trigger.event_id,'vision.hand_gesture','Appending an action retains its external policy event');
-  assert.equal(edited.definition.trigger,null);
-  assert.equal(ui.executed.length,0);
 }
 
 function internalEvents() {
@@ -188,6 +126,8 @@ function internalEvents() {
       transitions:[{id:'internal-edge',source:'start',target:'end',trigger:null,conditions:[],steps:[B.stepFor(transition)]}]}};
   const ui=workspace(fixture,{record:{teaching_id:'graph',revision:1,name:'内部事件',definition}});
   let focused=ui.open('internal-edge');
+  ui.find(node=>node.props['aria-label']==='执行方式',focused).props.onChange({target:{value:'wait'}});ui.render();
+  focused=ui.open('internal-edge');
   let select=ui.find(node=>node.props['aria-label']==='内部触发事件',focused);
   assert(!ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length,
     'Internal transitions do not introduce external scheduler events');
@@ -213,8 +153,8 @@ function manualOnly() {
 }
 
 (async()=>{
-  await basicEvents('dog','Hello');
-  await basicEvents('lamp','BLINK');
-  materialEvents();internalEvents();manualOnly();
-  console.log('PASS: real workspace handlers edit basic events, preserve pure behavior content and exact policy identity, save one transition, clear manual triggers, and retain internal graph events.');
+  await protectedBase('dog','Hello');
+  await protectedBase('lamp','BLINK');
+  internalEvents();manualOnly();
+  console.log('PASS: base state machines protect native definitions and connections, retain manual controls without authoring side effects, and independent behaviors retain internal event editing.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

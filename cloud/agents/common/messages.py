@@ -56,10 +56,9 @@ def role_messages(instructions: str, user_input: str, *, context: dict | None = 
     return messages
 
 
-def observed_tool_messages(steps: Iterable[dict], *, for_reply: bool = False) -> list[AnyMessage]:
+def observed_tool_messages(steps: Iterable[dict]) -> list[AnyMessage]:
     """Replay actual calls and receipts without turning them into user requests."""
-    from cloud.agents.common.model_context import fit_tool_pairs
-    pairs = []
+    messages = []
     for index, step in enumerate(steps):
         name = step.get("tool")
         if not name:
@@ -71,14 +70,10 @@ def observed_tool_messages(steps: Iterable[dict], *, for_reply: bool = False) ->
                      **({"final": step["final"]} if "final" in step else {})},
         }])
         result = step.get("result") or {"result": "unknown"}
-        if for_reply and name == "list_training":
-            # Capability declarations help author tools, not describe a result.
-            # Keep the actual query records/status without replaying the catalog.
-            result = {key: value for key, value in result.items() if key != "catalog"}
         receipt = ToolMessage(tool_call_id=call_id, name=name, content=json.dumps(
             result, ensure_ascii=False, default=str))
-        pairs.append((step, call, receipt))
-    return fit_tool_pairs(pairs)
+        messages.extend((call, receipt))
+    return messages
 
 
 def reply_messages(instructions: str, run, *, context: dict | None = None) -> list[AnyMessage]:
@@ -94,6 +89,5 @@ def reply_messages(instructions: str, run, *, context: dict | None = None) -> li
                              supplement=getattr(run, "supplement", ""))
     messages = with_dialogue(messages, messages_from_dict(
         getattr(run, "dialogue_history", [])), run.run_id)
-    messages.extend(observed_tool_messages(run.steps, for_reply=True))
-    from cloud.agents.common.model_context import prepare_messages
-    return prepare_messages(messages, run_id=run.run_id)
+    messages.extend(observed_tool_messages(run.steps))
+    return messages

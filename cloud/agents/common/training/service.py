@@ -300,7 +300,9 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
             and proposal['proposal_id'] not in data['teaching_receipts']
             and proposal.get('cancelled_at') is None and not proposal.get('superseded_by')
             and proposal['expires_at'] > _now()]
-        policies = [deepcopy(row) for row in data['response_policies'].values() if row['desired_status'] != 'removed']
+        from cloud.agents.common.training.responses.validation import resolve_policy_references
+        policies = [resolve_policy_references(row, data['records'])
+                    for row in data['response_policies'].values() if row['desired_status'] != 'removed']
         return {'unit_id': unit_id, 'space_id': viewer['space_id'], 'catalog': catalog,
                 'cursor': data['cursor'], 'records': projected, 'behaviors': projected,
                 'policies': policies, 'proposals': proposals}

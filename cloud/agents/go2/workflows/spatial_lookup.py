@@ -6,7 +6,6 @@ import uuid
 from typing import TypedDict
 
 from langchain_core.messages import HumanMessage
-from cloud.agents.common.model_context import prepare_messages
 from langgraph.graph import START, END, StateGraph
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
@@ -25,7 +24,7 @@ async def run_spatial_lookup(query: str, names: list[str], model) -> str | None:
             f"已知地点列表：{state['names']}\n"
             "从列表中选出最匹配的地点名，只输出地点名，无法匹配则输出 null"
         )
-        response = await model.ainvoke(prepare_messages([HumanMessage(content=prompt)]))
+        response = await model.ainvoke([HumanMessage(content=prompt)])
         matched = str(response.content).strip().strip('"').strip("'")
         return {"matched": matched if matched in state["names"] else None}
 

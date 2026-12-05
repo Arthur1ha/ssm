@@ -10,7 +10,6 @@ import tempfile
 from typing import Any, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from cloud.agents.common.model_context import prepare_messages
 from langgraph.graph import END, START, StateGraph
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
@@ -118,7 +117,7 @@ def build_daily_summary_graph(model: Any, *, episodes_dir: Path | None = None,
         bundle = build_prompt(
             "daily_summary", personality=render_identity(get_profile()),
             user_input=f"请概括来源日期 {source_date} 的记录。", memory=text,
-            memory_sources=(f"episode:{source_date}",), budget_chars=7000,
+            memory_sources=(f"episode:{source_date}",),
         )
         emit_agent_event("model.request", agent_id="go2", stage="daily_summary",
                          source_date=source_date, run_id=state["run_id"],
@@ -126,8 +125,8 @@ def build_daily_summary_graph(model: Any, *, episodes_dir: Path | None = None,
                          input={"system": bundle.system, "selected_memory": text,
                                 "human": bundle.human})
         try:
-            reply = await model.ainvoke(prepare_messages([
-                SystemMessage(content=bundle.system), HumanMessage(content=bundle.human)]))
+            reply = await model.ainvoke([
+                SystemMessage(content=bundle.system), HumanMessage(content=bundle.human)])
             summary = str(reply.content).strip()
             if not summary:
                 raise ValueError("empty_summary")

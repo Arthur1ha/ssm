@@ -11,8 +11,6 @@ import time
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.utils.function_calling import convert_to_openai_tool
-from cloud.agents.common.model_context import compact_data, prepare_messages
 from pydantic import BaseModel, ConfigDict, Field
 
 from langgraph.graph import END, START, StateGraph
@@ -174,7 +172,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                         and activity.get("activity_id") == event.get("activity_id")):
                     try:
                         raw = await model.with_structured_output(
-                            ActivityDecision, method="function_calling").ainvoke(prepare_messages([
+                            ActivityDecision, method="function_calling").ainvoke([
                             SystemMessage(content=(
                                 "你是 Go2 的自主任务仲裁器。依据可信活动原话、当前事实和人格，"
                                 "选择此刻需要的下一步：observe 只观察当前位置、不转身或移动；"
@@ -191,10 +189,10 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                                 "activity_request": state.get("activity_request") or {},
                                 "event": event,
                                 "space": state.get("space_summary"),
-                                "last_result": compact_data(state.get("last_tool_result")),
+                                "last_result": state.get("last_tool_result"),
                                 "profile": profile,
                             }, ensure_ascii=False, default=str)),
-                        ], tools=[convert_to_openai_tool(ActivityDecision)]))
+                        ])
                         decision = ActivityDecision.model_validate(raw)
                         action, reason = decision.action, decision.reason
                     except Exception as exc:
@@ -220,7 +218,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                 decision_error = ""
                 try:
                     raw = await model.with_structured_output(
-                        EventDecision, method="function_calling").ainvoke(prepare_messages([
+                        EventDecision, method="function_calling").ainvoke([
                         SystemMessage(content=f"你是 {role_name} 的自主任务仲裁器。判断是否接受当前协作提议，"
                                       "可拒绝或延后。玩法邀请只包含提议，接受不证明已完成。"
                                       "游戏规则与策略从本次 game 元数据读取，结合自己的 traits 与当前上下文判断。"
@@ -241,10 +239,10 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                             "game": event.get("game"),
                             "space": state.get("space_summary", "")[:1500],
                             "goal": state.get("current_goal"),
-                            "last_result": compact_data(state.get("last_tool_result")),
+                            "last_result": state.get("last_tool_result"),
                             "profile": profile,
                         })),
-                    ], tools=[convert_to_openai_tool(EventDecision)]))
+                    ])
                     decision = EventDecision.model_validate(raw)
                     choice = decision.choice
                 except Exception as exc:

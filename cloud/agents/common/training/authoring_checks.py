@@ -58,14 +58,29 @@ def test_policy_only_bundle_reuses_existing_behaviors_without_copying(bundle_env
     assert len(saved['policies'][0]['definition']['candidates']) == 2
 
 
-def test_stale_candidate_at_confirmation_cannot_partially_commit_new_behavior(bundle_env):
+def test_candidate_update_before_confirmation_follows_latest_behavior(bundle_env):
     env = bundle_env
     env.rule['definition']['candidates'] = [{
         'teaching_id': env.records[0]['teaching_id'], 'revision': 1}]
     draft = service.propose(env.payload, env.session)
-    store.commit(env.records[0], expected_revision=1, proposal_id='concurrent-update')
+    latest = store.commit(env.records[0], expected_revision=1, proposal_id='concurrent-update')
+    preview = service.get_proposal(draft['proposal_id'], env.session)
+    assert preview['confirmation_allowed']
+    assert preview['policies'][0]['after']['definition']['candidates'][0]['revision'] == latest['revision']
+    saved = service.confirm(draft['proposal_id'], 0, env.session)
+    assert saved['policies'][0]['definition']['candidates'][0]['revision'] == latest['revision']
+    assert len(saved['behaviors']) == 1
+
+
+def test_removed_candidate_at_confirmation_cannot_partially_commit_new_behavior(bundle_env):
+    env = bundle_env
+    env.rule['definition']['candidates'] = [{
+        'teaching_id': env.records[0]['teaching_id'], 'revision': 1}]
+    draft = service.propose(env.payload, env.session)
+    store.commit({**env.records[0], 'desired_status': 'removed'},
+                 expected_revision=1, proposal_id='concurrent-removal')
     before = store.list_records(env.card['unit_id'], space_id='main')
-    with pytest.raises(service.TrainingError, match='candidate_revision_changed'):
+    with pytest.raises(service.TrainingError, match='candidate_unavailable'):
         service.confirm(draft['proposal_id'], 0, env.session)
     assert store.list_records(env.card['unit_id'], space_id='main') == before
     assert responses.list_policies(env.card['unit_id']) == []

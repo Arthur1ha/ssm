@@ -543,6 +543,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
   };
   const saveDraft = async draft => {
     if (!canEdit) throw new Error('需要管理员操作');
+    if(draft?.workspace_kind==='base')throw new Error('基础状态机由设备声明，请在独立行为中保存编排。');
     const catalog = snapshotValue.current?.catalog;
     if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');
     if (!trainingDefinitionSteps(draft?.definition).length) throw new Error('请先连接行为的状态与动作');

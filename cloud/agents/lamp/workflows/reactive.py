@@ -24,7 +24,6 @@ from cloud.agents.common.emotions import EMOTION_INSTRUCTIONS, REPLY_INSTRUCTION
 from cloud.agents.lamp.prompts import persona_reply_prompt
 from cloud.agents.common.runner import GraphRun
 from cloud.agents.common.messages import observed_tool_messages, reply_messages, role_messages
-from cloud.agents.common.model_context import input_budget, prepare_messages, token_count
 from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.observability import emit_agent_event
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
@@ -244,9 +243,8 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 or getattr(agent, '_peer_game_id', None)):
             return {"status": "blocked", "call": None}
         try:
-            prompt = prepare_messages(_prompt(agent, state), tools=declarations)
-            event(state, "model.request", stage="lamp_reactive", input=prompt,
-                  input_tokens_estimate=token_count(prompt, declarations), input_token_budget=input_budget())
+            prompt = _prompt(agent, state)
+            event(state, "model.request", stage="lamp_reactive", input=prompt)
             response = bound.invoke(prompt)
             if not isinstance(response, AIMessage):
                 raise TypeError("invalid_model_message")
@@ -516,7 +514,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                                    "总结最近桌面空间记录的规律。", context={"records": lines})
             event(state, "model.request", stage="lamp_belief_summary", input=prompt)
             try:
-                answer = model.invoke(prepare_messages(prompt)).content
+                answer = model.invoke(prompt).content
                 agent._belief_summary = str(answer).strip()[:100]
                 event(state, "model.response", stage="lamp_belief_summary",
                       output=agent._belief_summary)

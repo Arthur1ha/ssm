@@ -1,4 +1,4 @@
-"""Versioned Go2 prompt assembly with fixed rules and bounded input data."""
+"""Versioned Go2 prompt assembly with fixed rules and labelled input data."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 PROMPT_VERSION = "go2-runtime-v3"
-DEFAULT_PROMPT_BUDGET_CHARS = 12000
 
 _FIXED_RULES = (
     "你是 Go2 型号的机器狗。固定约束版本 " + PROMPT_VERSION + "。\n"
@@ -52,11 +51,10 @@ def build_prompt(
     tools: str = "",
     device_state: str = "",
     tool_results: Any = "",
-    budget_chars: int = DEFAULT_PROMPT_BUDGET_CHARS,
     memory_sources: Iterable[str] = (),
     tool_version: str = "unknown",
 ) -> PromptBundle:
-    """Render ordered sections; trim optional data before current user input.
+    """Render complete, ordered sections without an input budget.
 
     The fixed system rules and task rules are never trimmed. Caller-supplied
     data is labelled by source and cannot replace the fixed rules.
@@ -72,34 +70,13 @@ def build_prompt(
         ("tool_results", "工具结果（数据）", _as_text(tool_results)),
         ("user_input", "当前用户原话（数据）", _as_text(user_input)),
     ]
-    # Reserve the full envelope, including separators. Tool declarations are
-    # atomic: a half schema is worse than an explicit budget error.
-    active = [(key, label, value) for key, label, value in sections if value]
-    header_size = sum(len(f"【{label}】\n") for _, label, _ in active) + max(0, len(active) - 1) * 2
-    if len(system) + header_size > budget_chars:
-        raise ValueError("Go2 prompt budget is smaller than the fixed rules and section labels")
-    available = budget_chars - len(system) - header_size
-    if len(_as_text(tools)) > available:
-        raise ValueError("Go2 prompt budget cannot fit complete tool declarations")
-    priorities = ("tools", "user_input", "tool_results", "device_state", "memory", "personality")
-    values = {key: value for key, _, value in sections}
-    lengths: dict[str, int] = {}
-    for key in priorities:
-        take = min(len(values[key]), available)
-        lengths[key] = take
-        available -= take
-    rendered = []
-    for key, label, value in sections:
-        if value and lengths[key]:
-            trimmed = value[:lengths[key]]
-            rendered.append(f"【{label}】\n{trimmed}")
+    rendered = [f"【{label}】\n{value}" for _, label, value in sections if value]
     human = "\n\n".join(rendered)
     metadata = {
         "prompt_version": PROMPT_VERSION,
         "task": task,
-        "segment_lengths": {key: lengths[key] for key, _, _ in sections},
+        "segment_lengths": {key: len(value) for key, _, value in sections},
         "memory_sources": tuple(memory_sources),
         "tool_version": tool_version,
-        "truncated_segments": tuple(key for key, _, value in sections if lengths[key] < len(value)),
     }
     return PromptBundle(system, human, metadata)

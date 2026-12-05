@@ -62,3 +62,16 @@
 @media(prefers-reduced-motion:reduce) {
   .composition-node__grip { transition:none; }
 }
+
+/* Editing is visible on every node and branch, matching transition focus cards. */
+.composition-node__handle { gap:8px; cursor:default; }
+.composition-node__drag { display:flex; flex:1; align-items:center; gap:7px; min-width:0; padding:0; border:0; background:transparent; color:var(--color-text-dim)!important; font:inherit; text-align:left; cursor:grab; touch-action:none; }
+.composition-node__drag:active { cursor:grabbing; }
+.composition-node__grip { margin-left:auto; opacity:.6; }
+.composition-node__edit { flex:0 0 auto; padding:2px 6px; border:1px solid var(--color-rule-border); border-radius:4px; background:var(--color-rule-surface); color:var(--color-rule)!important; font:var(--text-caption)/1.4 var(--font-sans); cursor:pointer; }
+.composition-node { cursor:pointer; }
+.composition-node__drag:focus-visible .composition-node__grip { opacity:1; }
+.composition-connection path.composition-connection-hit { stroke:transparent; stroke-width:14px; pointer-events:stroke; cursor:pointer; }
+.composition-branch-label { display:flex; align-items:center; gap:7px; }
+.composition-branch-label > span:first-child { overflow:hidden; text-overflow:ellipsis; }
+.composition-branch-label > span:last-child { flex:0 0 auto; color:var(--color-rule); }

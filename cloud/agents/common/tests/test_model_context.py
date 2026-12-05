@@ -1,18 +1,16 @@
-"""Working-set bounds preserve conversation, execution identity and full storage."""
+"""Model inputs retain complete capability queries and execution receipts."""
 import json
 import time
 from copy import deepcopy
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import BaseModel, Field
 
 from cloud.agents.common.check_fixtures import JsonReplyModel
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.messages import observed_tool_messages, reply_messages, role_messages
-from cloud.agents.common.model_context import ContextBudgetExceeded, prepare_messages, token_count
-from cloud.agents.common.replies import finalize_reply
 from cloud.agents.common.runner import GraphRun, run_role_graph
 from cloud.agents.common.training.model_context import training_view
 from cloud.agents.common.training.tools import ListTraining
@@ -42,92 +40,101 @@ def test_indexes_page_large_teachings_and_exact_detail_remains_retrievable():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('agent_id', ['cloud_orchestrator', 'esp32_desk_led', 'go2'])
-async def test_repeated_queries_do_not_expand_each_roles_model_input(agent_id, tmp_path, monkeypatch):
+async def test_all_capability_queries_reach_each_roles_model_intact(agent_id, tmp_path, monkeypatch):
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
-    view = training_view(snapshot())
+    view = training_view(snapshot(count=0), details=True)
+    view['catalog']['events'] = [
+        {'id': 'vision.hand_gesture', 'available': True,
+         'params_schema': {'properties': {'gesture': {'enum': ['Closed_Fist']}}}},
+        {'id': 'vision.body_posture', 'available': True,
+         'params_schema': {'properties': {'posture': {'enum': ['crouching']}}}},
+    ]
     inputs, executed = [], []
     class Model(JsonReplyModel):
         def bind_tools(self, *_a, **_k): return self
         async def ainvoke(self, messages):
             inputs.append(messages)
-            if len(inputs) <= 8:
+            if len(inputs) <= 11:
                 return AIMessage(content='', tool_calls=[{'name': 'list_training',
-                    'args': {'unit_id': 'go2'}, 'id': 'query_' + str(len(inputs))}])
-            return AIMessage(content='已查到当前教导。')
+                    'args': {'unit_id': 'go2', 'details': True}, 'id': 'query_' + str(len(inputs))}])
+            return AIMessage(content='已查到下蹲和握拳的能力定义。')
     async def execute(name, args, step_id):
         executed.append(step_id)
         return {'result': 'ok', 'result_kind': 'query', **view}
-    current = GraphRun('repeat', 'session', '查看当前教导', time.time() + 60, agent_id=agent_id)
+    current = GraphRun('queries', 'session', '我蹲下你就坐下，我握拳你就站起来',
+                       time.time() + 60, agent_id=agent_id)
     await run_role_graph(current, model=Model(), tool_schemas={'list_training': ListTraining},
         effectful=lambda _: False, build_messages=lambda run: role_messages('以真实事实回应', run.goal),
         execute=execute, checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
         effect_ledger=FileEffectLedger(tmp_path / 'effects'))
-    assert current.status == 'ok' and len(executed) == len(current.steps) == 8
-    assert token_count(inputs[-1]) <= token_count(inputs[1]) + 100
-    assert len([message for message in inputs[-1] if isinstance(message, ToolMessage)]) == 1
+    assert current.status == 'ok' and len(executed) == len(current.steps) == 11
+    for turn, messages in enumerate(inputs):
+        receipts = [message for message in messages if isinstance(message, ToolMessage)]
+        assert len(receipts) == turn
+        for index, receipt in enumerate(receipts, 1):
+            assert receipt.tool_call_id == 'query_' + str(index)
+            assert json.loads(receipt.content)['catalog'] == view['catalog']
 
 
-def test_compaction_keeps_unknown_nested_ids_and_native_pairs_without_changing_receipts():
+def test_large_receipts_and_arguments_keep_every_native_pair_and_original_data():
     steps = [{'step_id': 'physical', 'tool': 'go2_move', 'effectful': True,
         'params': {'direction': 'forward', 'distance_m': 2},
         'result': {'result': 'unknown', 'task_id': 'original-task', 'request_id': 'original-request',
             'run_id': 'original-run', 'tool_results': [{'result': 'unknown', 'task_id': 'child-task'}],
             'raw': 'large detail' * 15000}}]
     steps += [{'step_id': 'query_' + str(i), 'tool': 'read_status', 'effectful': False,
-        'params': {}, 'result': {'result': 'ok', 'result_kind': 'query', 'ts': i, 'raw': 'x' * 30000}}
+        'params': {}, 'result': {'result': 'ok', 'result_kind': 'query', 'raw': 'x' * 30000}}
         for i in range(12)]
+    steps.append({'step_id': 'proposal', 'tool': 'propose_training', 'effectful': True,
+        'params': {'behaviors': [{'definition': {'graph': {'nodes': ['完整图' * 2000]}}}],
+                   'policies': [{'instructions': '完整约定' * 2000}]},
+        'result': {'result': 'error', 'result_kind': 'validation', 'definition': {'steps': ['保留' * 2000]}}})
     original = deepcopy(steps)
     messages = observed_tool_messages(steps)
-    for call, receipt in zip(messages[::2], messages[1::2]):
-        assert call.tool_calls[0]['id'] == receipt.tool_call_id
-    physical = json.loads(next(message.content for message in messages
-        if isinstance(message, ToolMessage) and message.tool_call_id == 'physical'))
-    assert physical['result'] == 'unknown' and physical['task_id'] == 'original-task'
-    assert physical['request_id'] == 'original-request' and physical['run_id'] == 'original-run'
-    assert physical['tool_results'][0]['task_id'] == 'child-task'
-    assert token_count(messages) < 6000 and steps == original
+    assert len(messages) == len(steps) * 2
+    for step, call, receipt in zip(steps, messages[::2], messages[1::2]):
+        assert call.tool_calls[0]['id'] == receipt.tool_call_id == step['step_id']
+        assert call.tool_calls[0]['args'] == step['params']
+        assert json.loads(receipt.content) == step['result']
+    assert steps == original
 
 
-def test_closing_has_same_bounded_pairs_and_preserves_original_request():
-    steps = [{'step_id': str(i), 'tool': 'read_status', 'effectful': False, 'params': {},
-              'result': {'result': 'ok', 'result_kind': 'query', 'raw': 'x' * 20000}}
-             for i in range(30)]
+def test_closing_retains_complete_capability_catalog_and_original_request():
+    catalog = training_view(snapshot(count=0), details=True)['catalog']
+    steps = [{'step_id': str(i), 'tool': 'list_training', 'effectful': False,
+              'params': {'unit_id': 'go2', 'details': True},
+              'result': {'result': 'ok', 'result_kind': 'query', 'catalog': catalog}}
+             for i in range(12)]
     current = GraphRun('closing', 'session', '看到人蹲下，你也坐下，站起时你也站起', time.time() + 60,
         steps=steps, agent_id='go2')
     messages = reply_messages('依据本次事实回应', current)
     assert any(message.content == current.goal for message in messages)
-    assert token_count(messages) < 8000 and len(current.steps) == 30
-
-
-def test_budget_drops_old_dialogue_but_never_the_current_goal_or_fresh_identity(monkeypatch):
-    monkeypatch.setenv('SSM_MODEL_INPUT_TOKENS', '1024')
-    current = HumanMessage(content='记住呀', id='current:user')
-    identity = HumanMessage(name='context', content='当前可信身份尚未确认')
-    messages = [SystemMessage(content='只依据当前事实'), *[
-        message for i in range(8) for message in (
-            HumanMessage(content='旧对话' * 100, id=f'old_{i}:user'),
-            AIMessage(content='旧回答' * 100, id=f'old_{i}:assistant'))], identity, current]
-    projected = prepare_messages(messages, run_id='current')
-    assert current in projected and identity in projected and token_count(projected) <= 1024
-    with pytest.raises(ContextBudgetExceeded):
-        prepare_messages([SystemMessage(content='必要条件' * 4000), current], run_id='current')
+    receipts = [message for message in messages if isinstance(message, ToolMessage)]
+    assert len(receipts) == len(steps)
+    assert all(json.loads(receipt.content)['catalog'] == catalog for receipt in receipts)
 
 
 @pytest.mark.asyncio
-async def test_tool_schemas_count_toward_budget_and_oversized_input_never_dispatches(tmp_path, monkeypatch):
-    monkeypatch.setenv('SSM_MODEL_INPUT_TOKENS', '1024')
+async def test_large_instructions_and_tool_schema_reach_model_without_local_rejection(tmp_path, monkeypatch):
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
+    description = '必需业务约束' * 30000
+    instructions = '必要的当前事实' * 30000
     class LargeTool(BaseModel):
-        value: str = Field(description='必需业务约束' * 3000)
+        value: str = Field(description=description)
+    inputs = []
     class Model(JsonReplyModel):
-        def bind_tools(self, *_a, **_k): return self
-        async def ainvoke(self, _messages): pytest.fail('oversized input must not reach model')
-    current = GraphRun('budget', 'session', '做这个动作', time.time() + 30, agent_id='go2')
+        def bind_tools(self, declarations, **_kwargs):
+            assert declarations[0]['function']['parameters']['properties']['value']['description'] == description
+            return self
+        async def ainvoke(self, messages):
+            inputs.append(messages)
+            return AIMessage(content='已读取完整信息。')
+    async def execute(*_args):
+        pytest.fail('the model chose a direct reply')
+    current = GraphRun('large', 'session', '查看当前信息', time.time() + 30, agent_id='go2')
     await run_role_graph(current, model=Model(), tool_schemas={'large': LargeTool},
-        build_messages=lambda run: role_messages('职责', run.goal),
-        execute=lambda *a: pytest.fail('must not dispatch'),
-        finalize=lambda run: finalize_reply(run, model=None, instructions='回复'),
+        build_messages=lambda run: role_messages(instructions, run.goal), execute=execute,
         checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
         effect_ledger=FileEffectLedger(tmp_path / 'effects'))
-    assert current.status == 'blocked' and not current.steps
-    assert '超过上下文预算' in current.response
+    assert current.status == 'ok' and not current.steps and len(inputs) == 1
+    assert any(instructions in message.content for message in inputs[0])

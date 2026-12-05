@@ -14,6 +14,22 @@ class ResponsePolicyError(ValueError):
         self.code, self.status_code, self.details = code, status_code, details
 
 
+def resolve_policy_references(policy, records):
+    """Project references onto current behaviors without editing policy history.
+
+    The behavior ID is the configured relationship. A candidate revision is
+    the server-resolved version for this snapshot, never a pinned version.
+    Availability and capability checks remain the validator's responsibility.
+    """
+    indexed = records if isinstance(records, dict) else {row['teaching_id']: row for row in records}
+    resolved = deepcopy(policy)
+    for candidate in resolved['definition']['candidates']:
+        record = indexed.get(candidate['teaching_id'])
+        if record and (record['unit_id'], record['space_id']) == (policy['unit_id'], policy['space_id']):
+            candidate['revision'] = record['revision']
+    return resolved
+
+
 def validate_policy_definition(definition, records, catalog):
     definition = ResponseDefinition.model_validate(definition).model_dump()
     trigger = definition['trigger']
@@ -22,8 +38,7 @@ def validate_policy_definition(definition, records, catalog):
         record = indexed.get(candidate['teaching_id'])
         if not record or record.get('desired_status') != 'enabled' or record.get('unit_id') != catalog['unit_id']:
             raise ResponsePolicyError('candidate_unavailable', details=candidate['teaching_id'])
-        if record['revision'] != candidate['revision']:
-            raise ResponsePolicyError('candidate_revision_changed', 409, details=candidate['teaching_id'])
+        candidate['revision'] = record['revision']
         if not capability_matches(record, catalog):
             raise ResponsePolicyError('candidate_capability_changed', 409, details=candidate['teaching_id'])
         behavior = record['definition']

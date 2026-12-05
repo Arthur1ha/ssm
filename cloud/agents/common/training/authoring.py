@@ -13,7 +13,7 @@ from cloud.agents.common.training.models import Definition, Record, TeachingProp
 from cloud.agents.common.training.responses import service as responses
 from cloud.agents.common.training.responses.models import ResponsePolicy
 from cloud.agents.common.training.responses.validation import (
-    ResponsePolicyError, triggers_overlap, validate_policy_definition,
+    ResponsePolicyError, resolve_policy_references, triggers_overlap, validate_policy_definition,
 )
 
 
@@ -151,8 +151,8 @@ def _plan(request, data, catalog, source, now, identities=None):
                     candidate.update(teaching_id=record['teaching_id'], revision=record['revision'])
                 candidates.append(candidate)
             normalized['definition']['candidates'] = candidates
-            # Disabled policies also retain well-formed exact references. They
-            # grant no execution permission until explicitly enabled.
+            # References resolve to the latest staged behavior. Disabled
+            # policies grant no permission until explicitly enabled.
             try:
                 normalized['definition'] = validate_policy_definition(normalized['definition'], staged, catalog)
             except ResponsePolicyError as exc:
@@ -162,7 +162,8 @@ def _plan(request, data, catalog, source, now, identities=None):
         _check_timer_at_commit(after, now)
         staged_policies[identity] = after
         policy_rows.append({'operation': edit['operation'], 'expected_revision': edit['expected_revision'],
-                            'before': deepcopy(current), 'after': after})
+                            'before': resolve_policy_references(current, data['records']) if current else None,
+                            'after': after})
     if len(staged_policies) > 500:
         raise training.TrainingError('response_policy_limit', 409)
     # Compare the final policy set so a bundle may disable one rule and replace
@@ -239,6 +240,7 @@ def preview(proposal, data, catalog):
     cancelled, superseded = bool(proposal.get('cancelled_at')), bool(proposal.get('superseded_by'))
     expired = proposal['expires_at'] <= training._now() and not confirmed
     reasons = []
+    policies = deepcopy(proposal['policies'])
     if not confirmed:
         for inactive, code in ((cancelled, 'proposal_cancelled'), (superseded, 'proposal_superseded'),
                                (expired, 'proposal_expired')):
@@ -246,7 +248,8 @@ def preview(proposal, data, catalog):
                 reasons.append({'code': code})
         if not reasons:
             try:
-                _plan(proposal['request'], data, catalog, proposal['source_text'], training._now(), _identities(proposal))
+                _, policies = _plan(proposal['request'], data, catalog, proposal['source_text'],
+                                    training._now(), _identities(proposal))
             except (training.TrainingError, ResponsePolicyError, ValueError) as exc:
                 reasons.append({'code': getattr(exc, 'code', 'invalid_training_request'),
                                 'details': getattr(exc, 'details', str(exc))})
@@ -255,13 +258,13 @@ def preview(proposal, data, catalog):
         for side in ('before', 'after'):
             if row[side]:
                 row[side].update(training._explain(row[side], catalog))
-    names = [row['after']['name'] for row in [*behaviors, *proposal['policies']]]
+    names = [row['after']['name'] for row in [*behaviors, *policies]]
     status = ('confirmed' if confirmed else 'cancelled' if cancelled else 'superseded' if superseded
               else 'expired' if expired else 'blocked' if reasons else 'pending')
     return {key: deepcopy(proposal[key]) for key in (
         'proposal_id', 'unit_id', 'capability_hash', 'source_kind', 'source_text', 'source_run_id',
         'created_at', 'expires_at', 'request')} | {
-        'expected_revision': 0, 'behaviors': behaviors, 'policies': deepcopy(proposal['policies']),
+        'expected_revision': 0, 'behaviors': behaviors, 'policies': policies,
         'confirmation_allowed': not reasons and not confirmed, 'reasons': reasons,
         'confirmed': confirmed, 'cancelled': cancelled, 'superseded': superseded,
         'superseded_by': proposal.get('superseded_by'), 'expired': expired, 'status': status,

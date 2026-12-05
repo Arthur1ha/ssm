@@ -225,6 +225,8 @@
   font-size: 13px;
 }
 .behavior-trigger .behavior-param { color: var(--behavior-event); }
+.behavior-trigger-mode { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--text-caption,12px); }
+.behavior-trigger-mode select { min-height: 25px; padding: 1px 4px; font-size: 13px; }
 .behavior-transition .behavior-sequence {
   display: flex;
   flex: 0 0 auto;
@@ -463,4 +465,5 @@
 .behavior-run { margin-left: auto; min-height: 28px; padding: 3px 9px; font-size: var(--text-caption,12px); }
 .behavior-run + .behavior-save { margin-left: 0; }
 .behavior-transition-conditions { flex-basis: 100%; max-width: 360px; color: var(--color-text-muted); font-size: var(--text-caption,12px); }
-.behavior-transition-conditions > summary { cursor: pointer; }
+.behavior-transition-conditions .response-conditions { margin-top: 0; padding-top: 6px; }
+.behavior-transition .behavior-add-condition { padding: 3px 5px; color: var(--color-text-muted); font-size: var(--text-caption,12px); }

@@ -47,8 +47,11 @@ def test_timer_reader_uses_valid_current_policy_versions(policy_env, monkeypatch
     policy = timed_policy(policy_env, monkeypatch)
     assert [row['policy_id'] for row in _current_targets() if 'policy_id' in row] == [policy['policy_id']]
     from cloud.agents.common.training import store
-    store.commit(policy_env.records[0], expected_revision=1, proposal_id='behavior-edited')
-    assert not [row for row in _current_targets() if 'policy_id' in row]
+    latest = store.commit(policy_env.records[0], expected_revision=1, proposal_id='behavior-edited')
+    current, = [row for row in _current_targets() if 'policy_id' in row]
+    assert current['definition']['candidates'][0]['revision'] == latest['revision']
+    assert current['revision'] == policy['revision']
+    assert timer_due(current) == timer_due(policy)
 
 
 @pytest.mark.asyncio

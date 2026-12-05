@@ -53,7 +53,7 @@ def test_preparation_preserves_candidates_and_blocks_stale_or_unloaded_facts(rea
 def test_invalid_matched_policy_cannot_fall_back_to_ordinary_reactive_action(ready_response):
     env = ready_response
     records = deepcopy(env.records)
-    records[0]['revision'] += 1
+    records[0]['desired_status'] = 'disabled'
     result = env.prepare(records=records)
     assert result['matched'] is True
     assert result['decision']['choice'] == 'insufficient_information'

@@ -1,6 +1,6 @@
-/* Names and explicit management actions for the same saved teachings. */
-function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onRemove,onRename,onRemoveDraft}) {
-  const [expanded,setExpanded]=React.useState(false);
+/* Device definitions stay separate from the two editable resource types. */
+function TeachingLibrary({training,policies,canEdit=false,target,responseSelection,responseDraftName,activeView='behavior',draftName,onNavigate,onRemove,onRename,onRemoveDraft,onRemoveResponse}) {
+  const [expanded,setExpanded]=React.useState(true);
   const [menu,setMenu]=React.useState(null);
   const [menuPosition,setMenuPosition]=React.useState({left:0,top:0});
   const [renaming,setRenaming]=React.useState(null);
@@ -9,6 +9,8 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
   const [removeError,setRemoveError]=React.useState('');
   const root=React.useRef(null),menuRef=React.useRef(null),renameActive=React.useRef(null),pending=React.useRef(false);
   const contentId=React.useId();
+  const responseActive=activeView==='response';
+  const responses=(policies?.policies || []).filter(item=>item.desired_status!=='removed');
   React.useEffect(()=>{
     if(!menu)return;
     const close=event=>{if(!root.current?.contains(event.target) && !menuRef.current?.contains(event.target))setMenu(null);};
@@ -19,10 +21,11 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
   },[menu]);
   const removeEntry=async(entry,navigation)=>{
     if(!canEdit || pending.current)return;
-    const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft';
+    const key=navigation.kind==='response'?`response:${entry.policy_id || 'draft'}`:entry.teaching_id || navigation.behaviorId || navigation.id || 'draft';
     pending.current=true;setRemoving(key);setRemoveError('');
     try{
-      const result=entry.teaching_id?await (onRemove || training.remove)(entry):await onRemoveDraft?.(navigation);
+      const result=navigation.kind==='response'?await onRemoveResponse(entry.policy_id?entry:null)
+        :entry.teaching_id?await (onRemove || training.remove)(entry):await onRemoveDraft?.(navigation);
       if(result===false)throw new Error('删除失败，请重试');
       setMenu(null);setRenaming(null);
     }catch(error){setRemoveError(error.message || '删除失败，请重试');}
@@ -35,6 +38,35 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
   const proposals=(bundle?.behaviors || []).filter(item=>item.operation!=='remove')
     .map(item=>trainingProposalBehavior(bundle,(item.after || item.before).teaching_id));
   const newProposals=proposals.filter(item=>!records.some(record=>record.teaching_id===item.teaching_id));
+  const toggleMenu=(event,key)=>{
+    const rect=event.currentTarget.getBoundingClientRect();
+    setMenuPosition({left:Math.min(rect.right+6,window.innerWidth-116),top:Math.max(6,Math.min(rect.top,window.innerHeight-82))});
+    setMenu(menu===key?null:key);setRenaming(null);setRemoveError('');
+  };
+  const renderResponse=policy=>{
+    const id=policy?.policy_id,key=`response:${id || 'draft'}`;
+    const selected=responseActive && responseSelection?.policy_id===(id || null);
+    const label=selected?responseDraftName || policy?.name || '新的事件响应':policy?.name || responseDraftName || '新的事件响应';
+    const navigation=id?{kind:'response',id}:{kind:'response',resume:true};
+    return <div key={key} className="teaching-library__row" data-response-library-row={id || 'draft'} aria-busy={removing===key}>
+      <button type="button" data-response-library-item={id || undefined} data-response-library-draft={id?undefined:'true'}
+        className={'teaching-library__entry'+(selected?' is-selected':'')}
+        aria-label={'打开事件响应：'+label} aria-pressed={selected} disabled={removing===key}
+        onClick={()=>{setMenu(null);onNavigate(navigation);}}>
+        <span>{label}</span>{policy && <small>{ResponsePolicies.modes[policy.definition.mode]} · {policy.definition.candidates.length} 个行为{policy.desired_status==='disabled'?' · 已停用':''}</small>}
+      </button>
+      {canEdit && <button type="button" className="teaching-library__more" aria-label={'管理事件响应：'+label}
+        aria-haspopup="menu" aria-expanded={menu===key} disabled={!!removing || policies?.busy}
+        onClick={event=>toggleMenu(event,key)}>…</button>}
+      {menu===key && canEdit && ReactDOM.createPortal(<div ref={menuRef} className="teaching-library__menu" style={menuPosition} role="menu" aria-label={label+'的操作'}
+        onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
+        <button type="button" role="menuitem" onClick={()=>{setMenu(null);onNavigate(navigation);}}>编辑</button>
+        <button type="button" role="menuitem" className="teaching-library__delete" data-response-delete={id || 'draft'}
+          disabled={!!removing || policies?.busy} aria-label={'删除事件响应：'+label}
+          onClick={()=>removeEntry(policy || {},{kind:'response',id})}>删除</button>
+      </div>,document.body)}
+    </div>;
+  };
   const renderEntry=(entry,navigation,{selected=false,draft=false}={})=>{
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft',label=entry.name || '新的行为';
     const finishRename=()=>{
@@ -51,15 +83,11 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
           if(event.key==='Escape'){event.preventDefault();event.stopPropagation();renameActive.current=null;setRenaming(null);}
         }}/>:<button type="button" className={'teaching-library__entry'+(selected?' is-selected':'')}
         data-teaching-library-item={draft?undefined:key} data-teaching-library-draft={draft?'true':undefined}
-        aria-label={'打开教导：'+label} aria-pressed={selected} title={label} disabled={removing===key}
-        onClick={()=>{setMenu(null);setRemoveError('');if(!draft)onNavigate(navigation);}}><span>{label}</span></button>}
+      aria-label={'打开行为：'+label} aria-pressed={selected} title={label} disabled={removing===key}
+        onClick={()=>{setMenu(null);setRemoveError('');onNavigate(draft?{...navigation,resume:true}:navigation);}}><span>{label}</span></button>}
       {canEdit && <button type="button" className="teaching-library__more" aria-label={'管理教导：'+label}
         aria-haspopup="menu" aria-expanded={menu===key} disabled={!!removing}
-        onClick={event=>{
-          const rect=event.currentTarget.getBoundingClientRect();
-          setMenuPosition({left:Math.min(rect.right+6,window.innerWidth-116),top:Math.max(6,Math.min(rect.top,window.innerHeight-82))});
-          setMenu(menu===key?null:key);setRenaming(null);
-        }}>…</button>}
+        onClick={event=>toggleMenu(event,key)}>…</button>}
       {menu===key && canEdit && ReactDOM.createPortal(<div ref={menuRef} className="teaching-library__menu" style={menuPosition} role="menu" aria-label={label+'的操作'}
         onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
         <button type="button" role="menuitem" onClick={()=>{renameActive.current=key;setRenaming(key);setName(label);setMenu(null);}}>重命名</button>
@@ -68,31 +96,42 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
       </div>,document.body)}
     </div>;
   };
-  return <nav ref={root} className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="教导导航">
-    <button type="button" className="teaching-library__toggle" aria-label={expanded?'收起教导导航':'展开教导导航'}
-      aria-expanded={expanded} aria-controls={contentId} title={expanded?'收起教导导航':'展开教导导航'}
+  return <nav ref={root} className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="编排资源">
+    <button type="button" className="teaching-library__toggle" aria-label={expanded?'收起编排资源':'展开编排资源'}
+      aria-expanded={expanded} aria-controls={contentId} title={expanded?'收起编排资源':'展开编排资源'}
       onClick={()=>setExpanded(value=>!value)}>
       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-      {expanded && <span>教导</span>}
+      {expanded && <span>编排资源</span>}
     </button>
     <div id={contentId} className="teaching-library__content" hidden={!expanded}>
-      <button type="button" className={'teaching-library__entry teaching-library__base'+(!target?' is-selected':'')}
-        aria-pressed={!target} onClick={()=>onNavigate({kind:'base'})}>基础状态机</button>
+      <button type="button" className={'teaching-library__entry teaching-library__base'+(!responseActive && !target?' is-selected':'')}
+        aria-pressed={!responseActive && !target} onClick={()=>onNavigate({kind:'base'})}>
+        <span>基础状态机</span></button>
       <div className="teaching-library__list">
-        {!!records.length && <span className="teaching-library__group-label">行为</span>}
+        <section className="teaching-library__group" aria-label="事件响应资源">
+          <span className="teaching-library__group-label">事件响应 <span>{responses.length+(responseSelection && !responseSelection.policy_id?1:0)}</span></span>
+          {responses.map(renderResponse)}
+          {responseSelection && !responseSelection.policy_id && renderResponse(null)}
+          {policies?.error && <p className="teaching-library__error" role="alert">{policies.error}</p>}
+          {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" data-response-library-new
+            onClick={()=>onNavigate({kind:'response',fresh:true})}>＋ 新建事件响应</button>}
+        </section>
+        <section className="teaching-library__group" aria-label="行为资源">
+        <span className="teaching-library__group-label">行为库 <span>{records.length}</span></span>
         {records.map(record=>{
           const proposal=proposals.find(item=>item.teaching_id===record.teaching_id);
-          const pending=!!proposal,selected=target?.teaching_id===record.teaching_id || pending && target?.behavior_id===record.teaching_id;
+          const pending=!!proposal,selected=!responseActive && (target?.teaching_id===record.teaching_id || pending && target?.behavior_id===record.teaching_id);
           const navigation=pending?{kind:'proposal',id:proposal.proposal_id,behaviorId:record.teaching_id}:{kind:'record',id:record.teaching_id};
           return renderEntry({...record,name:selected && draftName?draftName:pending?proposal.after?.name:record.name},navigation,{selected});
         })}
         {newProposals.map(proposal=>renderEntry({name:target?.behavior_id===proposal.teaching_id?draftName || proposal.after?.name:proposal.after?.name},
-          {kind:'proposal',id:proposal.proposal_id,behaviorId:proposal.teaching_id},{selected:target?.behavior_id===proposal.teaching_id}))}
-        {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:true,draft:true})}
+          {kind:'proposal',id:proposal.proposal_id,behaviorId:proposal.teaching_id},{selected:!responseActive && target?.behavior_id===proposal.teaching_id}))}
+        {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:!responseActive,draft:true})}
+        {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
+          onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}>＋ 新建行为</button>}
+        </section>
       </div>
       {removeError && <p className="teaching-library__error" role="alert">{removeError}</p>}
-      {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
-        onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}>＋ 新建行为</button>}
     </div>
   </nav>;
 }

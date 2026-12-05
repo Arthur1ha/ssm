@@ -21,25 +21,26 @@ const ResponseComposition = (() => {
     const bend=x+Math.max(32,(tx-x)*.42);
     const path=Math.abs(y-ty)<1?`M ${x} ${y} H ${tx}`
       :`M ${x} ${y} H ${bend-12} Q ${bend} ${y} ${bend} ${y+(ty>y?12:-12)} V ${ty+(ty>y?-12:12)} Q ${bend} ${ty} ${bend+12} ${ty} H ${tx}`;
-    return {id,source:from.id,target:to.id,path,x:bend+18,y:ty-18,...extra};
+    return {id,source:from.id,target:to.id,path,x:x+18,y:ty-18,...extra};
   }
   function layout(draft,records=[],options={}) {
     const candidates=draft?.definition?.candidates || [],positions=options.positions || {};
+    const fixed=draft?.definition?.mode==='fixed';
     const initialHeight=Math.max(1,candidates.length)*202-48;
     const center=40+initialHeight/2;
     const event=position(rect('event','event',0,center-57,232,114),positions);
     const decision=position(rect('decision','decision',304,center-74,248,148),positions);
-    const nodes=[event,decision],connections=[connect('event-choice',event,decision)];
+    const nodes=fixed?[event]:[event,decision],connections=fixed?[]:[connect('event-choice',event,decision)];
     const graph=box(options.graphBounds);
     let nextY=40,frame=null,graphOrigin={x:0,y:0};
     candidates.forEach((candidate,index)=>{
       const record=records.find(item=>item.teaching_id===candidate.teaching_id);
-      const node=position(rect(candidateKey(candidate,index),'candidate',800,nextY,288,154,
+      const node=position(rect(candidateKey(candidate,index),'candidate',fixed?480:800,nextY,288,154,
         {index,teachingId:candidate.teaching_id,record}),positions);
       const expanded=!!candidate.teaching_id && options.expandedTeachingId===candidate.teaching_id;
       node.expanded=expanded;
       nodes.push(node);
-      connections.push(connect(`branch-${node.id}`,decision,node,{index}));
+      connections.push(connect(`branch-${node.id}`,fixed?event:decision,node,{index}));
       nextY=Math.max(nextY+202,node.y+node.height+48);
       if(expanded){
         frame={id:`frame:${candidate.teaching_id}`,x:node.x-20,y:node.y+node.height+26,
@@ -50,12 +51,12 @@ const ResponseComposition = (() => {
         nextY=Math.max(nextY,frame.y+frame.height+48);
       }
     });
-    const add=position(rect('add','add',800,candidates.length?nextY:40,288,candidates.length?52:116),positions);
-    nodes.push(add);
-    if(!candidates.length)connections.push(connect('empty-branch',decision,add,{kind:'empty'}));
+    const add=position(rect('add','add',fixed?480:800,candidates.length?nextY:40,288,candidates.length?52:116),positions);
+    if(!fixed || !candidates.length)nodes.push(add);
+    if(!candidates.length)connections.push(connect('empty-branch',fixed?event:decision,add,{kind:'empty'}));
     const outcome=position(rect('outcome','outcome',decision.x,decision.y+decision.height+96,248,62),positions);
-    nodes.push(outcome);
-    connections.push({id:'choice-outcome',source:decision.id,target:outcome.id,kind:'outcome',
+    if(!fixed)nodes.push(outcome);
+    if(!fixed)connections.push({id:'choice-outcome',source:decision.id,target:outcome.id,kind:'outcome',
       path:`M ${decision.x+decision.width/2} ${decision.y+decision.height} V ${outcome.y}`});
     const extents=[...nodes,...(frame?[frame]:[])];
     return {nodes,connections,bounds:union(extents),graphOrigin,frame};
@@ -74,6 +75,7 @@ const ResponseComposition = (() => {
     return text || (mode==='conditions'?'满足条件时':'适合此刻时');
   }
   function actionNames(record,catalog) {
+    if(record?.definition?.graph)return [`完整行为 · ${record.definition.graph.nodes.length} 个状态 · ${record.definition.graph.transitions.length} 条转换`];
     return (record?.definition?.steps || []).map(step=>{
       const edge=catalog?.transitions?.find(item=>step.transition_ids?.includes(item.id));
       return edge?catalog?.presentation?.actions?.[edge.action] || edge.destination_label || edge.action:'能力待同步';

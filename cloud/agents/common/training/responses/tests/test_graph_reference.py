@@ -69,7 +69,7 @@ def test_editing_start_event_does_not_rewrite_behavior_or_its_internal_transitio
     assert changed['definition']['candidates'] == saved['definition']['candidates']
 
 
-def test_graph_rule_checks_entry_state_loading_and_exact_behavior_revision(graph_env):
+def test_graph_rule_checks_entry_state_and_loading_of_latest_behavior(graph_env):
     env = graph_env
     policy = service.save(env.payload, env.session)['policy']
     records = deepcopy(env.records)
@@ -81,4 +81,9 @@ def test_graph_rule_checks_entry_state_loading_and_exact_behavior_revision(graph
     assert response['decision']['choice'] == 'insufficient_information'
     records[0]['revision'] += 1
     response = prepare_response(env.event, [policy], records, env.catalog, env.facts, now=time.time())
-    assert response['matched'] and response['decision']['reason'] == 'candidate_revision_changed'
+    assert response['matched'] and response['decision']['reason'] == 'response_no_available_behavior'
+    assert response['unavailable'][0]['reasons'][0]['code'] == 'awaiting_load'
+    records[0]['loaded_revision'] = records[0]['revision']
+    response = prepare_response(env.event, [policy], records, env.catalog, env.facts, now=time.time())
+    assert response['candidates'][0]['revision'] == records[0]['revision']
+    assert response['policy']['definition']['candidates'][0]['revision'] == records[0]['revision']

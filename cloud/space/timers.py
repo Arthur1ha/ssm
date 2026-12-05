@@ -37,7 +37,7 @@ def _current_targets():
                     or policy['capability_hash'] != catalog['hash']):
                 continue
             try:
-                validate_policy_definition(policy['definition'], teachings, catalog)
+                policy['definition'] = validate_policy_definition(policy['definition'], teachings, catalog)
             except ValueError:
                 continue
             records.append(policy)
