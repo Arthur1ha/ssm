@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const {webcrypto} = require('node:crypto');
 const source = fs.readFileSync('app/src/CommandBus.js', 'utf8');
 const definition = {origins:['user_delegated','agent_autonomous'],
-  trigger:{event_id:'vision.owner_recognized',where:{recognized:true}},
+  graph:null,
   steps:[{transition_ids:['hello'],defaults:{}},{transition_ids:['dance'],defaults:{}}]};
 
 async function check(unitId, runId, failFirst) {

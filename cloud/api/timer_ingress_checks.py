@@ -71,7 +71,7 @@ async def test_running_server_clock_delivers_once_without_a_browser(monkeypatch,
         directory=tmp_path, goal_revision=lambda: 7, poll_interval=.05)
     runtime.start()
     anchor = time.time()
-    records.append({'unit_id': 'lamp', 'space_id': 'main', 'teaching_id': 'confirmed-timer',
+    records.append({'unit_id': 'lamp', 'space_id': 'main', 'policy_id': 'confirmed-timer',
         'revision': 1, 'desired_status': 'enabled', 'updated_at': anchor,
         'definition': {'trigger': {'event_id': 'system.timer', 'where': {
             'kind': 'delay', 'minutes': .005, 'timezone': 'Asia/Shanghai'}}}})
@@ -83,7 +83,7 @@ async def test_running_server_clock_delivers_once_without_a_browser(monkeypatch,
         lamp.push_training_event.assert_called_once()
         event = lamp.push_training_event.call_args.args[0]
         assert event['due_at'] == anchor + .3
-        assert event['target_unit_id'] == 'lamp' and event['teaching_revision'] == 1
+        assert event['target_unit_id'] == 'lamp' and event['response_policy_revision'] == 1
         assert event['ts'] <= time.time() < event['deadline']
         go2.assert_not_awaited()
     finally:

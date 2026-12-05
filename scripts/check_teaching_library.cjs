@@ -10,8 +10,8 @@ const training={records:[
   {teaching_id:'greeting',name:'看到人起立并打招呼',desired_status:'enabled',revision:3,updated_at:2},
   {teaching_id:'paused',name:'备用问候',desired_status:'disabled',revision:2},
   {teaching_id:'removed',name:'删除教导',desired_status:'removed'}],
-  proposals:[{proposal_id:'draft',teaching_id:'new',after:{name:'新教导'},created_at:20},
-    {proposal_id:'other',teaching_id:'other',after:{name:'其他待确认内容'}}]};
+  proposals:[{proposal_id:'draft',behaviors:[{key:'new',operation:'create',expected_revision:0,after:{teaching_id:'new',name:'新行为'}}],policies:[],created_at:20},
+    {proposal_id:'other',behaviors:[{key:'other',operation:'create',expected_revision:0,after:{teaching_id:'other',name:'其他待确认内容'}}],policies:[]}]};
 const render=props=>renderToStaticMarkup(React.createElement(context.window.TeachingLibrary,{
   training,canEdit:true,onNavigate(){},...props}));
 const markup=render({target:{teaching_id:'greeting'}});
@@ -31,8 +31,13 @@ assert(markup.includes(`id="${contentId}" class="teaching-library__content" hidd
 for(const noise of ['<input','<select','待确认','等待加载','停用</','启用</','教导列表','__summary','__meta','__scrim','__footer'])
   assert(!markup.includes(noise),'Navigation must not include '+noise);
 assert(!markup.includes('其他待确认内容'),'Only the current new draft belongs beside the saved names');
-const proposal=render({target:{proposal_id:'draft'}});
-assert(proposal.includes('新教导')&&!proposal.includes('其他待确认内容'));
+const proposal=render({target:{proposal_id:'draft',behavior_id:'new'}});
+assert(proposal.includes('新行为')&&!proposal.includes('其他待确认内容'));
+training.proposals[0].behaviors.push({key:'wave',operation:'create',expected_revision:0,after:{teaching_id:'wave',name:'挥手'}});
+const combined=render({target:{proposal_id:'draft',behavior_id:'wave'},draftName:'新的挥手'});
+assert(combined.includes('data-teaching-library-item="new"')&&combined.includes('data-teaching-library-item="wave"'),
+  'Every behavior in the same teaching bundle has its own navigation identity');
+assert(combined.includes('新的挥手')&&!combined.includes('已有教导'),'Only the selected behavior takes the current draft name');
 const draft=render({target:{draft:true},draftName:'新的问候动作'});
 assert(draft.includes('新的问候动作')&&draft.includes('data-teaching-library-draft="true"'));
 const visitor=render({canEdit:false});

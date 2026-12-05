@@ -38,15 +38,21 @@ def lamp_training(monkeypatch, tmp_path):
 def test_natural_language_proposal_rejects_dark_or_partial_steady_defaults(lamp_training, defaults):
     env = lamp_training
     with pytest.raises(service.TrainingError):
-        service.propose(env.request(defaults), env.session)
+        request = env.request(defaults)
+        service.propose({'unit_id': request['unit_id'], 'capability_hash': request['capability_hash'],
+            'behaviors': [{'key': 'behavior', **{key: value for key, value in request.items()
+                if key not in {'unit_id', 'capability_hash'}}}]}, env.session)
     assert store.list_records(env.card['unit_id'], space_id='main') == []
     assert service.snapshot(env.card['unit_id'], env.session)['proposals'] == []
 
 
 def test_complete_saved_rgb_accepts_single_channel_override_then_validates_final_color(lamp_training):
     env = lamp_training
-    proposal = service.propose(env.request({'r': 0, 'g': 1, 'b': 0, 'brightness': 50}), env.session)
-    record = service.confirm(proposal['proposal_id'], 0, env.session)
+    request = env.request({'r': 0, 'g': 1, 'b': 0, 'brightness': 50})
+    proposal = service.propose({'unit_id': request['unit_id'], 'capability_hash': request['capability_hash'],
+        'behaviors': [{'key': 'behavior', **{key: value for key, value in request.items()
+            if key not in {'unit_id', 'capability_hash'}}}]}, env.session)
+    record = service.confirm(proposal['proposal_id'], 0, env.session)['behaviors'][0]
     original = deepcopy(record)
     resolved = policy.step_parameters(record, env.catalog, 0, {'r': 20})
     assert resolved['action'] == 'SET_STEADY'

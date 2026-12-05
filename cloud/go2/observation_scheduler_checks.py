@@ -1,6 +1,7 @@
 """Teaching-camera scheduling against simulated fresh frames and rule storage."""
 
 import asyncio
+from hashlib import sha256
 from copy import deepcopy
 from dataclasses import replace
 import math
@@ -24,6 +25,7 @@ def scheduled(listener, monkeypatch, tmp_path):
     records = events.list_records('go2')
     template = deepcopy(records[0])
     records.clear()
+    adapter._test_policies.clear()
     clock = SimpleNamespace(now=100.0)
     # Replace this module's clock reference, never asyncio's monotonic clock.
     clock_source = SimpleNamespace(time=time.time, monotonic=lambda: clock.now)
@@ -62,10 +64,15 @@ def scheduled(listener, monkeypatch, tmp_path):
 
     def add(target):
         record = deepcopy(template)
-        record.update(teaching_id=target, name='看到' + target + '就挥手')
-        record['definition']['trigger'] = {
-            'event_id': 'vision.target_presence', 'where': {'target': target, 'detected': True}}
+        record.update(teaching_id='target_' + sha256(target.encode()).hexdigest()[:12], name='看到' + target + '就挥手')
         records.append(record)
+        from cloud.agents.common.training.check_fixtures import person_greeting_fixture
+        response = deepcopy(person_greeting_fixture()['policies'][0])
+        response['policy_id'] = 'policy-' + record['teaching_id']
+        response['definition']['trigger'] = {'event_id': 'vision.target_presence',
+            'where': {'target': target, 'detected': True}}
+        response['definition']['candidates'][0]['teaching_id'] = record['teaching_id']
+        adapter._test_policies.append(response)
         return record
 
     counter = 0
@@ -218,7 +225,7 @@ def stale_target_context(f):
     worker._presence = True
     worker._visible_latched = True
     worker._frame_ts = time.time() - 6
-    context = replace(worker._context, trigger_ref='书本', trigger_revision=1,
+    context = replace(worker._context, response_policy_id=worker.signature[0][0], response_policy_revision=1,
                       trigger_mode_epoch=worker._generation,
                       goal_revision=get_goal_registry().current()['revision'],
                       expires_at=math.ceil(time.time() + 30), training_run_id='original-run')

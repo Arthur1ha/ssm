@@ -29,7 +29,8 @@ class StorageError(ValueError):
 def _path(unit_id, space_id):
     _IDENTIFIER.validate_python(unit_id)
     _IDENTIFIER.validate_python(space_id)
-    return Path(os.environ.get('SSM_TRAINING_DIR', str(_ROOT))) / space_id / f'{unit_id}.json'
+    # A new authoring generation never loads or mutates retired teaching files.
+    return Path(os.environ.get('SSM_TRAINING_DIR', str(_ROOT))) / 'v3' / space_id / f'{unit_id}.json'
 
 
 @lru_cache(maxsize=8)
@@ -114,6 +115,10 @@ def commit_locked(data: dict, record: dict, *, expected_revision: int, proposal_
     if type(expected_revision) is not int or expected_revision < 0:
         raise ValueError('invalid expected_revision')
     validated = Record.model_validate(record).model_dump()
+    definition = validated['definition']
+    if (definition.get('reusable') is not True or any(definition.get(key) is not None
+            for key in ('trigger', 'situation', 'emotion', 'cooldown_s'))):
+        raise ValueError('behavior_start_requires_response_policy')
     if (validated['unit_id'], validated['space_id']) != (data['unit_id'], data['space_id']):
         raise ValueError('partition_identity_mismatch')
     previous = data['confirmed_proposals'].get(proposal_id)
@@ -177,7 +182,7 @@ def clear_partition(unit_id: str, *, space_id: str) -> dict:
 
 def partition_units(*, space_id: str) -> list[str]:
     _IDENTIFIER.validate_python(space_id)
-    directory = Path(os.environ.get('SSM_TRAINING_DIR', str(_ROOT))) / space_id
+    directory = Path(os.environ.get('SSM_TRAINING_DIR', str(_ROOT))) / 'v3' / space_id
     units = []
     for path in directory.glob('*.json'):
         units.append(_IDENTIFIER.validate_python(path.stem))

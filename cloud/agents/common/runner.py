@@ -33,6 +33,7 @@ from cloud.agents.common.effects import FileEffectLedger, use_effect
 from cloud.agents.common.emotions import EmotionModel, EMOTION_INSTRUCTIONS
 from cloud.agents.common.conversation import dialogue_turn, legacy_dialogue, trim_dialogue, with_dialogue
 from cloud.agents.common.messages import context_message, observed_tool_messages
+from cloud.agents.common.model_context import ContextBudgetExceeded, input_budget, prepare_messages, token_count
 from cloud.agents.common.outcomes import completed_status, outcome_summary
 from cloud.agents.common.tool_results import SUCCESS, UNCERTAIN, prior_tool_step, task_result
 from cloud.observability import emit_agent_event
@@ -276,18 +277,27 @@ async def run_role_graph(
         if outcomes["recovered_attempts"]:
             messages.append(context_message({"outcomes": outcomes}))
         used = {name for name in once_per_run_tools if prior_tool_step(current.steps, name)}
-        # A once-only tool may stay unavailable longer than the ordinary eight
-        # receipts. Keep its original evidence available, with original IDs.
+        # Keep every effect/unknown identity, even after many queries. Only the
+        # model projection is compacted; checkpoints and ledgers stay complete.
         messages.extend(observed_tool_messages(step for index, step in enumerate(current.steps)
             if step.get("dispatch_status") == "observed"
-            and (index >= len(current.steps) - 8 or step.get("tool") in used)))
+            and (index >= len(current.steps) - 8 or step.get("tool") in used
+                 or step.get('effectful') is not False
+                 or (step.get('result') or {}).get('result') not in SUCCESS)))
+        available_tools = [tool for tool in tools if tool["function"]["name"] not in used]
         planner = (bind_model([tool for tool in tools if tool["function"]["name"] not in used])
                    if used else bound_model)
         if used:
             messages.append(context_message({"unavailable_tools": sorted(used),
                 "reason": "本次运行已执行过这些一次性操作；沿用原回执，不重复执行。"}))
         messages.insert(0, response_policy)
-        emit("model.request", turn=turns, input=messages)
+        try:
+            messages = prepare_messages(messages, tools=available_tools, run_id=current.run_id)
+        except ContextBudgetExceeded:
+            current.status, current.response = "blocked", "本次所需信息超过上下文预算，未继续派发操作；已有回执仍保留。"
+            return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
+        emit("model.request", turn=turns, input=messages,
+             input_tokens_estimate=token_count(messages, available_tools), input_token_budget=input_budget())
         started = time.monotonic()
         try:
             response = await asyncio.wait_for(planner.ainvoke(messages),
@@ -312,10 +322,12 @@ async def run_role_graph(
             emit("model.empty_retry", turn=turns)
             started = time.monotonic()
             try:
-                response = await asyncio.wait_for(planner.ainvoke(messages + [SystemMessage(
+                retry_messages = prepare_messages(messages + [SystemMessage(
                     content="上一轮没有返回内容或工具调用。请依据已有结果回答；"
                             "目标尚未完成时才调用必要工具，不重复已成功的动作。"
-                )]), timeout=max(0.1, current.deadline - time.time()))
+                )], tools=available_tools, run_id=current.run_id)
+                response = await asyncio.wait_for(planner.ainvoke(retry_messages),
+                    timeout=max(0.1, current.deadline - time.time()))
             except Exception as exc:
                 emit("model.error", turn=turns, error=type(exc).__name__, message=str(exc))
             else:
@@ -469,6 +481,10 @@ async def run_role_graph(
             try:
                 args = declaration.model_validate(args).model_dump(exclude_none=True)
             except ValidationError as exc:
+                if expression:
+                    # The server prepared this exact saved reference. A model
+                    # repair must not substitute another behavior or version.
+                    return stop("rejected", "表达动作参数无效，未执行新动作。")
                 # This call never reached an executor or reserved an effect.
                 # Feed the schema error back through the original Graph so the
                 # model can repair it without repeating any completed action.

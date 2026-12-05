@@ -176,15 +176,17 @@ async def test_event_proposal_retry_preserves_trigger_and_can_repair_parameters(
     from cloud.agents.common.training import tools
     definition = {'steps': [{'transition_ids': ['tr_sit'], 'conditions': [],
                              'defaults': {'unsupported_count': 2}}],
-                  'origins': ['agent_autonomous'], 'cooldown_s': None,
-                  'trigger': {'event_id': 'vision.owner_recognized',
-                              'where': {'recognized': True}}}
-    original = {'operation': 'create', 'unit_id': 'go2', 'name': '看到主人就坐下',
-                'effect_text': '确认主人后自动坐下', 'definition': definition}
+                  'origins': ['agent_autonomous']}
+    original = {'unit_id': 'go2', 'behaviors': [{'key': 'sit', 'operation': 'create',
+        'expected_revision': 0, 'name': '坐下', 'definition': definition}],
+        'policies': [{'operation': 'create', 'expected_revision': 0, 'name': '看到主人就坐下',
+            'definition': {'trigger': {'event_id': 'vision.owner_recognized',
+                'where': {'recognized': True}}, 'mode': 'fixed',
+                'candidates': [{'behavior_key': 'sit'}]}}]}
     dropped = deepcopy(original)
-    dropped['definition']['trigger'] = None
+    dropped['policies'][0]['definition']['trigger']['where']['recognized'] = False
     fixed = deepcopy(original)
-    fixed['definition']['steps'][0]['defaults'] = {}
+    fixed['behaviors'][0]['definition']['steps'][0]['defaults'] = {}
     replies = [AIMessage(content='', tool_calls=[{'name': 'propose_training',
         'id': 'attempt-' + str(index), 'args': args}]) for index, args in enumerate((original, dropped, fixed))]
     model = ScriptedModel([*replies, AIMessage(content='草案已准备，请确认。')])
@@ -203,7 +205,7 @@ async def test_event_proposal_retry_preserves_trigger_and_can_repair_parameters(
     context = ExecutionContext('retry-session', 'admin', True, expires_at=int(time.time())+60)
     result = await go2_graph.run_go2_loop('retry-session', '以后认出主人就坐下', context=context)
     assert len(posts) == 2, result
-    assert posts[-1]['definition']['trigger'] == fixed['definition']['trigger']
+    assert posts[-1]['policies'][0]['definition']['trigger'] == fixed['policies'][0]['definition']['trigger']
     results = [step['result'] for step in result['tool_results']]
     assert results[0]['details']['details'] == 'unsupported action parameter'
     assert results[1]['error'].startswith('event_trigger_changed_on_retry')
@@ -313,37 +315,79 @@ def entry(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('reply', ['旧目标已完成。', '{invalid reply format}'])
+async def test_goal_replaced_during_closing_cannot_publish_old_reply(entry, monkeypatch, reply):
+    from cloud.space.user_goals import get_goal_registry
+    registry = get_goal_registry()
+    revision = registry.advance('late-session', 'old-goal')
+
+    class LateModel(ScriptedModel):
+        async def ainvoke(self, messages):
+            registry.advance('late-session', 'new-goal')
+            return AIMessage(content=reply)
+
+    monkeypatch.setattr(go2_graph, 'get_text_llm', lambda: LateModel([]))
+    monkeypatch.setattr('cloud.go2.mode.free_explore.drive.resume_after_user', lambda: None)
+    async def execute(*_a, **_k):
+        return {'result': 'ok', 'connected': False}
+    monkeypatch.setattr(go2_graph, 'execute_tool', execute)
+    context = ExecutionContext('late-session', 'visitor', False, goal_revision=revision,
+                               expires_at=time.time() + 60)
+    result = await go2_graph.run_go2_loop(context.session_id, '查询连接', context=context,
+        skill_id='go2_status', params={}, run_id='old-goal')
+    assert result['result'] == 'cancelled' and not result['response']
+    assert not any(kind in {'agent_reply', 'reply_error'} for kind, _ in entry)
+
+
+@pytest.mark.asyncio
+async def test_final_reply_is_bound_to_its_user_goal(entry, monkeypatch):
+    from cloud.space.user_goals import get_goal_registry
+    revision = get_goal_registry().advance('bound-session', 'current-goal')
+    model = ScriptedModel([AIMessage(content='当前连接查询已返回。')])
+    monkeypatch.setattr(go2_graph, 'get_text_llm', lambda: model)
+    monkeypatch.setattr('cloud.go2.mode.free_explore.drive.resume_after_user', lambda: None)
+    async def execute(*_a, **_k):
+        return {'result': 'ok', 'connected': False}
+    monkeypatch.setattr(go2_graph, 'execute_tool', execute)
+    context = ExecutionContext('bound-session', 'visitor', False, goal_revision=revision,
+                               expires_at=time.time() + 60)
+    await go2_graph.run_go2_loop(context.session_id, '查询连接', context=context,
+        skill_id='go2_status', params={}, run_id='current-goal')
+    reply, = [fields for kind, fields in entry if kind == 'agent_reply']
+    assert reply['goal_revision'] == revision
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('pending', [True, False])
 async def test_rule_revisions_use_existing_graph_and_preserve_rule_reference(entry, monkeypatch, pending):
     """An arbitrary follow-up revises its selected draft/rule through native tools."""
     from cloud.agents.common.training import tools as training_tools
 
     definition = {'steps': [{'transition_ids': ['tr_greeting'], 'conditions': [], 'defaults': {}}],
-                  'origins': ['user_delegated'], 'cooldown_s': 45, 'trigger': None}
+                  'origins': ['user_delegated']}
     record = {'teaching_id': 'rule_greeting', 'revision': 4,
-              'definition': {**definition, 'cooldown_s': 20}, 'name': '挥手后间隔20秒'}
-    previous = {'proposal_id': 'draft_greeting', 'operation': 'create',
-                'teaching_id': 'draft_rule', 'expected_revision': 0,
-                'confirmed': False, 'after': {'definition': definition}}
+              'definition': definition, 'name': '挥手'}
+    previous = {'proposal_id': 'draft_greeting', 'confirmed': False,
+                'behaviors': [{'after': {'definition': definition}}]}
     snapshot = {'catalog': {'hash': 'a' * 64, 'transitions': [
         {'id': 'tr_greeting', 'src': 'standing', 'dst': 'greeting'}]},
-        'records': [] if pending else [record],
+        'behaviors': [] if pending else [record],
         'proposals': [previous] if pending else []}
     selection = {'unit_id': 'go2', 'transition_id': 'tr_greeting',
                  **({'proposal_id': 'draft_greeting'} if pending else {'teaching_id': 'rule_greeting'})}
-    args = {'operation': 'create' if pending else 'update', 'unit_id': 'go2',
-            'name': '挥手后间隔45秒', 'effect_text': '每次挥手结束后，隔45秒才会再次挥手。',
-            'definition': definition}
+    edit = {'key': 'greeting', 'operation': 'create' if pending else 'update',
+            'expected_revision': 0 if pending else 4, 'name': '招呼', 'definition': definition}
+    args = {'unit_id': 'go2', 'behaviors': [edit], 'policies': []}
     if pending:
         args['supersedes_proposal_id'] = 'draft_greeting'
     else:
-        args.update(teaching_id='rule_greeting', base_revision=4)
+        edit['teaching_id'] = 'rule_greeting'
     model = ScriptedModel([
         AIMessage(content='', tool_calls=[{'name': 'list_training',
             'args': {'unit_id': 'go2'}, 'id': 'read-rule'}]),
         AIMessage(content='', tool_calls=[{'name': 'propose_training',
             'args': args, 'id': 'revise-rule'}]),
-        AIMessage(content='按你补充的间隔改好了，请看卡片。'),
+        AIMessage(content='名字草案改好了，请确认。'),
     ])
     monkeypatch.setattr(go2_graph, 'get_text_llm', lambda: model)
     monkeypatch.setattr(go2_graph, 'runtime_for', lambda _: None)
@@ -353,7 +397,7 @@ async def test_rule_revisions_use_existing_graph_and_preserve_rule_reference(ent
         calls.append((method, path, payload, context))
         if method == 'GET':
             return snapshot
-        return {'proposal_id': 'draft_revised', 'summaryText': payload['name'],
+        return {'proposal_id': 'draft_revised', 'summaryText': payload['behaviors'][0]['name'],
                 'confirmed': False}
 
     async def no_device(*_args, **_kwargs):
@@ -362,7 +406,7 @@ async def test_rule_revisions_use_existing_graph_and_preserve_rule_reference(ent
     monkeypatch.setattr(training_tools, 'internal_api_call', api)
     monkeypatch.setattr(go2_graph, 'execute_tool', no_device)
     context = ExecutionContext('rule-session', 'admin', True, expires_at=int(time.time() + 60))
-    result = await go2_graph.run_go2_loop('rule-session', '刚才那条间隔用四十五秒',
+    result = await go2_graph.run_go2_loop('rule-session', '刚才那条名字改成招呼',
         context=context, run_id='rule-followup', selection=selection)
     assert result['result'] == 'ok'
     assert result['tool_results'][-1]['result']['proposal_id'] == 'draft_revised'
@@ -370,19 +414,20 @@ async def test_rule_revisions_use_existing_graph_and_preserve_rule_reference(ent
     assert len(writes) == 1
     method, path, payload, trusted = writes[0]
     assert path == '/api/training/proposals'
-    assert payload['name'] == '挥手后间隔45秒'
-    assert payload['effect_text'] == args['effect_text']
-    assert payload['definition']['cooldown_s'] == 45
-    assert trusted['source_text'] == '刚才那条间隔用四十五秒'
+    assert payload['behaviors'][0]['name'] == '招呼'
+    from cloud.agents.common.training.models import Step
+    assert payload['behaviors'][0]['definition']['steps'] == [
+        Step.model_validate(step).model_dump() for step in definition['steps']]
+    assert trusted['source_text'] == '刚才那条名字改成招呼'
     assert trusted['selection'] == selection
     if pending:
         assert payload['supersedes_proposal_id'] == 'draft_greeting'
-        assert payload['operation'] == 'create'
-        assert payload['expected_revision'] == 0
+        assert payload['behaviors'][0]['operation'] == 'create'
+        assert payload['behaviors'][0]['expected_revision'] == 0
     else:
-        assert payload['teaching_id'] == 'rule_greeting'
-        assert payload['operation'] == 'update'
-        assert payload['expected_revision'] == 4
+        assert payload['behaviors'][0]['teaching_id'] == 'rule_greeting'
+        assert payload['behaviors'][0]['operation'] == 'update'
+        assert payload['behaviors'][0]['expected_revision'] == 4
     assert any(message.name == 'context'
                and json.loads(message.content.split('\n', 1)[1]).get('training_selection') == selection
                for message in model.inputs[0])
@@ -564,7 +609,7 @@ async def test_measured_move_reply_uses_persona_and_keeps_actual_distance(entry,
     '我往前走了约1.76米，还没到你说的2米呢。后面迈不动了，我已经停稳啦。',
     '汪，目标是2米，只走了176厘米就走不动了，现在已经停下啦。',
 ])
-async def test_partial_movement_keeps_receipt_and_natural_persona(entry, monkeypatch, persona_reply):
+async def test_partial_movement_keeps_authoritative_receipt(entry, monkeypatch, persona_reply):
     model = ScriptedModel([
         AIMessage(content='', tool_calls=[{'name': 'go2_move',
             'args': {'direction': 'forward', 'distance_m': 2.}, 'id': 'move-partial'}]),
@@ -580,10 +625,10 @@ async def test_partial_movement_keeps_receipt_and_natural_persona(entry, monkeyp
     context = ExecutionContext('partial-reply', 'visitor', False, expires_at=time.time()+60)
     result = await go2_graph.run_go2_loop('partial-reply', '前进两米', context=context, run_id='partial-reply')
     assert result['result'] == 'blocked'
-    assert result['response'] == persona_reply
+    assert result['response'] == message
     assert result['tool_results'][0]['result']['distance_m'] == 1.761
     assert len(model.inputs) == 2
-    assert go2_graph.get_store().get('partial-reply', 'partial-reply').reply_source == 'decision_model'
+    assert go2_graph.get_store().get('partial-reply', 'partial-reply').reply_source == 'runtime'
 
 
 @pytest.mark.asyncio

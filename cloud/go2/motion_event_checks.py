@@ -19,8 +19,9 @@ def motion(listener, monkeypatch):
     robot._odom_session_id = 'camera'
     goals = SimpleNamespace(current=lambda: {'revision': 7}, is_current=lambda value: value == 7)
     monkeypatch.setattr(events, 'get_goal_registry', lambda: goals)
+    monkeypatch.setattr('cloud.space.user_goals.get_goal_registry', lambda: goals)
     records = events.list_records('go2')
-    records[0]['definition']['trigger'] = {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Thumb_Up'}}
+    adapter._test_policies[0]['definition']['trigger'] = {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Thumb_Up'}}
     return adapter, calls, records, snapshot
 
 
@@ -49,7 +50,7 @@ async def test_motion_uses_original_graph_and_exact_predicate(motion):
     adapter, calls, _, _ = motion
     adapter.on_motion_frame(sample())
     await drain(adapter)
-    assert len(calls) == 1
+    assert len(calls) == 1, [(worker.last_result, worker.last_trigger) for worker in adapter._motion_listeners]
     context = calls[0][2]
     assert context.goal_revision == 7 and context.actor == 'visitor'
     assert context.trigger_observation_id == 'vision.hand_gesture'
@@ -123,9 +124,12 @@ async def test_same_capture_reaches_both_independent_motion_graphs(motion, postu
     adapter, calls, records, _ = motion
     body_record = deepcopy(records[0])
     body_record['teaching_id'] = 'body-teaching'
-    body_record['definition']['trigger'] = {
-        'event_id': 'vision.body_posture', 'where': {'posture': 'standing'}}
     records.append(body_record)
+    response = deepcopy(adapter._test_policies[0])
+    response['policy_id'] = 'body-policy'
+    response['definition']['trigger'] = {'event_id': 'vision.body_posture', 'where': {'posture': 'standing'}}
+    response['definition']['candidates'][0]['teaching_id'] = body_record['teaching_id']
+    adapter._test_policies.append(response)
     hand, body = sample(), posture_sample()
     for frame in ((body, hand) if posture_first else (hand, body)):
         adapter.on_motion_frame(frame)
@@ -302,7 +306,7 @@ async def test_held_gesture_and_unknown_do_not_rearm(motion):
 
 async def test_complete_body_action_requires_event_and_keeps_unknown_separate(motion):
     adapter, calls, records, _ = motion
-    records[0]['definition']['trigger'] = {
+    adapter._test_policies[0]['definition']['trigger'] = {
         'event_id': 'vision.body_posture', 'where': {'posture': 'crouch_to_stand'}}
     def body(index, value, fired=False):
         return sample(index, observations={'vision.body_posture': {'postures': [value] if value else [],
@@ -331,8 +335,8 @@ async def test_frontal_crouch_confirms_once_and_selects_saved_stand_down(motion)
     adapter, calls, records, _ = motion
     edge = next(edge for edge in events.catalog_for({})['transitions']
                 if edge['action'] == 'StandDown' and edge['src'] == 'standing')
+    adapter._test_policies[0]['definition']['trigger'] = {'event_id': 'vision.body_posture', 'where': {'posture': 'crouching'}}
     records[0]['definition'].update(
-        trigger={'event_id': 'vision.body_posture', 'where': {'posture': 'crouching'}},
         steps=[{'transition_ids': [edge['id']], 'conditions': [], 'defaults': {}, 'goal_state': 'lying'}],
         cooldown_s=None)
     points = landmarks()
@@ -363,4 +367,5 @@ async def test_unmatched_motion_keeps_diagnostic_instead_of_silently_disappearin
     await drain(adapter)
     worker = next(worker for worker in adapter._motion_listeners if worker.values == {'gesture': 'Thumb_Up'})
     assert not calls
-    assert worker.last_trigger['status'] == 'no_matching_training'
+    assert worker.last_trigger['status'] == 'matched'
+    assert worker.last_result['response_decision']['reason'] == 'candidate_unavailable'

@@ -128,7 +128,9 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
                       if trusted.training_transition_id else prepared['record'])
             facts = training_step_facts(record, resolved, run_id=trusted.training_run_id or run_id,
                 phase=phase or ('result' if result is not None else 'call'),
-                result=result, observation=trusted.training_graph_event or prepared.get('observation'))
+                result=result, observation=trusted.training_graph_event or prepared.get('observation'),
+                observation_id=((trusted.training_graph_event or {}).get('id')
+                                or trusted.trigger_observation_id or (trusted.trigger_event or {}).get('id')))
             if phase == 'observation' and not facts.get('observation_event_id'):
                 return
             publish_agent_event('agent_progress', agent_id='go2',

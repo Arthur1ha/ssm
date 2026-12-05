@@ -218,7 +218,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                                 space_id=context.space_id)
         if context.trigger_event:
             messages.insert(1, context_message({'trigger_event': context.trigger_event,
-                'instruction': '这是本轮真实收到的事件。符合的已确认事件教导可通过 apply_training 应用；不改写其参数。'}))
+                'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:
@@ -233,14 +233,6 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                          prompt_trimmed=False)
         return task_adapter.messages(messages, current) if task_adapter is not None else messages
 
-    def prepare_emotion(current: GraphRun):
-        # Public actions and restricted tasks retain their exact tool scope.
-        if (initial_tool is not None or allowed_tools is not None or tool_guard is not None
-                or skill_id not in (None, 'go2_chat') or selection):
-            return None
-        from cloud.agents.common.training.context import emotion_training_call
-        return emotion_training_call(current, space_id=context.space_id,
-                                     origin_kind=context.origin_kind)
 
     interaction_token = None
     motion_unconfirmed = False
@@ -497,6 +489,10 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                                      instructions=lambda value: persona_reply_prompt(value, get_profile())
                                          + ("\n" + task_adapter.instructions if task_adapter is not None else ""),
                                      fallback=fallback)
+            # The closing model can outlive its user goal. Check before any
+            # publication, then also bind the event to that goal at the API.
+            from cloud.space.user_goals import get_goal_registry
+            get_goal_registry().check(current.goal_revision)
             publish_allowed = not current.parent_run_id or time.time() < current.deadline
             if not publish_allowed:
                 current.response = ""
@@ -512,6 +508,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                         status=_result(current)["result"], run_id=current.run_id,
                         trace_id=current.trace_id or current.run_id,
                         parent_run_id=current.parent_run_id, source=event_source,
+                        goal_revision=current.goal_revision,
                         text=current.response, emotion=current.emotion, reply_kind="final",
                         reply_source=current.reply_source,
                         event_id=current.reply_event_id)
@@ -521,7 +518,8 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                         scope="space" if autonomous else "session", space_id=context.space_id,
                         status=_result(current)["result"], run_id=current.run_id,
                         trace_id=current.trace_id or current.run_id,
-                        parent_run_id=current.parent_run_id, source=event_source)
+                        parent_run_id=current.parent_run_id, source=event_source,
+                        goal_revision=current.goal_revision)
             return current
 
         declarations = tool_schemas(context)
@@ -546,7 +544,6 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 run, model=get_text_llm(), tool_schemas=declarations,
                 max_turns=None, max_effects=None, recursion_limit=10000,
                 build_messages=build_messages, execute=execute, finalize=finalize,
-                prepare_emotion=prepare_emotion,
                 on_step=on_step, on_progress=progress,
                 effectful=lambda name: name not in READ_ONLY_TOOLS and name not in {"list_training", "submit_game_decision"},
                 initial_tool=initial_tool, resume=resume,

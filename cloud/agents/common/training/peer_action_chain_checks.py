@@ -10,7 +10,8 @@ import pytest
 
 from cloud.agents.common.training import catalog as catalogs, service, store, tools
 from cloud.agents.common.training.events import event_sources_for
-from cloud.agents.common.training.policy import training_event_candidates
+from cloud.agents.common.training.responses.runtime import prepare_response
+from cloud.agents.common.training.responses.service import list_policies
 from cloud.agents.common.training.shared_event_checks import lamp
 from cloud.go2.card import _build_go2_card
 from cloud.space.events import extract_snapshot_events
@@ -58,12 +59,14 @@ async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_
     blink_edges = [row for row in catalog["transitions"] if row["action"] == "BLINK"]
     defaults = {"r": 200, "g": 60, "b": 255, "count": 0}
     proposal = await tools.propose_training({
-        "unit_id": target["unit_id"], "operation": "create", "name": "狗动作时伴奏",
-        "effect_text": "狗做指定动作时，灯持续闪紫光",
-        "definition": {"origins": ["agent_autonomous"], "steps": [{
-            "transition_ids": [row["id"] for row in blink_edges], "defaults": defaults}],
+        "unit_id": target["unit_id"], "behaviors": [{"key": "blink", "operation": "create",
+            "name": "持续闪紫光", "effect_text": "灯持续闪紫光",
+            "definition": {"origins": ["agent_autonomous"], "steps": [{
+                "transition_ids": [row["id"] for row in blink_edges], "defaults": defaults}]}}],
+        "policies": [{"operation": "create", "name": "狗动作时伴奏", "definition": {
+            "mode": "fixed", "candidates": [{"behavior_key": "blink"}],
             "trigger": {"event_id": "device.action_started", "where": {
-                "source_unit_id": source["unit_id"], "action": action}}}},
+                "source_unit_id": source["unit_id"], "action": action}}}}]},
         {"source_text": session["training_source"].text}, api)
     assert proposal["status"] == "pending"
 
@@ -85,14 +88,15 @@ async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_
     assert extract_snapshot_events({**change, "baseline": True}, now=now) == []
 
     def candidates(state="OFF", event=None):
-        return training_event_candidates(occurrence if event is None else event,
-            store.list_records(target["unit_id"], space_id="main"), catalog,
-            {"state": {"ism": state}, "state_fresh": True}, now=now)
+        return prepare_response(occurrence if event is None else event,
+            list_policies(target['unit_id']), store.list_records(target["unit_id"], space_id="main"),
+            catalog, {"state": {"ism": state}, "state_fresh": True}, now=now)['candidates']
 
     assert candidates() == []  # A pending proposal is not a saved rule.
     with pytest.raises(service.TrainingError, match="administrator_required"):
         service.confirm(proposal["proposal_id"], 0, {**session, "actor": "visitor"})
-    saved = service.confirm(proposal["proposal_id"], 0, session)
+    receipt = service.confirm(proposal["proposal_id"], 0, session)
+    saved, = receipt['behaviors']
     assert saved["loaded_revision"] is None
     assert candidates() == []  # Saving and executor loading are separate.
     service.acknowledge(target["unit_id"], {saved["teaching_id"]: {
@@ -116,15 +120,17 @@ async def test_multi_action_trigger_returns_contract_error_without_saving_a_part
     target, source, catalog, session, api = peer_chain
     definition = {"origins": ["agent_autonomous"], "steps": [{
         "transition_ids": [row["id"] for row in catalog["transitions"] if row["action"] == "BLINK"],
-        "defaults": {"r": 200, "g": 60, "b": 255, "count": 0}}],
-        "trigger": {"event_id": "device.action_started", "where": {
-            "source_unit_id": source["unit_id"], "action": ["Dance1", "Dance2"]}}}
+        "defaults": {"r": 200, "g": 60, "b": 255, "count": 0}}]}
     original = deepcopy(definition)
-    with pytest.raises(service.TrainingError, match="invalid_definition") as failure:
-        await tools.propose_training({"unit_id": target["unit_id"], "operation": "create",
-            "name": "狗跳舞时伴奏", "definition": definition},
+    with pytest.raises(ValueError) as failure:
+        await tools.propose_training({"unit_id": target["unit_id"], "behaviors": [{
+            "key": "blink", "operation": "create", "name": "伴奏", "definition": definition}],
+            "policies": [{"operation": "create", "name": "狗跳舞时伴奏", "definition": {
+                "mode": "fixed", "candidates": [{"behavior_key": "blink"}],
+                "trigger": {"event_id": "device.action_started", "where": {
+                    "source_unit_id": source["unit_id"], "action": ["Dance1", "Dance2"]}}}}]},
             {"source_text": session["training_source"].text}, api)
-    assert "source_action_must_be_single_string" in failure.value.details
+    assert "source_action_must_be_single_string" in str(getattr(failure.value, 'details', failure.value))
     assert definition == original
     with store.partition_lock(target["unit_id"], space_id="main") as data:
-        assert data["records"] == {} and data["proposals"] == {}
+        assert data["records"] == {} and data["teaching_proposals"] == {} and data['response_policies'] == {}

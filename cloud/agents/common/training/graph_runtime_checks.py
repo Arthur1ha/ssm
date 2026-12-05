@@ -12,6 +12,7 @@ from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.graph_runtime import active_event_intent, prepare_event_resume, cancel_active_behavior
 from cloud.agents.common.training.policy import validate_definition
 from cloud.agents.common.training.workflow import run_training_workflow
+from cloud.agents.common.run_index import FileRunIndex
 from cloud.space.execution import ExecutionContext
 from cloud.go2.command_request_checks import device  # noqa: F401
 from cloud.agents.common.training.lamp_contract_checks import lamp_training  # noqa: F401
@@ -58,8 +59,10 @@ def graph_env(monkeypatch, tmp_path):
     state = {'pose': 'idle', 'connected': True, 'epoch': 'connection-1'}
     calls = []
     async def execute(action, params, trusted, request_id):
+        from cloud.agents.common.training.responses.service import list_policies
         allowed = service.evaluate_execution(card, state, action, params, trusted,
-            store.list_records(card['unit_id'], space_id='main'), lambda *_: (True, None))
+            store.list_records(card['unit_id'], space_id='main'), lambda *_: (True, None),
+            response_policies=list_policies(card['unit_id']))
         assert allowed['allowed'], allowed
         calls.append((action, request_id, trusted))
         state['pose'] = 'active' if action == 'UP' else 'idle'
@@ -172,13 +175,32 @@ async def test_unknown_graph_action_queries_original_request_without_redispatch(
 @pytest.mark.asyncio
 async def test_automatic_event_authority_renews_without_extending_manual_authority(graph_env):
     env = graph_env
-    auto = replace(env.context, origin_kind='agent_autonomous', actor='visitor')
-    await run(env, context=auto)
+    from cloud.agents.common.training.responses.service import save
+    policy = save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
+        'capability_hash': env.catalog['hash'], 'name': '自动启动行为', 'definition': {
+            'trigger': {'event_id': 'sensor.signal', 'where': {'detected': False}},
+            'mode': 'fixed', 'candidates': [{'teaching_id': env.record['teaching_id'], 'revision': 1}]}},
+        {'session_id': 'editor', 'actor': 'admin', 'space_id': 'main', 'expires_at': time.time() + 300})['policy']
+    occurrence = env.event(event_id='start-signal', values={'detected': False})
+    auto = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
+        response_policy_id=policy['policy_id'], response_policy_revision=1, trigger_event=occurrence)
+    prepared = {**env.prepared, 'response_policy_id': policy['policy_id'],
+                'response_policy_revision': 1, 'trigger_event': occurrence}
+    await run(env, prepared=prepared, context=auto)
     intent = active_event_intent(env.card['unit_id'], env.event(), env.state)
     fresh = replace(auto, actor='admin', persist=True, expires_at=int(time.time() + 60))
     _, restored, _ = prepare_event_resume(intent, fresh)
     assert restored.actor == 'visitor' and restored.persist is False
     assert restored.expires_at == fresh.expires_at
+
+
+@pytest.mark.asyncio
+async def test_autonomous_behavior_requires_policy_before_creating_a_run_or_effect(graph_env):
+    env = graph_env
+    result = await run(env, context=replace(env.context, origin_kind='agent_autonomous'))
+    assert result == {'result': 'blocked', 'error': 'response_policy_required'}
+    assert env.calls == []
+    assert FileRunIndex().active_behavior(env.card['unit_id']) is None
 
 
 @pytest.mark.asyncio

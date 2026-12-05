@@ -7,7 +7,7 @@ import pytest
 
 from cloud.agents.common.training import service, store
 from cloud.agents.common.training.check_fixtures import person_greeting_fixture
-from cloud.agents.common.training.policy import training_event_candidates
+from cloud.agents.common.training.responses.runtime import prepare_response
 from cloud.go2.card import _build_go2_card
 from cloud.space.execution import ExecutionContext
 
@@ -46,13 +46,14 @@ def runtime(monkeypatch, tmp_path):
 
 def test_revoked_old_capabilities_do_not_block_current_person_rule(runtime):
     f = runtime.fixture
-    assert not training_event_candidates(f['event'], store.list_records('go2', space_id='main'),
-                                         f['catalog'], f['facts'], now=100)
+    def candidates(records):
+        return prepare_response(f['event'], f['policies'], records,
+                                f['catalog'], f['facts'], now=100)['candidates']
+    assert not candidates(store.list_records('go2', space_id='main'))
     assert service.load_runtime(runtime.card, runtime.context)
     records = store.list_records('go2', space_id='main')
     assert all(r['loaded_revision'] == r['revision'] for r in records)
-    candidates = training_event_candidates(f['event'], records, f['catalog'], f['facts'], now=100)
-    assert [r['teaching_id'] for r in candidates] == [runtime.current['teaching_id']]
+    assert [r['teaching_id'] for r in candidates(records)] == [runtime.current['teaching_id']]
     assert {r['teaching_id']: r['desired_status'] for r in records} == {
         'removed-teaching': 'removed', 'disabled-teaching': 'disabled',
         runtime.current['teaching_id']: 'enabled',

@@ -1,4 +1,4 @@
-"""Server clock delivery for confirmed teachings; no second rule store.
+"""Server clock delivery for confirmed response policies.
 
 Upcoming deadlines are derived from the current teaching versions. A small
 atomic claim records delivery ownership, never physical execution success.
@@ -21,8 +21,7 @@ logger = logging.getLogger(__name__)
 
 def _current_targets():
     from cloud.agents.common.training import service, store
-    from cloud.agents.common.training.catalog import capability_matches, catalog_for
-    from cloud.agents.common.training.policy import validate_definition
+    from cloud.agents.common.training.catalog import catalog_for
     from cloud.agents.common.training.responses.validation import validate_policy_definition
 
     records = []
@@ -31,17 +30,6 @@ def _current_targets():
         with store.partition_lock(unit_id, space_id='main') as data:
             teachings = deepcopy(list(data['records'].values()))
             policies = deepcopy(list(data['response_policies'].values()))
-        for record in teachings:
-            trigger = record['definition'].get('trigger') or {}
-            if (record.get('desired_status') != 'enabled' or trigger.get('event_id') != 'system.timer'
-                    or record.get('unit_id') != unit_id or record.get('space_id') != 'main'
-                    or not capability_matches(record, catalog)):
-                continue
-            try:
-                validate_definition(record['definition'], catalog)
-            except ValueError:
-                continue
-            records.append(record)
         for policy in policies:
             trigger = policy['definition']['trigger']
             if (policy['desired_status'] != 'enabled' or trigger['event_id'] != 'system.timer'
@@ -57,9 +45,7 @@ def _current_targets():
 
 
 def _target_key(record):
-    if 'policy_id' in record:
-        return (record.get('unit_id'), 'response_policy', record.get('policy_id'), record.get('revision'))
-    return (record.get('unit_id'), 'teaching', record.get('teaching_id'), record.get('revision'))
+    return (record['unit_id'], 'response_policy', record['policy_id'], record['revision'])
 
 
 def _revision():
@@ -159,14 +145,10 @@ class TimerRuntime:
         return await invoke_blocking(self.read_targets)
 
     def _claim(self, event, now):
-        if 'response_policy_id' in event:
-            reference = {'response_policy_id': event['response_policy_id'],
-                         'response_policy_revision': event['response_policy_revision']}
-            identity = (event['target_unit_id'], 'response_policy', event['response_policy_id'],
-                        event['response_policy_revision'], event['due_at'])
-        else:
-            reference = {'teaching_id': event['teaching_id'], 'teaching_revision': event['teaching_revision']}
-            identity = (event['target_unit_id'], event['teaching_id'], event['teaching_revision'], event['due_at'])
+        reference = {'response_policy_id': event['response_policy_id'],
+                     'response_policy_revision': event['response_policy_revision']}
+        identity = (event['target_unit_id'], 'response_policy', event['response_policy_id'],
+                    event['response_policy_revision'], event['due_at'])
         key = hashlib.sha256('\0'.join(map(str, identity)).encode()).hexdigest()
         with locked_directory(self.directory):
             path = record_path(self.directory, key)
@@ -207,7 +189,8 @@ class TimerRuntime:
             current = {}
             for record in records:
                 trigger = record.get('definition', {}).get('trigger') or {}
-                if (record.get('desired_status') == 'enabled' and record.get('space_id', 'main') == 'main'
+                if (record.get('policy_id') and record.get('desired_status') == 'enabled'
+                        and record.get('space_id', 'main') == 'main'
                         and trigger.get('event_id') == 'system.timer'):
                     key = _target_key(record)
                     current[key] = record

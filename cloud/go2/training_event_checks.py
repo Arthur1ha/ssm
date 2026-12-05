@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 import time
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -21,7 +22,7 @@ def listener(monkeypatch, tmp_path):
         monkeypatch.setenv(variable, str(tmp_path / variable))
     f = person_greeting_fixture()
     snapshot = {'connected': True, 'epoch': 'test-connection', 'body_state': 'standing',
-                'body_telemetry_fresh': True, 'control_mode': 'normal', 'life_state': 'idle'}
+                'body_telemetry_fresh': True, 'control_mode': 'normal', 'life_state': 'idle', 'activity_state': 'active'}
     robot = SimpleNamespace(is_connected=True, _command_lock=asyncio.Lock(),
                             capture_perception_sample=MagicMock(return_value=None),
                             state_snapshot=lambda: dict(snapshot))
@@ -34,10 +35,11 @@ def listener(monkeypatch, tmp_path):
     monkeypatch.setattr(events, '_build_go2_card', lambda: {'unit_id': 'go2'})
     monkeypatch.setattr(events, 'catalog_for', lambda _: f['catalog'])
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     monkeypatch.setattr(events, 'load_runtime', lambda *a: True)
     monkeypatch.setattr(events, '_emit', lambda *a, **k: None)
     monkeypatch.setattr(events, 'get_profile', lambda: {})
-    monkeypatch.setattr(events, 'prompt_space_context', lambda: '用户当前在工作，空间有人来访。')
+    monkeypatch.setattr(events, 'prompt_space_context', lambda: json.dumps({'context': '用户当前在工作，空间有人来访。'}, ensure_ascii=False))
     monkeypatch.setattr(events, 'get_text_llm', lambda: pytest.fail('pure event must not need a model'))
     monkeypatch.setattr(events, 'control_lease', SimpleNamespace(snapshot=lambda: None))
     monkeypatch.setenv('SSM_CHECKPOINT_DIR', str(tmp_path / 'checkpoints'))
@@ -56,6 +58,7 @@ def listener(monkeypatch, tmp_path):
     monkeypatch.setattr(service, 'run_training_behavior', run_behavior)
     listener = events.PersonTeachingListener()
     listener.configure(connected=True)
+    listener._test_policies = f['policies']
     return listener, robot, snapshot, drive, calls
 
 
@@ -100,6 +103,7 @@ def bound_listener(device, monkeypatch, tmp_path):
     adapter._frame_ts = time.time()
     with store.partition_lock('go2', space_id='main', write=True) as data:
         data['records'][f['records'][0]['teaching_id']] = f['records'][0]
+        data['response_policies'] = {row['policy_id']: row for row in f['policies']}
     return adapter, robot, lease, f
 
 
@@ -121,7 +125,7 @@ async def test_first_person_frame_triggers_and_continuous_presence_is_deduplicat
     await flush(adapter)
     adapter.on_vision_frame(frame(2, True))
     await flush(adapter)
-    assert len(calls) == 1
+    assert len(calls) == 1, adapter.last_result
     assert calls[0][0:2] == ('go2_sport', {'cmd': 'Hello'})
     assert calls[0][2].origin_kind == 'agent_autonomous'
     assert calls[0][2].actor == 'visitor' and not calls[0][2].persist
@@ -211,8 +215,10 @@ async def test_handoff_after_observation_prevents_pending_dispatch(listener, mon
 async def test_new_appearance_replaces_pending_judgment_without_losing_the_new_person(listener, monkeypatch):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '当前适合与人互动时'
+    f['policies'][0]['definition']['instructions'] = '当前适合与人互动时'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     entered, release = asyncio.Event(), asyncio.Event()
     decisions = []
     class Model:
@@ -223,7 +229,7 @@ async def test_new_appearance_replaces_pending_judgment_without_losing_the_new_p
             if len(decisions) == 1:
                 entered.set()
                 await release.wait()
-            return {'choice': 'accept', 'reason': '当前情境允许互动'}
+            return {'choice': 'select', 'teaching_id': 'test-teaching', 'reason': '当前情境允许互动'}
     monkeypatch.setattr(events, 'get_text_llm', Model)
     adapter.on_vision_frame(frame(1, True))
     await entered.wait()
@@ -241,8 +247,10 @@ async def test_new_appearance_replaces_pending_judgment_without_losing_the_new_p
 async def test_person_leaving_during_judgment_cannot_be_reported_as_still_seen(listener, monkeypatch):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '当前适合与人互动时'
+    f['policies'][0]['definition']['instructions'] = '当前适合与人互动时'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     entered, release = asyncio.Event(), asyncio.Event()
     class Model:
         def with_structured_output(self, *_args, **_kwargs):
@@ -250,7 +258,7 @@ async def test_person_leaving_during_judgment_cannot_be_reported_as_still_seen(l
         async def ainvoke(self, _messages):
             entered.set()
             await release.wait()
-            return {'choice': 'accept', 'reason': '适用'}
+            return {'choice': 'select', 'teaching_id': 'test-teaching', 'reason': '适用'}
     monkeypatch.setattr(events, 'get_text_llm', Model)
     adapter.on_vision_frame(frame(1, True))
     await entered.wait()
@@ -265,8 +273,10 @@ async def test_person_leaving_during_judgment_cannot_be_reported_as_still_seen(l
 async def test_slow_judgment_uses_latest_person_fact_without_expiring_the_appearance(listener, monkeypatch, fresh_frames):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '用户当前工作时'
+    f['policies'][0]['definition']['instructions'] = '用户当前工作时'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     wall_time = [time.time()]
     monkeypatch.setattr(events.time, 'time', lambda: wall_time[0])
     entered, release = asyncio.Event(), asyncio.Event()
@@ -276,7 +286,7 @@ async def test_slow_judgment_uses_latest_person_fact_without_expiring_the_appear
         async def ainvoke(self, _messages):
             entered.set()
             await release.wait()
-            return {'choice': 'accept', 'reason': '当前用户表达的工作情境适用'}
+            return {'choice': 'select', 'teaching_id': 'test-teaching', 'reason': '当前用户表达的工作情境适用'}
     monkeypatch.setattr(events, 'get_text_llm', Model)
     adapter.on_vision_frame({'frame_id': 1, 'ts': wall_time[0], 'persons': {'detected': True}})
     await entered.wait()
@@ -294,8 +304,10 @@ async def test_slow_judgment_uses_latest_person_fact_without_expiring_the_appear
 async def test_semantic_judgment_still_has_a_bounded_deadline(listener, monkeypatch):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '当前适合互动的时候'
+    f['policies'][0]['definition']['instructions'] = '当前适合互动的时候'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     monkeypatch.setattr(events, 'TEACHING_JUDGMENT_TIMEOUT_S', .01)
     class Model:
         def with_structured_output(self, *_args, **_kwargs):
@@ -337,15 +349,17 @@ async def test_new_appearance_does_not_cancel_or_queue_behind_physical_work(list
 async def test_event_situation_is_judged_by_existing_graph_before_execution(listener, monkeypatch, choice):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '有人来访且主人正在工作时'
+    f['policies'][0]['definition']['instructions'] = '有人来访且主人正在工作时'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     messages = []
     class Model:
         def with_structured_output(self, schema, **kwargs):
             return self
         async def ainvoke(self, current):
             messages.extend(current)
-            return {'choice': choice, 'reason': '已根据当前用户活动核对情境'}
+            return {'choice': {'accept': 'select', 'decline': 'skip', 'defer': 'insufficient_information'}[choice], 'teaching_id': 'test-teaching' if choice == 'accept' else None, 'reason': '已根据当前用户活动核对情境'}
     monkeypatch.setattr(events, 'get_text_llm', Model)
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)
@@ -354,15 +368,17 @@ async def test_event_situation_is_judged_by_existing_graph_before_execution(list
     assert '用户当前在工作' in messages[1].content
     assert '有人来访且主人正在工作时' in messages[1].content
     if calls:
-        assert calls[0][2].trigger_situation_confirmed is True
+        assert calls[0][2].response_policy_id == f['policies'][0]['policy_id']
 
 
 @pytest.mark.asyncio
 async def test_missing_situation_judgment_does_not_execute(listener, monkeypatch):
     adapter, _, _, _, calls = listener
     f = person_greeting_fixture()
-    f['records'][0]['definition']['situation'] = '在适合与人互动的时候'
+    f['policies'][0]['definition']['instructions'] = '在适合与人互动的时候'
+    f['policies'][0]['definition']['mode'] = 'agent'
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     monkeypatch.setattr(events, 'get_text_llm', lambda: None)
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)
@@ -376,26 +392,28 @@ async def test_multiple_event_situations_choose_at_most_one_existing_teaching(li
     f = person_greeting_fixture()
     working = f['records'][0]
     working['teaching_id'] = 'working'
-    working['definition']['situation'] = '我在工作的时候'
     relaxing = deepcopy(working)
     relaxing['teaching_id'] = 'relaxing'
-    relaxing['definition']['situation'] = '我在休息的时候'
+    f['policies'][0]['definition'].update(mode='agent', candidates=[
+        {'teaching_id': 'working', 'revision': 1, 'conditions': [], 'situation': '我在工作的时候'},
+        {'teaching_id': 'relaxing', 'revision': 1, 'conditions': [], 'situation': '我在休息的时候'}])
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: [working, relaxing])
-    monkeypatch.setattr(events, 'prompt_space_context', lambda: '用户说：我现在休息一下。')
+    monkeypatch.setattr(events, 'prompt_space_context', lambda: json.dumps({'context': '用户说：我现在休息一下。'}, ensure_ascii=False))
     class Model:
         def with_structured_output(self, schema, **kwargs):
             return self
         async def ainvoke(self, messages):
             assert '我现在休息一下' in messages[1].content
             assert 'working' in messages[1].content and 'relaxing' in messages[1].content
-            return {'choice': 'accept', 'reason': '按当前用户情境选择', 'teaching_id': selected}
+            return {'choice': 'select', 'reason': '按当前用户情境选择', 'teaching_id': selected}
     monkeypatch.setattr(events, 'get_text_llm', Model)
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)
     if selected == 'relaxing':
         assert len(calls) == 1
-        assert calls[0][2].trigger_ref == 'relaxing'
-        assert calls[0][2].trigger_situation_confirmed is True
+        assert calls[0][2].response_policy_id == f['policies'][0]['policy_id']
+        assert calls[0][2].response_policy_id == f['policies'][0]['policy_id']
     else:
         assert calls == []
 
@@ -565,12 +583,13 @@ def save_owner_teaching(f, action):
     record = deepcopy(f['records'][0])
     edge = next(edge for edge in f['catalog']['transitions'] if edge['action'] == action)
     record['definition']['steps'][0]['transition_ids'] = [edge['id']]
-    record['definition'].update(
-        cooldown_s=None,
-        situation='摄像头确认面前是主人时',
-        trigger={'event_id': 'vision.owner_recognized', 'where': {'recognized': True}})
     with store.partition_lock('go2', space_id='main', write=True) as data:
         data['records'][record['teaching_id']] = record
+        policy = deepcopy(f['policies'][0])
+        policy['definition'].update(mode='agent', instructions='摄像头确认面前是主人时',
+            trigger={'event_id': 'vision.owner_recognized', 'where': {'recognized': True}})
+        data['response_policies'] = {policy['policy_id']: policy}
+
 
 
 class OwnerSituationModel:
@@ -580,7 +599,7 @@ class OwnerSituationModel:
     async def ainvoke(self, messages):
         assert 'vision.owner_recognized' in messages[1].content
         assert 'owner-1' in messages[1].content
-        return {'choice': 'accept', 'reason': '真实身份观察已确认主人'}
+        return {'choice': 'select', 'teaching_id': 'test-teaching', 'reason': '真实身份观察已确认主人'}
 
 
 @pytest.mark.asyncio

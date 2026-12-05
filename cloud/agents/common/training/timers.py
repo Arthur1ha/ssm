@@ -95,16 +95,14 @@ def next_due(trigger, record, now):
 
 
 def timer_event(record, due, *, goal_revision=0, now=None):
+    if not record.get('policy_id'):
+        raise ValueError('timer_requires_response_policy')
     if type(due) not in (int, float) or not math.isfinite(due):
         raise ValueError('invalid_timer_due')
     due = float(due)
     rule = normalize_timer(record['definition']['trigger']['where'])
-    if 'policy_id' in record:
-        reference = {'response_policy_id': record['policy_id'], 'response_policy_revision': record['revision']}
-        fields = ['response_policy', record['unit_id'], record['policy_id'], record['revision'], due]
-    else:
-        reference = {'teaching_id': record['teaching_id'], 'teaching_revision': record['revision']}
-        fields = [record['unit_id'], record['teaching_id'], record['revision'], due]
+    reference = {'response_policy_id': record['policy_id'], 'response_policy_revision': record['revision']}
+    fields = ['response_policy', record['unit_id'], record['policy_id'], record['revision'], due]
     identity = json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
     return {'id': 'system.timer', 'event_id': 'timer_' + sha256(identity.encode()).hexdigest()[:32],
             'source_unit_id': 'system', 'target_unit_id': record['unit_id'],
@@ -115,20 +113,19 @@ def timer_event(record, due, *, goal_revision=0, now=None):
 
 def validate_timer_occurrence(trigger, event, *, record=None, now=None, require_fresh=True):
     rule = normalize_timer(trigger['where'])
-    if not isinstance(event, dict) or event.get('source_unit_id') != 'system' or event.get('values') != rule:
+    if (not isinstance(event, dict) or event.get('source_unit_id') != 'system' or event.get('values') != rule
+            or not event.get('response_policy_id')
+            or type(event.get('response_policy_revision')) is not int
+            or event['response_policy_revision'] < 1
+            or 'teaching_id' in event or 'teaching_revision' in event):
         raise ValueError('timer_event_mismatch')
     due = event.get('due_at')
     if type(due) not in (int, float) or not math.isfinite(due) or event.get('ts') != due or event.get('deadline') != due + 5:
         raise ValueError('invalid_timer_occurrence')
     if record is not None:
-        if 'policy_id' in record:
-            same_reference = (event.get('response_policy_id') == record['policy_id']
-                              and event.get('response_policy_revision') == record['revision']
-                              and 'teaching_id' not in event and 'teaching_revision' not in event)
-        else:
-            same_reference = (event.get('teaching_id') == record['teaching_id']
-                              and event.get('teaching_revision') == record['revision']
-                              and 'response_policy_id' not in event and 'response_policy_revision' not in event)
+        same_reference = (bool(record.get('policy_id'))
+                          and event['response_policy_id'] == record['policy_id']
+                          and event['response_policy_revision'] == record['revision'])
         if not same_reference or event.get('target_unit_id') != record['unit_id']:
             raise ValueError('timer_revision_mismatch')
         expected = timer_due(record, after=due - .001)

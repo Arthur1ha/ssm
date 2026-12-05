@@ -12,6 +12,7 @@ from collections.abc import Callable
 from cloud.agents.common.runner import GraphRun as Run
 from cloud.agents.common.emotions import REPLY_INSTRUCTIONS, normalize_emotion, parse_emotional_reply
 from cloud.agents.common.messages import reply_messages
+from cloud.agents.common.model_context import input_budget, token_count
 from cloud.agents.common.outcomes import effective_steps, outcome_summary
 from cloud.agents.common.tool_results import SUCCESS, UNCERTAIN
 from cloud.observability import emit_agent_event
@@ -104,14 +105,25 @@ async def finalize_reply(run: Run, *, model, instructions,
                   trace_id=run.trace_id or run.run_id, session_id=run.session_id)
     expression_emotion = normalize_emotion(run.emotion) if run.emotion_step_id else None
     try:
-        unexecuted_failure = (run.status not in SUCCESS and run.steps and all(
-            step_kind(step) in {"query", "validation"} for step in effective_steps(run.steps)))
-        if unexecuted_failure:
-            # A management snapshot never proves a new proposal or save. This
-            # includes rejected schema calls, even if the model then claimed
-            # success in prose; report the actual outcome directly.
+        if run.response == "本次所需信息超过上下文预算，未继续派发操作；已有回执仍保留。":
+            run.reply_source = "runtime"
+            return run
+        outcomes = [(step, step.get("result") or {}) for step in effective_steps(run.steps)]
+        receipt_only = (run.status in UNCERTAIN
+            or any(result.get("result") not in SUCCESS for _, result in outcomes)
+            or any(step_kind(step) == "training_proposal" for step, _ in outcomes)
+            or (run.status not in SUCCESS and outcomes and all(
+                step_kind(step) in {"query", "validation"} for step, _ in outcomes)))
+        if receipt_only:
+            # A format-valid sentence cannot establish success or confirmation.
+            # These outcomes have authoritative receipt wording; neither a
+            # decision draft nor a closing model may upgrade their status.
             run.response, run.reply_source = public_reply_text(fallback(run)), "runtime"
+            if run.status in SUCCESS and all(result.get("result") in SUCCESS for _, result in outcomes):
+                run.reply_source = "tool_receipt"
             run.emotion = "neutral"
+            emit_agent_event("reply.validated", **fields, reply=run.response, validation="receipt",
+                             reason="authoritative_outcome", reply_kind="final")
             return run
         if run.decision_draft:
             answer, source = run.decision_draft, "decision_model"
@@ -121,7 +133,8 @@ async def finalize_reply(run: Run, *, model, instructions,
             messages = reply_messages(prompt + "\n" + REPLY_INSTRUCTIONS, run,
                                       context=context)
             emit_agent_event("model.request", **fields, input=messages, goal=run.goal,
-                             template_version="factual-reply-v2")
+                             template_version="factual-reply-v2", input_tokens_estimate=token_count(messages),
+                             input_token_budget=input_budget())
             client = model if hasattr(model, "ainvoke") else model()
             response = await asyncio.wait_for(client.ainvoke(messages),
                                               timeout=max(0.1, run.deadline - time.time()))
@@ -190,7 +203,13 @@ def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
         return "查询已返回，但" + diagnosis + "本次未执行新的操作。"
     kinds = {step_kind(step) for step, result in results if result.get("result") in SUCCESS}
     if "training_proposal" in kinds:
-        return "教导草案已生成，请核对后确认；尚未执行物理动作。"
+        proposals = [result for step, result in results if step_kind(step) == "training_proposal"]
+        latest = proposals[-1]
+        if latest.get("confirmed") or latest.get("status") == "confirmed":
+            return "教导已确认保存；加载和实际执行以各自回执为准。"
+        if latest.get("status") in {"blocked", "expired", "cancelled", "superseded"}:
+            return "教导草案当前不可确认，本次未确认保存；动作结果以各自回执为准。"
+        return "教导草案已生成，请核对后确认；本次尚未确认保存，草案不代表动作已完成。"
     if "activity" in kinds:
         return "活动状态已更新。"
     if "message" in kinds:

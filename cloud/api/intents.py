@@ -203,20 +203,40 @@ def validate_training_selection(selection, session, *, unit_id=None):
         selected = TrainingSelection.model_validate(selection).model_dump(exclude_none=True)
         if unit_id and selected['unit_id'] != unit_id:
             raise ValueError('selection_unit_mismatch')
-        snapshot = service.snapshot(selected['unit_id'], {**session, 'space_id': session.get('space_id', DEFAULT_SPACE_ID)})
+        viewer = {**session, 'space_id': session.get('space_id', DEFAULT_SPACE_ID)}
+        snapshot = service.snapshot(selected['unit_id'], viewer)
         if not any(e['id'] == selected['transition_id'] and e['trainable'] for e in snapshot['catalog']['transitions']):
             raise ValueError('invalid_selection_transition')
-        if selected.get('teaching_id') and not any(
-            r['teaching_id'] == selected['teaching_id'] and selected['transition_id'] in definition_transition_ids(r['definition'])
-            for r in snapshot['records']):
-            raise ValueError('invalid_selection_teaching')
         if selected.get('proposal_id'):
-            proposal = service.get_proposal(selected['proposal_id'], {**session, 'space_id': session.get('space_id', DEFAULT_SPACE_ID)})
+            # A proposal reserves identities before any behavior is saved. Bind
+            # the selected member to this session's complete bundle first;
+            # looking in records would reject every newly authored behavior.
+            proposal = service.get_proposal(selected['proposal_id'], viewer)
             if (proposal['unit_id'] != selected['unit_id']
-                    or selected['transition_id'] not in proposal['transition_ids']
-                    or any(proposal.get(flag) for flag in ('confirmed', 'cancelled', 'superseded', 'expired'))
-                    or selected.get('teaching_id') not in (None, proposal['teaching_id'])):
+                    or proposal['capability_hash'] != snapshot['catalog']['hash']
+                    or proposal.get('status') != 'pending' or proposal.get('confirmation_allowed') is not True
+                    or any(proposal.get(flag) for flag in ('confirmed', 'cancelled', 'superseded', 'expired'))):
                 raise ValueError('invalid_selection_proposal')
+            members = [row['after'] for row in proposal['behaviors']
+                       if row['operation'] != 'remove' and row.get('after')
+                       and row['after']['unit_id'] == selected['unit_id']
+                       and row['after']['space_id'] == viewer['space_id']
+                       and row['after']['capability_hash'] == snapshot['catalog']['hash']
+                       and row['after']['desired_status'] == 'enabled'
+                       and row['after']['revision'] == row['expected_revision'] + 1
+                       and selected['transition_id'] in definition_transition_ids(row['after']['definition'])
+                       and (not selected.get('teaching_id') or row['after']['teaching_id'] == selected['teaching_id'])]
+            if len(members) != 1:
+                raise ValueError('invalid_selection_proposal_member')
+            selected['teaching_id'] = members[0]['teaching_id']
+        elif selected.get('teaching_id') and not any(
+            record['teaching_id'] == selected['teaching_id']
+            and record['desired_status'] == 'enabled'
+            and record['unit_id'] == selected['unit_id'] and record['space_id'] == viewer['space_id']
+            and record['capability_hash'] == snapshot['catalog']['hash']
+            and selected['transition_id'] in definition_transition_ids(record['definition'])
+            for record in snapshot['records']):
+            raise ValueError('invalid_selection_teaching')
         return selected
     except Exception as exc:
         raise HTTPException(status_code=422, detail='invalid_training_selection') from exc

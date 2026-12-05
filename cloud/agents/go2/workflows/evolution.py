@@ -7,6 +7,8 @@ import hashlib
 from typing import Any, Callable, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from cloud.agents.common.model_context import prepare_messages
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
@@ -67,9 +69,9 @@ def build_evolution_graph(
                          trace_id=state["trace_id"],
                          input={"selected_memory": state["summary"]})
         try:
-            raw = await decision_model.ainvoke([
+            raw = await decision_model.ainvoke(prepare_messages([
                 SystemMessage(content="你是 Go2 特质演化系统。只依据真实经历调整特质。"),
-                HumanMessage(content=prompt)])
+                HumanMessage(content=prompt)], tools=[convert_to_openai_tool(TraitDelta)]))
             delta = TraitDelta.model_validate(raw).model_dump()
         except Exception as exc:
             emit_agent_event("model.error", agent_id="go2", stage="trait_evolution",

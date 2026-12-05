@@ -16,9 +16,11 @@ flowchart LR
 
 控制面统一走 MQTT，ESP32 任务走 MQTT，Go2 数据面走 HTTP/SSE。角色决策位于 `cloud/agents/{steward,lamp,go2}/`，共用 LangChain/LangGraph、文件检查点与动作账本。工具按序执行、等待真实结果；新用户目标会淘汰旧运行，结果未知时按原任务 ID 查询。
 
+文字模型输入使用统一预算，配置为 `cloud/.env.example` 的 `SSM_MODEL_INPUT_TOKENS`，按保守 token 估算计入提示词和工具 schema，输出额度独立设置。模型工作集去重查询快照、压缩大型回执详情并裁剪旧对话；当前目标、必要事实与未知任务身份不能安全容纳时停止该轮决策。教导默认提供分页索引，详情由 `list_training` 按确切 ID 读取。检查点和动作账本保留原记录，不因模型输入裁剪而删除或改写。
+
 用户可聊天、控制设备、确认教导或启动空间活动。灯默认 `manual`，`reactive` 下结合传感器自主决策；Go2 自主模式为 `free_explore`。活动中的协作与游戏由各设备自己的 Graph 决策，用户再次介入结束活动。ESP32 硬件 tick 独立运行，当前没有离线自动控灯规则。
 
-设备页以行为为主要编辑对象：一份行为保存整张状态图、一个 ID 和版本，每条转换可配置事件、条件及动作链，明确起点与结束点；没有结束点时可持续响应新事件，等待期间不持续占用动作任务。外部事件规则引用确切行为版本并只启动整体，内部路径由当前节点、事件和条件确定；也可在白板直接启动行为。旧单链教导和展示分组保留原语义。响应策略继续支持固定／条件／智能选择，测试只模拟选择，不执行动作；定时规则用于启动整体行为。接口与执行边界见 [教导与事件](protocol/agent-card.md#教导与事件)及[响应策略与可复用行为](protocol/agent-card.md#响应策略与可复用行为)。
+教导统一创建或修改独立行为与响应策略：只教动作时保存行为；约定事件响应时，策略引用本次新建或已保存行为，支持固定／条件／智能选择，也可以暂不行动。一次组合草案由管理员一次确认，所有对象校验后原子保存。行为可保存动作链或完整状态图；图中每条转换可配置内部事件、条件及动作链，明确起点与结束点，没有结束点时可持续响应新事件，等待期间不持续占用动作任务。外部响应策略引用确切行为版本并只启动整体，内部路径由当前节点、事件和条件确定；也可在白板直接启动行为。选择测试只模拟选择，不执行动作；定时规则用于启动整体行为。旧教导与草案不迁移、不重新启用。接口与执行边界见 [教导与事件](protocol/agent-card.md#教导与事件)及[响应策略与可复用行为](protocol/agent-card.md#响应策略与可复用行为)。
 
 灯执行契约为 `fsm_version=4`：常亮 `SET_STEADY`（可选颜色、亮度）、关灯 `TURN_OFF`、闪烁 `BLINK`。常亮省略参数恢复设备上次有效配置，全黑及亮度 0 拒绝并提示使用关灯；闪烁默认持续，明确次数才自动结束。升级需同步更新云端与 ESP32 固件，让设备重新发布 v4 retained manifest；旧 v1–v3 manifest 和旧开关／调色命令不兼容。已有教导保留原记录，能力变化后需重新确认，不能自动改写或启用。升级与固件写入按下方部署步骤进行，代码测试不代表已更新真机。
 
@@ -123,14 +125,14 @@ mpremote connect <端口> reset
 | 路径 | 内容 |
 |---|---|
 | `cloud/data/{checkpoints,run_index,effects}/` | 共享 Graph 检查点、运行索引、动作账本 |
-| `cloud/agents/data/training/` | 用户确认的教导 |
+| `cloud/agents/data/training/v3/` | 当前版本行为、响应策略与组合教导草案 |
 | `cloud/{esp32,go2,orchestrator}/data/` | 各设备任务、记忆、人格等 |
 | `cloud/space/data/` | 活动、人员、用户目标代次 |
 | `cloud/space/{space,device_codes}.json`、`cloud/space/audit.jsonl` | 空间成员、接入码、审计 |
 | `cloud/.env`、`edge/local_config.py`、`infra/broker/passwd`、本机 ACL | 凭据及部署配置 |
 | `logs/broker/mosquitto.db` | 当前 Broker 持久化库，**不能按普通日志清理** |
 
-共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
+共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；教导在覆盖根目录下使用 `v3/{space_id}/{unit_id}.json`，原版本文件保留但不读取。设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
 
 迁移前正常结束设备活动、停服并备份，Broker 应正常退出后再复制数据库；不要依赖强制结束进程保存内存状态。保留凭据、目录权限和稳定会话密钥，核对新服务器 IP、设备 Broker 地址、代理与 Tunnel。新旧服务避免同时控制设备；验证完成后再释放旧机。仓库外的 nginx、Tunnel、Codex 用户目录等也要单独迁移。历史任务、旧教导不得当作新动作重放。
 

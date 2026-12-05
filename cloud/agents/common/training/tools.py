@@ -3,92 +3,70 @@ import asyncio
 import base64
 import json
 import os
-import re
 import time
 import urllib.parse
 import urllib.error
 import urllib.request
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
-from typing import Callable, Literal
+from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
-from cloud.agents.common.training.models import ApplyTraining, Definition
+from cloud.agents.common.training.models import (
+    ApplyTraining, TeachingBehaviorEdit, TeachingPolicyEdit, TeachingProposalRequest,
+)
 from cloud.agents.common.training.policy import definition_transition_ids, validate_definition, step_parameters
 from cloud.space.execution import ExecutionContext
 
 class ListTraining(BaseModel):
-    """只读查询设备状态转移目录、当前未删除教导和未确认草案。
+    """只读分页查询 Card 能力、行为、响应策略和组合草案；默认只返回索引。
 
-    制定或修订长期约定前先查询；用户表达当前情境时按语义选择已有教导，
-    用 apply_training 应用。不要求固定句式或设备自动识别情境。
-    records 不含已删除教导和历史版本；disabled 表示未启用，不能当作当前生效教导。
-    proposals 的 status 和 confirmation_allowed 表示草案是否仍可确认。
-    查询不保存、不执行；空 records/proposals 不代表有待清理旧教导，出错时不猜测。
+    教导前先查询，已有行为优先引用确切 teaching_id/revision，不复制动作。
+    disabled 不生效，查询不保存也不执行；空结果不表示存在待清理旧教导。
+    查看/修改定义或动作参数时用 details=true，并提供确切 teaching_id、policy_id、
+    proposal_id、transition_ids 或 event_ids。所有列表按 offset/limit 分页，
+    context_page.has_more=true 时继续翻页，不把未列出的项目当作不存在。
     """
     model_config = ConfigDict(extra='forbid', strict=True)
     unit_id: str
+    details: bool = False
+    teaching_id: str | None = None
+    policy_id: str | None = None
+    proposal_id: str | None = None
+    transition_ids: list[str] = Field(default_factory=list, max_length=20)
+    event_ids: list[str] = Field(default_factory=list, max_length=20)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=40)
+
 
 class ProposeTraining(BaseModel):
-    """提出长期教导草案，待用户在卡片确认；不保存或执行动作。
+    """提出一次教导组合草案，用户确认后原子保存；本工具不保存或执行。
 
-    先用 list_training 查询目录和已有记录，只引用真实支持的转换。
-    单链行为使用 definition.steps，单动作也只有一步。完整事件驱动行为使用
-    steps=[] 和 definition.graph，系统自动确定 reusable=true，顶层 trigger/situation/emotion 为空。
-    origins 在 definition 顶层，与 graph 同级，不放进 graph。
-    graph 包含 entry、terminals、nodes 和 transitions；节点引用目录的状态字段与值，
-    每条转换有 id/source/target/trigger/conditions/steps。trigger=null 表示到达源节点后继续，
-    非空 trigger 表示等待新鲜事件；conditions 是当前转换的准入条件，不代替等待事件。
-    graph 内各转换的 steps 保存真实动作链；整张图只有一个行为 ID 和版本。
-    内部转换不使用 system.timer，定时只用于外部规则启动整个行为；图 cooldown_s 保持 null。
-    用户要求长期响应可用空 terminals；明确完成才设置结束节点，同一物理状态可有多个节点实例。
-    不把多事件要求缩成一串自动连续动作，不自行增加持续在场条件或循环次数。
-    保存图不启动运行；启动规则只引用整个行为，内部路线由事件和条件确定。
-    每步 transition_ids 是各合法
-    源状态的候选，conditions 约束该步骤，defaults 是该步骤的真实动作参数。
-    普通步骤仅同动作；明确姿态goal可引用到同一目标的不同合法姿态动作，例如
-    站立goal同时绑定躺姿起身与坐姿起身，按实际姿态选择；候选数组顺序不是执行顺序。
-    只有明确姿态或生命周期目标才设置 goal_state，且必须符合目录 goal_eligible；
-    不可用 standing 等终态跳过打招呼、调色、有限闪烁等命令。
-    situation 仅描述需要模型选择的开放情境；全入口硬约束必须 situation=null，
-    将“只有主人能唤醒”放 wake 步骤的 requester_is_owner 条件，不能塞进 situation。
-    未限定请求来源的全入口硬约束，origins 同时包含 user_delegated 和 agent_autonomous。
-    参数情境未选中不影响其他请求；条件只限制其绑定转换，不扩散到其他步骤。
-    旧单链要求观察后主动执行必须绑定真实 trigger 且 origins 含 agent_autonomous；
-    完整图的观察触发放在对应内部转换的 trigger，不放顶层 trigger。
-    “你开心时做动作”等自身情绪表达设置 definition.emotion，复用回复的情绪枚举，
-    不设置观察 trigger；无额外情境时 situation=null，按用户要求保存完整动作参数。
-    情绪表达未限定来源时 origins 包含 user_delegated 和 agent_autonomous，覆盖对话与活动；
-    用户明确只在聊天或只在自主活动中表达时尊重其范围，仍由用户确认草案后生效。
-    情绪映射与观察触发不可混用；用户开心等他人情绪不得当作自身 emotion。
-    观察条件只放对应 trigger.where，动作参数一律放对应 steps 中的 defaults。
-    看到书本、食物等物体时，用目录中的 vision.target_presence，where={target:具体物体描述,detected:true}；
-    目标作为教导参数动态增加，不自造 vision.book 等事件。此观察仅判断画面中可见物体，不能识别人物身份或不可见意图。
-    看到陌生人用 vision.stranger_recognized，where={recognized:true}，必须来自本次有效身份识别未匹配登记人员。
-    面向用户统一说“看到人/主人/陌生人/物品”，不区分“看到”和“识别到”；不把人脸检测作为新的独立事件建议。
-    看到人用 vision.person_presence，看到主人用 vision.owner_recognized；后端按已启用身份事件的需求进一步做人脸比对。
-    主人和陌生人身份不使用通用目标观察替代；没有相应观察或动作能力时说明缺项，不静默缩减用户目标。
-    同一要求更新原教导；补充草案显式用 supersedes_proposal_id，保留原 operation。
-    training_selection 是界面当前查看的对象，不代表用户要求修改它；
-    独立的新约定用 create，不引用旧 teaching_id 或 supersedes_proposal_id。
-    不得为绕过校验把新建改成覆盖旧教导。
-    create/update 给出完整 name 和 effect_text，文字完整对应条件、顺序及参数。
-    失败重试必须保留触发器、身份限制和动作顺序，修正参数或如实说明能力缺项。
-    制定规则无需当前已经满足条件；不得编造请求者身份或额外插入未授权动作。
-    忠实保存用户要求，不自行添加执行间隔、冷却时间、持续在场条件、重复次数或准备动作。
-    旧单链观察 trigger 仅启动整条 steps 链，不要求原观察在后续步骤始终成立。
-    用户未明确要求执行间隔时，新规则 cooldown_s=null；修改其他内容时保留原间隔。
-    同一观察事件去重和执行中避免并发由运行层处理，不得为“避免重复”自行设置60秒等间隔。
+    先 list_training，忠实区分“做什么”和“何时选哪个行为”。
+    A 学会跳舞：behaviors 中创建完整动作链或 graph，policies=[]，无需触发事件。
+    B 灯闪时跳舞：创建或引用已有跳舞行为，policies 中创建 fixed 策略。
+    C 灯闪时智能回应：behaviors=[]，agent 策略候选引用已有跳舞/挥手，允许不行动。
+    同一草案新行为用 key 标识，策略候选通过 behavior_key 引用；已有行为引用
+    teaching_id 和 revision，不能复制现有行为的动作重新保存。
+    行为 definition 只包含 steps 或 graph（二选一）及 origins；系统推导可复用属性。
+    外部启动事件放 policy.definition.trigger；选择模式为 fixed/conditions/agent，
+    智能偏好放 policy.definition.instructions，候选适用情境放 candidate.situation。
+    graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
+    非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
+    节点与转换必须来自目录；动作参数放每步 defaults，观察条件放 trigger.where。
+    普通步骤仅同动作，明确姿态 goal 才可按实际源姿态选择不同动作；不自行追加准备动作。
+    不添加用户没要求的冷却、重复次数、持续在场条件或动作，不以改事件绕过能力校验。
+    origins 在 definition 顶层；同时供用户与策略调用的行为保留两种来源。
+    update/remove 引用确切 ID 和 expected_revision，独立新要求用 create。
+    修订待确认组合草案显式 supersedes_proposal_id，保留未要求修改的行为和策略。
+    training_selection 仅是当前查看对象，不授权改写无关内容。
+    身份、观察和定时事件只用目录已声明的事件及字段；信息不足应说明缺项。
     """
     model_config = ConfigDict(extra='forbid', strict=True)
-    operation: Literal['create', 'update', 'remove']
     unit_id: str
-    teaching_id: str | None = None
-    base_revision: int | None = Field(default=None, ge=1)
-    name: str | None = Field(default=None, description="简短完整的规则说明，通常20个汉字以内，不截断关键限制")
-    effect_text: str | None = Field(default=None, min_length=1, max_length=1200)
+    behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
+    policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
     supersedes_proposal_id: str | None = None
-    definition: Definition | None = None
 
 SCHEMAS = {'list_training': ListTraining, 'propose_training': ProposeTraining,
            'apply_training': ApplyTraining}
@@ -100,142 +78,149 @@ class TrainingAPIError(ValueError):
         self.status_code, self.details = status_code, details
 
 
-_DURATION_NUMBER = r'(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+|半)'
-_DURATION_UNIT = r'(?:毫秒|秒钟?|分钟?|小时)'
-_INTERVAL_DURATION = re.compile(
-    rf'(?:冷却(?:时间)?|(?:执行|触发|重复)?间隔(?:时间)?|隔)\s*'
-    rf'(?:(?:改|设|设置|调整)(?:为|成|到)|为|是|用|至少|最少|要|需要)?\s*'
-    rf'(?P<number>{_DURATION_NUMBER})\s*(?P<unit>{_DURATION_UNIT})')
-_REPEAT_DURATION = re.compile(
-    rf'每\s*(?P<number>{_DURATION_NUMBER})\s*(?P<unit>{_DURATION_UNIT})\s*'
-    r'(?:最多|只|才)?(?:执行|触发|做|运行)?(?:一|1)次')
-_REMOVE_INTERVAL = re.compile(
-    r'(?:取消|去掉|移除|删除|不要|不用|无需|不设置|不设|不加)\s*(?:这个|那个|这条规则的|执行|触发|任何|所有|的)*\s*'
-    r'(?:冷却(?:时间)?|间隔(?:时间)?)'
-    r'|(?:冷却(?:时间)?|(?:执行|触发)?间隔(?:时间)?)\s*(?:取消|去掉|移除|删除|不要|不用|无需|不设)')
+def _retry_baseline(attempt):
+    """Keep valid intent fragments while allowing the reported field to be fixed."""
+    params = deepcopy(attempt.get('params') or {})
+    for error in (attempt.get('result') or {}).get('validation_errors', []):
+        path = error.get('loc') or []
+        if not path or error.get('type') == 'missing':
+            continue
+        parent = params
+        try:
+            for key in path[:-1]:
+                parent = parent[key]
+            key = path[-1]
+            value = parent[key]
+            # A model-level validator can reject a whole graph combination;
+            # its valid children still carry the user's original constraints.
+            if error.get('type') == 'value_error' and isinstance(value, (dict, list)):
+                continue
+            if isinstance(parent, dict):
+                parent.pop(key, None)
+            elif isinstance(parent, list):
+                parent[key] = None
+        except (KeyError, IndexError, TypeError):
+            continue
+    return {**attempt, 'params': params}
 
 
-def _duration_seconds(number: str, unit: str) -> float:
-    """Read only the duration bound to an explicit repeat-interval request."""
-    if number == '半':
-        value = .5
-    elif number[0].isdigit():
-        value = float(number)
-    else:
-        digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
-        section = value = digit = 0
-        for char in number:
-            if char in digits:
-                digit = digits[char]
-            elif char == '万':
-                value += (section + digit) * 10000
-                section = digit = 0
-            else:
-                section += (digit or 1) * {'十': 10, '百': 100, '千': 1000}[char]
-                digit = 0
-        value += section + digit
-    scale = .001 if unit == '毫秒' else 3600 if unit == '小时' else 60 if unit.startswith('分') else 1
-    return value * scale
+def _preserves_fragment(previous, current):
+    if isinstance(previous, dict):
+        return isinstance(current, dict) and all(
+            key in current and _preserves_fragment(value, current[key])
+            for key, value in previous.items())
+    if isinstance(previous, list):
+        return isinstance(current, list) and len(previous) == len(current) and all(
+            before is None or _preserves_fragment(before, after)
+            for before, after in zip(previous, current))
+    return previous == current
 
 
-def _check_requested_cooldown(definition, previous, source_text):
-    """Model proposals cannot invent or change a saved repeat interval.
-
-    The source comes from the authenticated role turn, never model arguments.
-    Action durations and unrelated numbers do not authorize a repeat interval.
-    Unrecognized wording fails with corrective feedback rather than guessing.
-    """
-    proposed = definition.get('cooldown_s')
-    baseline = (previous or {}).get('cooldown_s')
-    source = source_text if isinstance(source_text, str) else ''
-    requested = [_duration_seconds(match['number'], match['unit'])
-                 for pattern in (_INTERVAL_DURATION, _REPEAT_DURATION)
-                 for match in pattern.finditer(source)]
-    expected = baseline
-    if _REMOVE_INTERVAL.search(source):
-        expected = None
-        if proposed is None:
-            return
-    elif len(set(requested)) == 1:
-        expected = requested[0]
-        if proposed == requested[0]:
-            return
-    elif not requested and proposed == baseline:
-        return
-    raise ValueError('cooldown_not_requested: do not add or change an execution interval without '
-                     f'an explicit user interval request; use cooldown_s={json.dumps(expected)} '
-                     'to match this request and the prior definition; a new rule defaults to null, '
-                     'and action duration is not a repeat interval')
+def _preserves_conditions(previous, current):
+    return all(any(_preserves_fragment(condition, candidate) for candidate in current)
+               for condition in previous if isinstance(condition, dict))
 
 
-def _preserve_event_request(arguments, attempts, catalog):
+def _preserve_behavior_request(arguments, attempts, catalog):
     """Keep one original behavior baseline; rejected repairs cannot redefine it."""
     definition = arguments.get('definition') or {}
     edges = {edge['id']: edge for edge in catalog.get('transitions', [])}
     def actions(step):
         return {(edges[key]['action'], json.dumps(edges[key].get('selector_params', {}), sort_keys=True))
                 for key in step.get('transition_ids', []) if key in edges and edges[key].get('action')}
-    from cloud.agents.common.training.graph_definition import iter_steps
-    new_steps = iter_steps(definition)
+    def steps(value):
+        graph = value.get('graph') or {}
+        rows = ([step for edge in graph.get('transitions', []) if isinstance(edge, dict)
+                 for step in edge.get('steps', [])] if graph else value.get('steps', []))
+        return [row for row in rows if isinstance(row, dict)]
+    new_steps = steps(definition)
     for attempt in attempts:
-        if (attempt.get('result') or {}).get('execution_phase') == 'validation':
-            continue  # A malformed, never-dispatched definition is not a saved semantic baseline.
         old = attempt.get('params') or {}
-        if (attempt.get('tool') != 'propose_training' or old.get('unit_id') != arguments.get('unit_id')
-                or old.get('operation') != arguments.get('operation')
-                or old.get('teaching_id') != arguments.get('teaching_id')):
-            continue
         before = old.get('definition') or {}
-        old_steps = iter_steps(before)
-        if not old_steps:
-            continue
-        old_actions = set().union(*(actions(step) for step in old_steps))
-        new_actions = set().union(*(actions(step) for step in new_steps)) if new_steps else set()
-        related = (bool(old.get('teaching_id')) or old.get('name') == arguments.get('name')
-                   or bool(old_actions & new_actions))
-        if not related:
+        old_steps = steps(before)
+        if not old_steps and not isinstance(before.get('graph'), dict):
             continue
         if before.get('graph'):
             previous_graph, current_graph = before['graph'], definition.get('graph')
-            if (not current_graph or previous_graph.get('entry') != current_graph.get('entry')
-                    or previous_graph.get('terminals', []) != current_graph.get('terminals', [])
-                    or previous_graph.get('nodes') != current_graph.get('nodes')):
+            if (not current_graph or any(key in previous_graph and not _preserves_fragment(
+                    previous_graph[key], current_graph.get(key)) for key in ('entry', 'terminals', 'nodes'))):
                 raise ValueError('training_graph_changed_on_retry: preserve the requested states, entry and endings')
             previous_edges = previous_graph.get('transitions', [])
             current_edges = current_graph.get('transitions', [])
             if len(previous_edges) != len(current_edges):
                 raise ValueError('training_graph_changed_on_retry: preserve every transition')
             for previous, current in zip(previous_edges, current_edges):
-                if any(previous.get(key) != current.get(key) for key in ('id', 'source', 'target', 'trigger')):
+                if any(key in previous and not _preserves_fragment(previous[key], current.get(key))
+                       for key in ('id', 'source', 'target', 'trigger')):
                     raise ValueError('training_graph_changed_on_retry: preserve transition events and connections')
-                if any(condition not in current.get('conditions', []) for condition in previous.get('conditions', [])):
+                if not _preserves_conditions(previous.get('conditions', []), current.get('conditions', [])):
                     raise ValueError('training_guard_removed_on_retry')
-        if before.get('emotion') is not None and before['emotion'] != definition.get('emotion'):
-            raise ValueError('training_emotion_changed_on_retry: preserve the requested emotional expression')
-        trigger, updated = before.get('trigger'), definition.get('trigger')
-        if trigger and (not updated or updated.get('event_id') != trigger.get('event_id')
-                or any((updated.get('where') or {}).get(key) != value
-                       for key, value in (trigger.get('where') or {}).items())):
-            raise ValueError('event_trigger_changed_on_retry: preserve the requested event and observation conditions')
-        if not set(before.get('origins', [])) <= set(definition.get('origins', [])):
+        if not {origin for origin in before.get('origins', []) if isinstance(origin, str)} <= set(definition.get('origins', [])):
             raise ValueError('training_scope_weakened_on_retry')
-        if (before.get('situation') is None and before.get('emotion') is None
-                and definition.get('situation') is not None):
-            raise ValueError('global_guard_became_optional_situation_on_retry')
         if len(old_steps) != len(new_steps):
             raise ValueError('training_sequence_changed_on_retry: preserve all requested steps and their order')
         for previous, current in zip(old_steps, new_steps):
             previous_actions, current_actions = actions(previous), actions(current)
             if previous_actions and current_actions and not previous_actions & current_actions:
                 raise ValueError('training_sequence_changed_on_retry')
-            for condition in previous.get('conditions', []):
-                if condition not in current.get('conditions', []):
-                    raise ValueError('training_guard_removed_on_retry: preserve identity and transition conditions')
-            if previous.get('goal_state') != current.get('goal_state'):
+            if not _preserves_conditions(previous.get('conditions', []), current.get('conditions', [])):
+                raise ValueError('training_guard_removed_on_retry: preserve identity and transition conditions')
+            if 'goal_state' in previous and previous['goal_state'] != current.get('goal_state'):
                 raise ValueError('training_goal_changed_on_retry')
         # Later attempts may themselves have been rejected for changing this
         # baseline. Treating every attempted repair as another constraint can
         # make returning to the original request impossible (A -> B -> A).
+        return
+
+
+def _preserve_event_request(arguments, attempts, catalog):
+    """A validation repair preserves the original behavior and policy intent."""
+    # Schema rejection means nothing was dispatched, not that the original
+    # requested conditions may be discarded. Anchor to the first proposal so
+    # rejected intermediate repairs cannot become additional requirements.
+    attempts = [_retry_baseline(attempt) for attempt in attempts
+        if attempt.get('tool') == 'propose_training'
+        and isinstance(attempt.get('params'), dict)
+        and attempt['params'].get('unit_id') == arguments.get('unit_id')
+        and any(attempt['params'].get(field) for field in ('behaviors', 'policies'))][:1]
+    if attempts:
+        original = attempts[0]['params']
+        for field in ('behaviors', 'policies'):
+            previous, current = original.get(field, []), arguments.get(field, [])
+            if isinstance(previous, list) and len(previous) != len(current):
+                raise ValueError('training_components_changed_on_retry')
+            for before, after in zip(previous, current):
+                if isinstance(before, dict) and any(key in before and before[key] != after.get(key)
+                        for key in ('key', 'operation', 'teaching_id', 'policy_id', 'expected_revision')):
+                    raise ValueError('training_components_changed_on_retry')
+    for index, behavior in enumerate(arguments.get('behaviors', [])):
+        previous = []
+        for attempt in attempts:
+            old_behaviors = (attempt.get('params') or {}).get('behaviors', [])
+            if index < len(old_behaviors) and isinstance(old_behaviors[index], dict):
+                previous.append({**attempt, 'params': {'unit_id': arguments['unit_id'], **old_behaviors[index]}})
+        _preserve_behavior_request({'unit_id': arguments['unit_id'], **behavior}, previous, catalog)
+    for attempt in attempts:
+        old = attempt.get('params') or {}
+        for before, policy in zip(old.get('policies', []), arguments.get('policies', [])):
+            if not isinstance(before, dict):
+                continue
+            prior, current = before.get('definition'), policy.get('definition')
+            if not prior or not current:
+                continue
+            if 'trigger' in prior and not _preserves_fragment(prior['trigger'], current.get('trigger')):
+                raise ValueError('event_trigger_changed_on_retry')
+            if 'mode' in prior and prior['mode'] != current.get('mode'):
+                raise ValueError('response_mode_changed_on_retry')
+            for candidate in prior.get('candidates', []):
+                if not isinstance(candidate, dict):
+                    continue
+                reference = {key: candidate[key] for key in ('behavior_key', 'teaching_id', 'revision')
+                             if key in candidate}
+                updated = next((row for row in current.get('candidates', [])
+                                if _preserves_fragment(reference, row)), None)
+                if updated is None or not _preserves_conditions(candidate.get('conditions', []), updated.get('conditions', [])):
+                    raise ValueError('response_candidate_changed_on_retry')
         return
 
 
@@ -252,131 +237,94 @@ _MODEL_RECORD_FIELDS = (
     'transition_ids', 'transitionLabel', 'summaryText', 'changeText', 'scopeText',
     'stepSummaries',
 )
-_MODEL_PROPOSAL_FIELDS = (
-    'proposal_id', 'operation', 'unit_id', 'teaching_id', 'expected_revision',
-    'capability_hash', 'expires_at', 'confirmation_allowed', 'reasons',
-    'confirmed', 'cancelled', 'superseded', 'superseded_by', 'expired',
-    'beforeSummaryText', 'afterSummaryText', 'transition_ids', 'transitionLabel',
-    'summaryText', 'changeText', 'scopeText', 'stepSummaries',
-)
-
-
 def _model_record(record):
     return {key: deepcopy(record[key]) for key in _MODEL_RECORD_FIELDS if key in record}
 
 
+def _model_policy(policy):
+    fields = ('schema_version', 'policy_id', 'unit_id', 'space_id', 'revision', 'name',
+              'definition', 'desired_status', 'capability_hash', 'valid', 'validation_reasons')
+    return {key: deepcopy(policy[key]) for key in fields if key in policy}
+
+
 def _model_proposal(proposal):
-    result = {key: deepcopy(proposal[key]) for key in _MODEL_PROPOSAL_FIELDS if key in proposal}
-    for key in ('before', 'after'):
-        if key in proposal:
-            result[key] = _model_record(proposal[key]) if proposal[key] is not None else None
-    result['status'] = (
-        'confirmed' if proposal.get('confirmed') else
+    fields = ('proposal_id', 'unit_id', 'expected_revision', 'capability_hash', 'expires_at',
+              'confirmation_allowed', 'reasons', 'confirmed', 'cancelled', 'superseded',
+              'superseded_by', 'expired', 'summaryText', 'changeText')
+    result = {key: deepcopy(proposal[key]) for key in fields if key in proposal}
+    for field, project in (('behaviors', _model_record), ('policies', _model_policy)):
+        result[field] = [{**{key: deepcopy(row[key]) for key in ('key', 'operation', 'expected_revision') if key in row},
+                          **{key: project(row[key]) if row.get(key) is not None else None for key in ('before', 'after')}}
+                         for row in proposal.get(field, [])]
+    result['status'] = ('confirmed' if proposal.get('confirmed') else
         'cancelled' if proposal.get('cancelled') else
         'superseded' if proposal.get('superseded') or proposal.get('superseded_by') else
         'expired' if proposal.get('expired') else
-        'blocked' if proposal.get('confirmation_allowed') is False or proposal.get('reasons') else 'pending'
-    )
+        'blocked' if proposal.get('confirmation_allowed') is False or proposal.get('reasons') else 'pending')
     return result
 
 
 def _model_snapshot(snapshot):
-    """Project current configuration; management history stays in its API/store."""
+    """Only current behaviors and policies become model context; never audit history."""
     return {
         **{key: deepcopy(snapshot[key]) for key in ('unit_id', 'space_id', 'catalog', 'cursor') if key in snapshot},
-        'records': [_model_record(record) for record in snapshot.get('records', [])
-                    if record.get('desired_status') != 'removed'],
-        'proposals': [_model_proposal(proposal) for proposal in snapshot.get('proposals', [])],
+        'behaviors': [_model_record(row) for row in snapshot.get('behaviors', snapshot.get('records', []))
+                      if row.get('desired_status') != 'removed'],
+        'policies': [_model_policy(row) for row in snapshot.get('policies', [])
+                     if row.get('desired_status') != 'removed'],
+        'proposals': [_model_proposal(row) for row in snapshot.get('proposals', [])],
     }
 
 
+async def _training_snapshot(unit_id, context, api_call):
+    _selection(context, unit_id)
+    path = '/api/training?' + urllib.parse.urlencode({'unit_id': unit_id})
+    return _model_snapshot(await api_call(path, None, context, method='GET'))
+
+
 async def list_training(arguments, context, api_call):
+    from cloud.agents.common.training.model_context import training_view
     args = ListTraining.model_validate(arguments).model_dump()
-    _selection(context, args['unit_id'])
-    path = '/api/training?' + urllib.parse.urlencode({'unit_id': args['unit_id']})
-    snapshot = await api_call(path, None, context, method='GET')
-    return _model_snapshot(snapshot)
+    snapshot = await _training_snapshot(args.pop('unit_id'), context, api_call)
+    return training_view(snapshot, **args)
+
 
 async def propose_training(arguments, context, api_call):
-    # The shared Graph runner omits nulls after schema validation. Restore
-    # required nullable Definition fields before the adapter revalidates.
-    arguments = dict(arguments)
-    if isinstance(arguments.get('definition'), dict):
-        definition = dict(arguments['definition'])
-        definition.setdefault('cooldown_s', None)
-        definition.setdefault('trigger', None)
-        arguments['definition'] = definition
-    validated = ProposeTraining.model_validate(arguments)
-    args = validated.model_dump(exclude_none=True)
-    if validated.definition is not None:
-        args['definition'] = validated.definition.model_dump()
-    selection = _selection(context, args['unit_id'])
-    snapshot = await list_training({'unit_id': args['unit_id']}, context, api_call)
+    args = ProposeTraining.model_validate(arguments).model_dump(exclude_none=True)
+    selection = _selection(context, args['unit_id']) or {}
+    snapshot = await _training_snapshot(args['unit_id'], context, api_call)
     _preserve_event_request(args, context.get('proposal_attempts', []), snapshot['catalog'])
-    selected_proposal = (selection or {}).get('proposal_id')
-    # Viewing a draft is context, not a request to replace it. Only an
-    # explicit proposal reference can supersede its saved definition.
     supersedes = args.get('supersedes_proposal_id')
-    previous_definition = (context.get('behavior_draft') or {}).get('definition')
-    if selected_proposal and supersedes and supersedes != selected_proposal:
-        raise ValueError('selection_proposal_mismatch')
+    selected_behavior_key = None
     if supersedes:
-        previous = next((p for p in snapshot.get('proposals', []) if p['proposal_id'] == supersedes), None)
-        if previous is None or previous.get('confirmed') or previous.get('cancelled') or previous.get('superseded') or previous.get('expired'):
+        if selection.get('proposal_id') and supersedes != selection['proposal_id']:
+            raise ValueError('selection_proposal_mismatch')
+        previous = next((row for row in snapshot['proposals'] if row['proposal_id'] == supersedes), None)
+        if not previous or previous['status'] != 'pending':
             raise ValueError('proposal_not_editable')
-        previous_definition = (previous.get('after') or {}).get('definition')
-        args['supersedes_proposal_id'] = supersedes
-        args['operation'] = previous['operation']
-        if previous['operation'] != 'create':
-            args['teaching_id'] = previous['teaching_id']
-            args['base_revision'] = previous['expected_revision']
-        else:
-            args.pop('teaching_id', None)
-            args.pop('base_revision', None)
-    definition = args.get('definition')
-    bare_transition = selection and not selection.get('teaching_id') and not selection.get('proposal_id')
-    if bare_transition and definition and selection['transition_id'] not in definition_transition_ids(definition):
-        selected = next((edge for edge in snapshot['catalog']['transitions']
-                         if edge['id'] == selection['transition_id']), {})
-        raise TrainingAPIError('selection_transition_mismatch', status_code=422, details={
-            'selected_transition': selection['transition_id'],
-            'selected_action': selected.get('action'),
-            'proposed_transitions': definition_transition_ids(definition),
-            'hint': 'The proposal does not match the selected editing target. Preserve the '
-                    'requested trigger and actions; do not change them to bypass this mismatch.',
-        })
-    operation = args['operation']
-    if operation in ('create', 'update'):
-        if not args.get('name') or not args['name'].strip():
-            raise ValueError('rule_summary_required: provide a concise name describing the complete updated rule')
-        # Never carry an old explanation over a changed definition. Both texts
-        # are generated in this role Graph turn; an omitted detail uses its new
-        # concise rule sentence rather than an unrelated historical description.
-        args.setdefault('effect_text', args['name'])
-    if (operation != 'create' and selection and selection.get('teaching_id')
-            and args.get('teaching_id') != selection['teaching_id']):
-        raise ValueError('selection_teaching_mismatch')
-    payload = {k: v for k, v in args.items() if k != 'base_revision'}
-    # Geometry comes from the authenticated visual draft, never model arguments.
-    # Keep it with the same complete teaching when chat revises its steps.
-    if operation in ('create', 'update') and (context.get('behavior_draft') or {}).get('layout') is not None:
-        payload['layout'] = deepcopy(context['behavior_draft']['layout'])
-    payload['capability_hash'] = snapshot['catalog']['hash']
-    if operation == 'create':
-        payload['expected_revision'] = 0
-    else:
-        record = next((r for r in snapshot['records'] if r['teaching_id'] == args.get('teaching_id')), None)
-        if record is None or args.get('base_revision') != record['revision']:
-            raise ValueError('teaching_revision_mismatch')
-        if selection and not selection.get('proposal_id') and selection['transition_id'] not in definition_transition_ids(record['definition']):
-            raise ValueError('selection_transition_mismatch')
-        payload['expected_revision'] = args['base_revision']
-        if previous_definition is None:
-            previous_definition = record['definition']
-    if definition is not None:
-        _check_requested_cooldown(definition, previous_definition, context.get('source_text'))
-    proposal = await api_call('/api/training/proposals', payload, context, method='POST')
-    return _model_proposal(proposal)
+        selected_behavior_key = next((row.get('key') for row in previous['behaviors']
+            if selection.get('teaching_id') and (row.get('after') or {}).get('teaching_id') == selection['teaching_id']), None)
+    for kind, identity, records in (('behaviors', 'teaching_id', snapshot['behaviors']),
+                                    ('policies', 'policy_id', snapshot['policies'])):
+        for edit in args[kind]:
+            if edit['operation'] != 'create':
+                if selection.get(identity) and selection[identity] != edit.get(identity):
+                    raise ValueError('selection_teaching_mismatch' if kind == 'behaviors' else 'selection_policy_mismatch')
+                current = next((row for row in records if row[identity] == edit.get(identity)), None)
+                if current is None or current['revision'] != edit['expected_revision']:
+                    raise ValueError('teaching_revision_mismatch' if kind == 'behaviors' else 'response_policy_revision_changed')
+            if kind == 'behaviors':
+                # Visual geometry belongs to the authenticated editor, not model arguments.
+                edit.pop('layout', None)
+                draft = context.get('behavior_draft') or {}
+                if edit['operation'] != 'remove' and draft.get('layout') is not None and (
+                        bool(selection.get('teaching_id') and selection['teaching_id'] == edit.get('teaching_id'))
+                        or bool(selected_behavior_key and selected_behavior_key == edit['key'])
+                        or len(args['behaviors']) == 1):
+                    edit['layout'] = deepcopy(draft['layout'])
+    payload = TeachingProposalRequest.model_validate({**args, 'capability_hash': snapshot['catalog']['hash']}).model_dump()
+    return _model_proposal(await api_call('/api/training/proposals', payload, context, method='POST'))
+
 
 async def internal_api_call(path, payload, context, *, method='POST'):
     """The caller owns context; model arguments cannot supply source or authority."""
@@ -427,6 +375,8 @@ async def prepare_training_application(
                 or trusted.persist is not False or trusted.space_id != 'main'
                 or not trusted.session_id or (trusted.expires_at and trusted.expires_at <= time.time())):
             raise ValueError('trusted_autonomous_context_required')
+        if not trusted.response_policy_id or type(trusted.response_policy_revision) is not int:
+            raise ValueError('response_policy_required')
         from cloud.agents.common.training import service, store
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.runner import invoke_blocking
@@ -438,9 +388,8 @@ async def prepare_training_application(
 
         snapshot = await invoke_blocking(read_current)
     else:
-        snapshot = await list_training({'unit_id': args['unit_id']}, context,
-                                       api_call or internal_api_call)
-    record = next((row for row in snapshot['records']
+        snapshot = await _training_snapshot(args['unit_id'], context, api_call or internal_api_call)
+    record = next((row for row in snapshot.get('behaviors', snapshot.get('records', []))
                    if row['teaching_id'] == args['teaching_id']), None)
     if record is None or record.get('desired_status') != 'enabled':
         raise ValueError('training_not_enabled')
@@ -457,19 +406,9 @@ async def prepare_training_application(
     definition = validate_definition(record['definition'], catalog)
     if definition.get('graph') and args['overrides']:
         raise ValueError('graph_parameters_fixed: revise the complete behavior to change graph parameters')
-    execution_context = None
-    if definition['trigger']:
-        from cloud.agents.common.training.events import SHARED_EVENT_IDS, validate_trigger_event
-        if (definition['trigger']['event_id'] not in SHARED_EVENT_IDS
-                or not isinstance(trusted, ExecutionContext) or trusted.origin_kind != 'agent_autonomous'):
-            raise ValueError('event_training_requires_event')
-        validate_trigger_event(definition['trigger'], trusted.trigger_event, catalog, now=time.time(), record=record)
-        if args['overrides']:
-            raise ValueError('event_training_parameters_fixed')
-        from dataclasses import replace
-        execution_context = replace(trusted, trigger_ref=record['teaching_id'],
-            trigger_revision=record['revision'], trigger_observation_id=definition['trigger']['event_id'],
-            trigger_situation_confirmed=bool(definition.get('situation')), trigger_event_admitted=False)
+    if (not definition['reusable'] or definition['trigger'] or definition.get('situation')
+            or definition.get('emotion') is not None or definition.get('cooldown_s') is not None):
+        raise ValueError('pure_behavior_required')
     if len(definition['steps']) > 1 and args['overrides']:
         raise ValueError('ambiguous_overrides: multi-step parameters must be revised in a complete teaching draft')
     for index in range(len(definition['steps'])):
@@ -487,8 +426,6 @@ async def prepare_training_application(
             'steps': definition['steps'],
             'training_ref': record['teaching_id'], 'training_revision': record['revision'],
             'training_overrides': args['overrides'],
-            **({'trigger_event': deepcopy(trusted.trigger_event),
-                'execution_context': execution_context} if definition['trigger'] else {}),
             **response_context}
 
 

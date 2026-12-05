@@ -91,3 +91,34 @@ async def test_model_failure_never_dispatches_tool(tmp_path):
     assert "model.error" in names
     assert "tool.dispatch" not in names
     assert run.status == "error"
+
+
+@pytest.mark.asyncio
+async def test_schema_repair_uses_real_event_emitter_before_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv('SSM_USER_GOALS_DIR', str(tmp_path / 'goals'))
+    configure_logging('api', log_dir=tmp_path / 'logs')
+    current = GraphRun('schema-trace', 'schema-session', '调成紫色', time.time() + 10,
+                       agent_id='esp32_desk_led')
+    executed = []
+
+    async def execute(_name, args, step_id):
+        executed.append(step_id)
+        return {'result': 'ok', 'task_id': 'confirmed'}
+
+    with bind_context(agent_id=current.agent_id, session_id=current.session_id,
+                      run_id=current.run_id):
+        await run_role_graph(current, model=Model([
+            AIMessage(content='', tool_calls=[{'name': 'set_led_steady', 'id': 'bad',
+                'args': {'r': -1, 'g': 0, 'b': 255}}]),
+            AIMessage(content='', tool_calls=[{'name': 'set_led_steady', 'id': 'fixed',
+                'args': {'r': 120, 'g': 30, 'b': 255}}]),
+        ]), tool_schemas={'set_led_steady': SetLedSteady},
+            build_messages=lambda run: [HumanMessage(content=run.goal)], execute=execute,
+            checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
+            effect_ledger=FileEffectLedger(tmp_path / 'effects'))
+
+    events = _events(tmp_path / 'logs')
+    failure, = [event for event in events if event['event'] == 'tool.validation_failed']
+    assert failure['result']['dispatched'] is False
+    assert failure['result']['validation_errors'][0]['loc'] == ['r']
+    assert executed == ['fixed'] and current.status == 'ok'

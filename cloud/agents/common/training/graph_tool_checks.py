@@ -16,23 +16,24 @@ from cloud.space.execution import ExecutionContext
 
 def test_training_proposal_schema_accepts_one_complete_graph(behavior_graph):
     _, _, definition, _ = behavior_graph
-    proposed = ProposeTraining.model_validate({'unit_id': 'go2', 'operation': 'create',
-        'name': '人前互动', 'definition': definition})
-    assert proposed.definition.steps == []
-    assert len(proposed.definition.graph.transitions) == 2
+    proposed = ProposeTraining.model_validate({'unit_id': 'go2', 'behaviors': [{
+        'key': 'main', 'operation': 'create', 'expected_revision': 0, 'name': '人前互动',
+        'definition': {key: definition[key] for key in ('steps', 'graph', 'origins') if key in definition}}]})
+    assert proposed.behaviors[0].definition.steps == []
+    assert len(proposed.behaviors[0].definition.graph.transitions) == 2
 
 
 def test_retry_cannot_drop_internal_events_or_change_graph_connections(behavior_graph):
     _, catalog, definition, _ = behavior_graph
-    original = {'unit_id': 'go2', 'operation': 'create', 'name': '人前互动',
-                'definition': definition}
+    original = {'unit_id': 'go2', 'behaviors': [{'key': 'main', 'operation': 'create',
+                'expected_revision': 0, 'name': '人前互动', 'definition': definition}]}
     attempts = [{'tool': 'propose_training', 'params': original}]
     repaired = deepcopy(original)
-    repaired['definition']['graph']['transitions'][1]['trigger'] = None
+    repaired['behaviors'][0]['definition']['graph']['transitions'][1]['trigger'] = None
     with pytest.raises(ValueError, match='training_graph_changed_on_retry'):
         _preserve_event_request(repaired, attempts, catalog)
     repaired = deepcopy(original)
-    repaired['definition']['graph']['transitions'][1]['target'] = 'start'
+    repaired['behaviors'][0]['definition']['graph']['transitions'][1]['target'] = 'start'
     with pytest.raises(ValueError, match='training_graph_changed_on_retry'):
         _preserve_event_request(repaired, attempts, catalog)
     _preserve_event_request(original, attempts, catalog)
@@ -43,7 +44,7 @@ async def test_apply_training_prepares_the_whole_graph_without_dispatch_or_flatt
     _, catalog, definition, session = behavior_graph
     record = save_visual({'unit_id': 'go2', 'operation': 'create', 'name': '人前互动',
         'save_id': 'graph-tool', 'expected_revision': 0,
-        'capability_hash': catalog['hash'], 'definition': definition}, session)
+        'capability_hash': catalog['hash'], 'definition': {key: definition[key] for key in ('steps', 'graph', 'origins') if key in definition}}, session)
     calls = []
     async def api(path, payload, context, *, method):
         calls.append((path, payload, method))

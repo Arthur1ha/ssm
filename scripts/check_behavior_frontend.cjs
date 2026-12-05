@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--authoring','--independent-events','--behavior-graph','--connections','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -18,7 +18,7 @@ if(process.argv.includes('--full')) {
   }
   process.exit(0);
 }
-if(!scenarios.some(scenario=>process.argv.includes(scenario)))process.argv.push('--authoring');
+if(!scenarios.some(scenario=>process.argv.includes(scenario)))process.argv.push('--behavior-graph');
 const fixture = process.env.SSM_CHECK_FIXTURE ? JSON.parse(fs.readFileSync(process.env.SSM_CHECK_FIXTURE,'utf8')) : JSON.parse(execFileSync('uv',['run','python','-c',`
 import json
 from cloud.go2.card import _build_go2_card
@@ -31,8 +31,6 @@ lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring'
     'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
 print(json.dumps({key:{'card':card,'catalog':catalog_for(card)} for key,card in [('go2',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
-if(process.argv.includes('--independent-events'))
-  for(const edge of fixture.go2.catalog.transitions)edge.events=[];
 const compile = file => transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code;
 const html = fs.readFileSync('app/index.html','utf8');
 
@@ -114,7 +112,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         const result=autoLayout(...args);
         return delayed?result.then(value=>new Promise(resolve=>{window.__releaseLayout=()=>resolve(value);})):result;
       };
-      window.__fixtures=fixture;window.__writes=[];window.__proposals=[];window.__records=[];
+      window.__fixtures=fixture;window.__writes=[];window.__proposals=[];window.__records=[];window.__policies=[];
       window.__state={epoch:'editor-test',revision:1,connected:true,connection_state:'online',
         activity_state:'active',life_state:'idle',body_state:'standing',body_confirmation:'observed',body_telemetry_fresh:true,
         available_actions:['StandUp','StandDown','Sit','RiseSit','Hello','Stretch','Dance1','Dance2','Move','EnterMoveControl','StopMove'],
@@ -123,14 +121,19 @@ const html = fs.readFileSync('app/index.html','utf8');
       window.__key='go2';
       apiClient.eventsConnected=true;apiClient.devicesSynced=true;
       window.__emit=detail=>apiClient.dispatchEvent(new CustomEvent('server-event',{detail}));
-      window.__preview=(definition,source_kind='visual_edit',source_run_id=null,body={})=>{
-        const item={proposal_id:'proposal_'+(__proposals.length+1),unit_id:__fixtures[__key].card.unit_id,
-          teaching_id:body.teaching_id || 'behavior_'+(__proposals.length+1),operation:body.operation || 'create',
-          expected_revision:body.expected_revision || 0,capability_hash:__fixtures[__key].catalog.hash,
-          source_kind,source_run_id,source_text:source_kind==='visual_edit'?'白板编辑':'看到主人先打招呼再跳舞',
-          created_at:Date.now()/1000,confirmation_allowed:true,transition_ids:[...new Set(definition.steps.flatMap(s=>s.transition_ids))],
-          after:{definition,...(body.layout?{layout:structuredClone(body.layout)}:{}),name:body.name || '有序回应',revision:1,desired_status:'enabled',loaded_revision:null,load_status:'awaiting_load'}};
-        item.after.teaching_id=item.teaching_id;item.after.capability_hash=item.capability_hash;
+      window.__preview=(definition,source_kind='conversation',source_run_id=null,body={})=>{
+        const unit_id=__fixtures[__key].card.unit_id,capability_hash=__fixtures[__key].catalog.hash;
+        const record={unit_id,teaching_id:body.teaching_id || 'behavior_'+(__proposals.length+1),
+          definition:{...BehaviorDraft.authorDefinition(definition),reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null},
+          name:body.name || '有序回应',revision:(body.expected_revision || 0)+1,desired_status:'enabled',
+          loaded_revision:null,load_status:'awaiting_load',capability_hash,...(body.layout?{layout:structuredClone(body.layout)}:{})};
+        const behavior={key:'behavior',operation:body.operation || 'create',expected_revision:body.expected_revision || 0,
+          before:__records.find(item=>item.teaching_id===record.teaching_id) || null,after:record};
+        const item={proposal_id:'proposal_'+(__proposals.length+1),unit_id,expected_revision:0,capability_hash,
+          source_kind,source_run_id,source_text:'教会你先打招呼再跳舞',created_at:Date.now()/1000,confirmation_allowed:true,
+          behaviors:[behavior],policies:[],request:{unit_id,capability_hash,behaviors:[{key:'behavior',operation:behavior.operation,
+            teaching_id:behavior.operation==='update'?record.teaching_id:null,expected_revision:behavior.expected_revision,
+            name:record.name,definition:BehaviorDraft.authorDefinition(definition),layout:record.layout || null}],policies:[]}};
         __proposals.push(item);return structuredClone(item);
       };
       apiClient.request=async(url,options={})=>{
@@ -145,11 +148,9 @@ const html = fs.readFileSync('app/index.html','utf8');
           const body=options.body,current=__records.find(row=>row.teaching_id===body.teaching_id);
           if(body.operation==='update' && current?.revision!==body.expected_revision)throw Object.assign(new Error('revision_conflict'),{status:409});
           const record={...current,unit_id:body.unit_id,teaching_id:body.teaching_id || 'saved_'+(Object.keys(__savedRequests).length+1),
-            name:body.name,definition:structuredClone(body.definition),layout:structuredClone(body.layout),capability_hash:body.capability_hash,
+            name:body.name,definition:{...structuredClone(body.definition),reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null},layout:structuredClone(body.layout),capability_hash:body.capability_hash,
             revision:body.expected_revision+1,desired_status:current?.desired_status || 'enabled',loaded_revision:null,load_status:'awaiting_load',updated_at:Date.now()/1000};
-          if(body.connections)record.board={layout:structuredClone(body.layout),edges:body.connections.map((row,index)=>({
-            ...structuredClone(row),teaching_id:index===0?record.teaching_id:row.teaching_id || record.teaching_id+'_edge_'+index,
-            revision:index===0?record.revision:(row.expected_revision || 0)+1}))};
+          if(body.connections)throw new Error('Retired board connections are not an authoring contract');
           __records=[...__records.filter(row=>row.teaching_id!==record.teaching_id),record];
           __savedRequests[body.save_id]=structuredClone(record);
           if(window.__loseSave){window.__loseSave=false;throw new Error('模拟保存回执丢失');}
@@ -166,14 +167,17 @@ const html = fs.readFileSync('app/index.html','utf8');
         if(url.startsWith('/api/training/proposals/') && url.endsWith('/confirm')) {
           const proposal=__proposals.find(p=>url.includes('/'+p.proposal_id+'/'));
           proposal.confirmed=true;
-          const record={...structuredClone(proposal.after),unit_id:proposal.unit_id,
-            revision:proposal.expected_revision+1,teaching_id:proposal.teaching_id};
-          __records=[record];return record;
+          const behaviors=proposal.behaviors.map(change=>structuredClone(change.after));
+          const policies=proposal.policies.map(change=>structuredClone(change.after));
+          __records=[...__records.filter(record=>!behaviors.some(item=>item.teaching_id===record.teaching_id)),...behaviors];
+          __policies=[...__policies.filter(policy=>!policies.some(item=>item.policy_id===policy.policy_id)),...policies];
+          return {saved:true,executed:false,proposal_id:proposal.proposal_id,behaviors,policies};
         }
         if(url.startsWith('/api/training/proposals/')) return structuredClone(__proposals.find(p=>url.endsWith('/'+p.proposal_id)) || {});
         if(url.startsWith('/api/training/proposals')) return {proposals:structuredClone(__proposals)};
         if(url.endsWith('/training')) return {unit_id:__fixtures[__key].card.unit_id,
-          catalog:structuredClone(__fixtures[__key].catalog),records:structuredClone(__records)};
+          catalog:structuredClone(__fixtures[__key].catalog),records:structuredClone(__records),behaviors:structuredClone(__records),policies:structuredClone(__policies)};
+        if(url.endsWith('/response-policies'))return {unit_id:__fixtures[__key].card.unit_id,catalog:structuredClone(__fixtures[__key].catalog),policies:structuredClone(__policies)};
         if(url.startsWith('/api/commands/')) {
           if(options.body.action==='chat' && window.__nextDefinition) {
             const run=options.body.params.task_id || options.body.params.run_id;
@@ -248,6 +252,63 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.deepEqual(await page.$$eval('.device-overview__mode-options button',nodes=>nodes.map(node=>node.textContent).sort()),
       ['休息','待命','互动','探索'].sort(),'The actual overview retains all four LIFE mode buttons');
     console.log('PASS: real product loader, no feedback cards or collapsed parameters, no custom stop and no entry side effects.');
+    if(process.argv.includes('--teaching-bundle')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{
+        const catalog=__fixtures.go2.catalog;
+        const definition=action=>BehaviorDraft.definitionFor([BehaviorDraft.stepFor(catalog.transitions.find(edge=>edge.action===action && edge.src==='standing'))]);
+        const pending=__preview(definition('Dance1'));
+        const bundle=__proposals.find(item=>item.proposal_id===pending.proposal_id);
+        bundle.source_text='灯闪烁时选择跳舞或挥手';
+        bundle.behaviors[0].after.name='跳舞';bundle.request.behaviors[0].name='跳舞';
+        const wave={...structuredClone(bundle.behaviors[0].after),teaching_id:'wave',name:'挥手',definition:{...definition('Hello'),reusable:true}};
+        bundle.behaviors.push({key:'wave',operation:'create',expected_revision:0,before:null,after:wave});
+        bundle.request.behaviors.push({key:'wave',operation:'create',expected_revision:0,name:'挥手',definition:BehaviorDraft.authorDefinition(wave.definition)});
+        const policy={policy_id:'response',unit_id:'go2',revision:1,name:'灯闪烁时智能回应',desired_status:'enabled',
+          definition:{trigger:{event_id:'device.state_changed',where:{source_unit_id:__fixtures.lamp.card.unit_id,state_field:'ism',value:'BLINKING'}},
+            mode:'agent',instructions:'按当前可信情境选择',candidates:bundle.behaviors.map(change=>({
+              teaching_id:change.after.teaching_id,revision:1,conditions:[],situation:''}))}};
+        bundle.policies=[{operation:'create',expected_revision:0,before:null,after:policy}];
+        bundle.request.policies=[{operation:'create',expected_revision:0,name:policy.name,desired_status:'enabled',
+          definition:{...structuredClone(policy.definition),candidates:bundle.behaviors.map(change=>({behavior_key:change.key,conditions:[],situation:''}))}}];
+        __emit({type:'training.proposed',unit_id:'go2',proposal_id:bundle.proposal_id});
+      });
+      await page.waitForSelector('[data-training-bundle="proposal_1"] [data-training-policy="response"]');
+      const text=await page.$eval('[data-training-bundle="proposal_1"]',node=>node.textContent);
+      for(const label of ['行为：跳舞','行为：挥手','响应策略：灯闪烁时智能回应','暂不行动','确认并保存'])assert(text.includes(label),label);
+      await page.click('[aria-label="展开教导导航"]');
+      await page.click('[data-teaching-library-item="wave"]');
+      await page.waitForFunction(()=>document.querySelector('.behavior-board__heading > span:first-child').textContent==='挥手');
+      await page.type('[aria-label="聊天消息"]','保留当前挥手行为');await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>__writes.some(item=>item.body?.params?.message==='保留当前挥手行为'));
+      const selection=await page.evaluate(()=>__writes.find(item=>item.body?.params?.message==='保留当前挥手行为').body.params.selection);
+      assert.equal(selection.proposal_id,'proposal_1');assert.equal(selection.teaching_id,'wave');
+      const helloId=await page.evaluate(()=>__fixtures.go2.catalog.transitions.find(edge=>edge.action==='Hello' && edge.src==='standing').id);
+      assert.equal(selection.transition_id,helloId,'The selected pending behavior carries its exact transition alongside both identities');
+      await page.click('[data-training-bundle="proposal_1"] .btn--accent');
+      await page.waitForFunction(()=>__records.length===2 && __policies.length===1);
+      await page.waitForFunction(()=>document.querySelector('[data-training-bundle="proposal_1"]').textContent.includes('等待设备加载'));
+      assert.equal(await page.evaluate(()=>__writes.filter(item=>item.url.endsWith('/confirm')).length),1);
+      assert.equal(await page.evaluate(()=>__writes.some(item=>item.body?.action==='run_behavior')),false,'Confirming authoring never dispatches actions');
+      await page.evaluate(()=>{
+        const prior=__proposals[0],policy=structuredClone(prior.policies[0].after);
+        policy.policy_id='response-only';policy.name='另一条智能回应';
+        const proposal={...structuredClone(prior),proposal_id:'policy-only',confirmed:false,behaviors:[],
+          source_text:'再教一条智能回应',created_at:Date.now()/1000,policies:[{operation:'create',expected_revision:0,before:null,after:policy}],
+          request:{unit_id:'go2',capability_hash:prior.capability_hash,behaviors:[],policies:[{operation:'create',expected_revision:0,name:policy.name,desired_status:'enabled',definition:structuredClone(policy.definition)}]}};
+        __proposals.push(proposal);__emit({type:'training.proposed',unit_id:'go2',proposal_id:proposal.proposal_id});
+      });
+      await page.waitForSelector('[data-training-bundle="policy-only"] .btn--accent');
+      assert.equal(await page.$('[data-training-bundle="policy-only"] [data-training-behavior]'),null);
+      assert.equal(await page.$eval('.behavior-board__heading > span:first-child',node=>node.textContent),'挥手',
+        'A policy-only teaching does not replace the opened behavior with an empty canvas');
+      await page.click('[data-training-bundle="policy-only"] .btn--accent');
+      await page.waitForFunction(()=>__policies.length===2);
+      assert.equal(await page.evaluate(()=>__records.length),2,'Policy-only confirmation reuses saved behaviors');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: combined teaching renders all objects, navigates separate behaviors, confirms once without execution, and keeps policy-only teaching independent.');
+      return;
+    }
     if(process.argv.includes('--chat-context')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>__render('lamp'));
@@ -270,11 +331,13 @@ const html = fs.readFileSync('app/index.html','utf8');
         .find(edge=>edge.alternatives.some(choice=>choice.controlTransition.action==='BLINK')).id);
       await page.$eval(`[data-behavior-edge="${blink}"]`,node=>node.click());
       await page.waitForSelector(`[data-behavior-focus-edge="${blink}"]`);
-      await page.select(`[data-behavior-focus-edge="${blink}"] [data-field="event"]`,'sensor.sound_detected');
+      await page.$$eval(`[data-behavior-focus-edge="${blink}"] button`,nodes=>nodes.find(node=>node.textContent==='编排为行为').click());
+      await page.waitForSelector('[data-behavior-focus-edge="behavior_main"]');
       await page.keyboard.press('Escape');
       const edited=await send('将这个闪烁改成紫色');
       assert(edited.selection?.transition_id,'A real relationship edit retains its exact transition');
-      assert.equal(edited.behavior_draft.definition.trigger.event_id,'sensor.sound_detected');
+      assert.equal(edited.behavior_draft.definition.trigger,undefined);
+      assert.equal(edited.behavior_draft.definition.reusable,undefined,'The backend owns callable behavior scope');
       assert.equal(edited.behavior_draft.definition.steps.length,1,'Independent base controls never become an action sequence');
       assert.equal(edited.behavior_draft.layout.edges.length,1,'Draft geometry contains only the edited relationship');
       assert.equal(await page.evaluate(()=>__writes.some(row=>row.body?.action && row.body.action!=='chat')),false);
@@ -316,51 +379,6 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: peer parameter/action colors use named categories, swatches and mobile selectors without RGB inputs or edit side effects.');
       return;
     }
-    if(process.argv.includes('--independent-events')) {
-      await page.setViewport({width:1440,height:1000});
-      await page.click('[aria-label="展开教导导航"]');
-      await page.click('[aria-label="新建行为"]');
-      await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
-      await page.click('[data-capability-tab="states"]');
-      const canvas=await page.$eval('.behavior-board__canvas',node=>{const r=node.getBoundingClientRect();return{x:r.left,y:r.top};});
-      for(const [state,x,y] of [['standing',160,100],['sitting',470,200]]){
-        await page.$eval(`[data-behavior-capability="body_state:${state}"]`,node=>node.click());
-        await page.mouse.click(canvas.x+x,canvas.y+y);
-      }
-      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===2);
-      const [standing,sitting]=await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.dataset.behaviorNode));
-      await page.$eval(`[data-behavior-node="${standing}"] .behavior-state__content`,node=>node.click());
-      await page.click('[aria-label="从站立连线"]');
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__content`);
-      const editor='[data-behavior-focus-edge]';
-      await page.waitForSelector(editor,{visible:true});
-      await page.select(`${editor} [aria-label="触发事件"]`,'vision.hand_gesture');
-      await page.waitForSelector(`${editor} [data-field="gesture"]`);
-      await page.select(`${editor} [data-field="gesture"]`,'Closed_Fist');
-      assert.equal(await page.evaluate(()=>__writes.length),0,'Choosing an independent event cannot save or execute.');
-      await page.keyboard.press('Escape');
-      await page.waitForSelector('[aria-label="保存状态机"]:not([disabled])');
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>__records.length===1 && !document.querySelector('.behavior-save'));
-      const saved=await page.evaluate(()=>structuredClone(__records[0]));
-      assert.equal(saved.definition.trigger,null);
-      assert.deepEqual(saved.definition.graph.transitions[0].trigger,{event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}});
-      assert.equal(saved.definition.graph.transitions[0].steps.length,1);
-      assert.equal(saved.definition.steps.length,0);
-      assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body.connections),undefined,
-        'The whole behavior is one Record, not independent board-group records.');
-      assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false,
-        'Saving an independent event/action combination does not execute it.');
-      await page.waitForSelector('[aria-label="启动完整行为"]:not([disabled])');
-      await page.click('[aria-label="启动完整行为"]');
-      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
-      const execution=await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior'));
-      assert.deepEqual(execution.body.params.definition,saved.definition,
-        'Explicit execution sends the complete saved definition through the existing command boundary.');
-      assert.deepEqual(errors,[]);
-      console.log('PASS: independent gesture/action selection, final validation, save/reload and explicit behavior execution with simulated APIs.');
-      return;
-    }
     if(process.argv.includes('--behavior-graph')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{
@@ -386,7 +404,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
       const editor='[data-behavior-focus-edge="rise"]';
       assert.equal(await page.$eval(`${editor} [data-field="gesture"]`,node=>node.value),'Closed_Fist');
-      assert.equal(await page.$$eval(`${editor} [aria-label="触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      assert.equal(await page.$$eval(`${editor} [aria-label="内部触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
       await page.select(`${editor} [data-field="gesture"]`,'Open_Palm');
       await page.keyboard.press('Escape');
       assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,
@@ -566,8 +584,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         const hello=catalog.transitions.find(edge=>edge.action==='Hello');
         const definition={steps:[{transition_ids:up.map(edge=>edge.id),conditions:[],defaults:{},goal_state:'standing'},
           {transition_ids:[hello.id],conditions:[],defaults:{},goal_state:null}],
-          origins:['user_delegated','agent_autonomous'],cooldown_s:null,situation:null,emotion:null,
-          trigger:{event_id:'vision.person_presence',where:{detected:true}}};
+          origins:['user_delegated','agent_autonomous'],reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null};
         const record={teaching_id:'person_greeting',unit_id:'go2',name:'看到人站起来并打招呼',revision:1,
           capability_hash:catalog.hash,definition,desired_status:'enabled',loaded_revision:1,load_status:'loaded',
           created_at:1,updated_at:2};
@@ -768,176 +785,6 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: right-input/left-output routing, directed arrows, role-based reconnection and saved/reopened event sides and arbitrary perimeter anchors.');
       return;
     }
-    if(process.argv.includes('--connections')) {
-      await page.setViewport({width:1440,height:1000});
-      await page.click('[aria-label="展开教导导航"]');await page.click('[aria-label="新建行为"]');
-      await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
-      const row='[data-teaching-library-row="draft"]';
-      const before=await page.$eval(`${row} .teaching-library__entry`,node=>node.getBoundingClientRect().toJSON());
-      await page.click(`${row} .teaching-library__more`);
-      const popup=await page.$eval('.teaching-library__menu',node=>node.getBoundingClientRect().toJSON());
-      const frame=await page.$eval(row,node=>node.getBoundingClientRect().toJSON());
-      assert(popup.left>=frame.right && popup.width<=112,'The compact menu floats to the right of its sidebar item');
-      await page.click('.teaching-library__menu button:first-child');
-      const input=await page.$eval('.teaching-library__rename',node=>node.getBoundingClientRect().toJSON());
-      assert(Math.abs(input.left-before.left)<1 && Math.abs(input.top-before.top)<1 && Math.abs(input.width-before.width)<1,
-        'Renaming replaces the existing name in place');
-      assert.equal(await page.$(`${row} button[data-teaching-library-draft]`),null,'The old name is replaced instead of duplicated');
-      await page.type('.teaching-library__rename','双向动作');await page.keyboard.press('Enter');
-      await page.waitForFunction(()=>document.querySelector('.behavior-board__heading > span').textContent==='双向动作');
-      await page.click('[data-capability-tab="states"]');
-      const canvas=await page.$eval('.behavior-board__canvas',node=>{const r=node.getBoundingClientRect();return{x:r.left,y:r.top};});
-      for(const [state,x,y] of [['standing',170,110],['sitting',500,210]]){
-        await page.$eval(`[data-behavior-capability="body_state:${state}"]`,node=>node.click());
-        await page.mouse.click(canvas.x+x,canvas.y+y);
-      }
-      const [standing,sitting]=await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.dataset.behaviorNode));
-      const close=async()=>{await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('.behavior-board__focus-layer'));};
-      const connect=async(from,to,label,event)=>{
-        await page.$eval(`[data-behavior-node="${from}"] .behavior-state__content`,node=>node.click());
-        await page.click(`[data-behavior-node="${from}"] .behavior-state__connect`);
-        await page.click(`[data-behavior-node="${to}"] .behavior-state__content`);
-        await page.waitForSelector('[data-behavior-focus-edge]',{visible:true});
-        assert.equal(await page.$eval('[data-behavior-focus-edge] [data-field="action"]',node=>node.selectedOptions[0].textContent),label);
-        assert.equal(await page.$('.behavior-port-preview,.behavior-notice--error'),null,'Finishing a connection leaves no ghost line or restriction');
-        if(event)await page.select('[data-behavior-focus-edge] [aria-label="触发事件"]',event);
-        await close();
-      };
-      await connect(standing,sitting,'坐下');await connect(sitting,standing,'坐姿起身','vision.hand_gesture');
-      assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),2);
-      await page.$eval(`[data-behavior-node="${sitting}"] .behavior-state__content`,node=>node.click());
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__connect`);
-      await page.waitForSelector('.behavior-port-preview');
-      await page.mouse.click(canvas.x+40,canvas.y+30);
-      assert.equal(await page.$('.behavior-port-preview'),null,'Blank canvas cancels the connection');
-      await page.mouse.move(canvas.x+50,canvas.y+60);
-      assert.equal(await page.$('.behavior-port-preview'),null,'Moving after cancellation cannot restore the ghost line');
-      await page.$eval(`[data-behavior-node="${sitting}"] .behavior-state__content`,node=>node.click());
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__connect`);
-      await page.keyboard.press('Escape');
-      assert.equal(await page.$('.behavior-port-preview'),null,'Escape cancels even while the connect button has keyboard focus');
-      await page.$eval(`[data-behavior-node="${sitting}"] .behavior-state__content`,node=>node.click());
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__connect`);
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__content`);
-      await page.waitForSelector('.behavior-notice--error');
-      assert.equal(await page.$('.behavior-port-preview'),null,'A rejected unsupported device transition also clears the preview');
-      await page.mouse.click(canvas.x+40,canvas.y+30);
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      const saved=await page.evaluate(()=>structuredClone(__records[0]));
-      assert.equal(saved.definition.graph.transitions.length,2,'Both directions belong to one complete behavior Record');
-      assert.equal(await page.$$eval('[data-teaching-library-item]',nodes=>nodes.filter(node=>node.textContent.includes('双向动作')).length),1);
-      await page.click('.teaching-library__base');
-      await page.click(`[data-teaching-library-item="${saved.teaching_id}"]`);
-      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-edge]').length===2);
-      const directions=await page.$$eval('[data-behavior-edge]',nodes=>nodes.map(node=>node.textContent));
-      assert(directions.some(text=>text.includes('坐下')) && directions.some(text=>text.includes('坐姿起身')),'Reopening preserves both internal transitions');
-      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'two-directions.png')});}
-      const first=await page.$$eval('[data-behavior-edge]',nodes=>nodes.at(-1).dataset.behaviorEdge);
-      await page.$eval(`[data-behavior-edge="${first}"]`,node=>node.click());
-      await page.click('[data-behavior-focus-edge] .behavior-remove-event');
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      assert.equal(await page.evaluate(()=>__records[0].definition.graph.transitions.length),1,'Removing one direction updates the same behavior identity');
-      assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false);
-      assert.deepEqual(errors,[]);
-      console.log('PASS: compact right-side menu, inline rename, both connection directions saved/reopened, independent edge removal, blank/Escape/error cancellation and no physical dispatch.');
-      return;
-    }
-    if(process.argv.includes('--authoring')) {
-      await page.setViewport({width:1440,height:1000});
-      const closeEditor=async()=>{
-        if(await page.$('.behavior-board__focus-layer'))await page.keyboard.press('Escape');
-        await page.waitForFunction(()=>!document.querySelector('.behavior-board__focus-layer'));
-      };
-      const assertTools=async()=>{
-        const frame=await page.evaluate(()=>{
-          const canvas=document.querySelector('.behavior-board__canvas').getBoundingClientRect(),tools=document.querySelector('.behavior-board__tools').getBoundingClientRect();
-          return {right:canvas.right-tools.right,bottom:canvas.bottom-tools.bottom};
-        });
-        assert(frame.right>=0 && frame.right<=16 && frame.bottom>=0 && frame.bottom<=16,'Canvas tools stay in the lower right');
-      };
-      await assertTools();
-      assert.equal(await page.$('.behavior-board__footer,.behavior-name,.behavior-save'),null);
-      await page.click('[aria-label="展开教导导航"]');
-      await page.click('[aria-label="新建行为"]');
-      await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
-      await page.click('[data-capability-tab="states"]');
-      const canvas=await page.$eval('.behavior-board__canvas',node=>{const r=node.getBoundingClientRect();return{x:r.left,y:r.top};});
-      for(const [state,x,y] of [['standing',160,100],['sitting',470,200]]){
-        await page.$eval(`[data-behavior-capability="body_state:${state}"]`,node=>node.click());
-        await page.mouse.click(canvas.x+x,canvas.y+y);
-      }
-      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===2);
-      const [standing,sitting]=await page.$$eval('[data-behavior-node]',nodes=>nodes.map(node=>node.dataset.behaviorNode));
-      await page.$eval(`[data-behavior-node="${standing}"] .behavior-state__content`,node=>node.click());
-      await page.click('[aria-label="从站立连线"]');
-      await page.click(`[data-behavior-node="${sitting}"] .behavior-state__content`);
-      await page.waitForSelector('[data-behavior-focus-edge]',{visible:true});
-      const editor='[data-behavior-focus-edge]';
-      assert.equal(await page.$eval(`${editor} [data-field="action"]`,node=>node.selectedOptions[0].textContent),'坐下');
-      await page.select(`${editor} [data-field="event"]`,'group:vision');
-      await closeEditor();
-      await page.$eval(`[data-behavior-node="${standing}"] .behavior-state__content`,node=>node.click());
-      assert.equal(await page.$('.behavior-board__footer,.behavior-board input[aria-label="教导名称"]'),null,
-        'Selecting a state does not reveal a name editor or a footer');
-      assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,'Save remains available when a state is selected');
-      await page.click('[aria-label="管理教导：新的行为"]');
-      assert.deepEqual(await page.$$eval('.teaching-library__menu button',nodes=>nodes.map(node=>node.textContent)),['重命名','删除']);
-      await page.click('.teaching-library__menu button:first-child');
-      await page.click('.teaching-library__rename',{clickCount:3});
-      await page.type('.teaching-library__rename','测试动作');
-      await page.keyboard.press('Enter');
-      await page.waitForFunction(()=>document.querySelector('.behavior-board__heading > span').textContent==='测试动作');
-      assert.equal(await page.evaluate(()=>__writes.length),0,'Connecting, editing and renaming never save or execute');
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      const first=await page.evaluate(()=>structuredClone(__records[0]));
-      assert.equal(first.name,'测试动作');assert.equal(first.revision,1);
-      assert.equal(first.definition.trigger,null);
-      assert.equal(first.definition.graph.transitions[0].trigger.event_id,'vision.person_presence');
-      assert.equal(first.definition.graph.transitions[0].steps.length,1);
-      assert.equal(await page.$('.training-change--open'),null,'Saving does not open a second confirmation');
-      await page.click('[aria-label="管理教导：测试动作"]');
-      await page.click('.teaching-library__menu button:first-child');
-      await page.click('.teaching-library__rename',{clickCount:3});
-      await page.type('.teaching-library__rename','修改后的动作');
-      await page.keyboard.press('Enter');
-      await page.waitForSelector('.behavior-save:not([disabled])');
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      const renamed=await page.evaluate(()=>structuredClone(__records[0]));
-      assert.equal(renamed.teaching_id,first.teaching_id);assert.equal(renamed.revision,2);
-      assert.deepEqual(renamed.definition,first.definition,'Renaming preserves the complete definition');
-      const edge=await page.$eval('[data-behavior-edge]',node=>node.dataset.behaviorEdge);
-      await page.$eval(`[data-behavior-edge="${edge}"]`,node=>node.click());
-      await page.select(`${editor} [aria-label="事件目标"]`,'vision.owner_recognized');
-      await page.evaluate(()=>{window.__loseSave=true;});
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForSelector('.behavior-notice--error');
-      assert.equal(await page.$eval('.behavior-save',node=>node.disabled),false,'A failed response preserves the editable draft and retry');
-      await page.click('[aria-label="保存状态机"]');
-      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
-      const writes=await page.evaluate(()=>__writes.filter(write=>write.url==='/api/training/board/save'));
-      assert.equal(writes.at(-1).body.save_id,writes.at(-2).body.save_id,'Retry reuses the original save ID');
-      assert.equal(await page.evaluate(()=>__records.length),1);assert.equal(await page.evaluate(()=>__records[0].revision),3);
-      await closeEditor();
-      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'authoring-desktop.png')});}
-      await page.click('[aria-label="管理教导：修改后的动作"]');
-      await page.click('[data-teaching-delete]');
-      await page.waitForFunction(()=>document.querySelector('.teaching-library__base')?.getAttribute('aria-pressed')==='true');
-      assert.equal(await page.$(`[data-teaching-library-item="${first.teaching_id}"]`),null,'Delete removes the saved item using its exact identity');
-      await page.setViewport({width:390,height:844});
-      await page.click('[aria-label="收起教导导航"]');
-      await page.click('[aria-label="适应完整状态机"]');
-      await assertTools();
-      if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'authoring-mobile.png')});
-      assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/') || write.url.endsWith('/confirm'))),false,
-        'Authoring and one-click saves do not dispatch, propose a second confirmation, or execute');
-      assert.deepEqual(errors,[]);
-      console.log('PASS: visible state connections, in-card event editing, sidebar rename/delete, one-click create/update/retry, no footer, stable identity and lower-right tools on desktop/mobile.');
-      return;
-    }
     if(process.argv.includes('--editing')) {
       const directory=process.env.SCREENSHOT_DIR;
       if(directory)fs.mkdirSync(directory,{recursive:true});
@@ -986,12 +833,11 @@ const html = fs.readFileSync('app/index.html','utf8');
       const label=`[data-behavior-edge="${id}"]`,editor=`[data-behavior-focus-edge="${id}"]`;
       await page.$eval(label,node=>node.click());
       const before=await snapshot();
-      await page.select(`${editor} [data-field="event"]`,'group:vision');
       assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true',
-        'Editing a base event must not navigate to a new teaching');
+        'Viewing a base action does not navigate to a new behavior');
       assert.equal(await page.$('.behavior-name,.behavior-propose,[data-teaching-library-draft]'),null,
         'Ordinary base edits do not enter teaching save or naming');
-      assert.deepEqual(await snapshot(),before,'Changing a trigger preserves the entire base diagram');
+      assert.deepEqual(await snapshot(),before,'Opening the base action preserves the entire diagram');
       // Exercise the native HTML drag lifecycle from an actual shelf card.
       const material='[data-behavior-capability="action:Dance1:{}"]';
       const from=await page.$eval(`${material} .behavior-material__heading`,node=>{const r=node.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};});
@@ -1037,7 +883,8 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[data-teaching-library-item="existing"]');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       await page.$eval('[data-behavior-edge="behavior_main"]',node=>node.click());
-      await page.select('[data-behavior-focus-edge="behavior_main"] [data-field="event"]','group:vision');
+      const dance=await page.$$eval('[data-behavior-focus-edge="behavior_main"] [data-field="action"] option',nodes=>nodes.find(node=>node.textContent==='舞蹈1').value);
+      await page.select('[data-behavior-focus-edge="behavior_main"] [data-field="action"]',dance);
       await page.click('[aria-label="保存状态机"]');
       const update=await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body);
       assert.equal(update.operation,'update');assert.equal(update.teaching_id,'existing');assert.equal(update.expected_revision,3);
@@ -1310,23 +1157,22 @@ const html = fs.readFileSync('app/index.html','utf8');
       const baseLoop=await page.evaluate(()=>BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog).edges
         .find(edge=>edge.alternatives?.some(choice=>choice.controlTransition.action==='NAVIGATE')).id);
       await page.$eval(`[data-behavior-edge="${baseLoop}"]`,node=>node.click());
-      const action=`[data-behavior-edge="${baseLoop}"] [aria-label="第 1 步动作"]`;
-      assert.equal(await page.$eval(action,node=>[...node.options].filter(option=>option.textContent==='导航').length),1,
-        'Navigation uses one action block, with a local destination variant');
-      await page.select(action,'control:navigation');
-      const main=`[data-behavior-edge="${baseLoop}"]`;
+      const baseEditor=`[data-behavior-focus-edge="${baseLoop}"]`;
+      await page.waitForSelector(baseEditor);
+      await page.$$eval(`${baseEditor} button`,nodes=>nodes.find(node=>node.textContent==='编排为行为').click());
+      await page.waitForSelector('[data-behavior-focus-edge="behavior_main"]');
+      const main='[data-behavior-focus-edge="behavior_main"]';
+      assert.equal(await page.$$eval(`${main} [aria-label="第 1 步动作"] option`,nodes=>nodes.filter(node=>node.textContent==='导航').length),1,
+        'Navigation uses one action group with a local destination variant');
       const diagram=()=>page.evaluate(()=>({
         view:document.querySelector('.behavior-board__world').style.transform,
         nodes:[...document.querySelectorAll('[data-behavior-node]')].map(node=>[node.dataset.behaviorNode,node.style.left,node.style.top]),
         edges:[...document.querySelectorAll('[data-behavior-edge]')].map(node=>[node.dataset.behaviorEdge,node.style.left,node.style.top])}));
       const before=await diagram(),beforeParameterLayoutRuns=await page.evaluate(()=>__layoutRuns);
-      await page.select(`[data-behavior-edge="${baseLoop}"] [aria-label="触发事件"]`,'group:vision');
-      await page.waitForSelector(`[data-behavior-edge="${baseLoop}"][data-behavior-draft="true"]`);
-      assert.deepEqual(await diagram(),before,'Choosing an event keeps the surrounding graph, positions, IDs and viewport');
-      await page.select(`${main} [aria-label="事件目标"]`,'vision.target_presence');
-      await page.type(`${main} [data-field="target"]`,'红色杯子');
-      assert.deepEqual(await diagram(),before,'Changing concrete event parameters never rebuilds the diagram');
-      assert.equal(await page.evaluate(()=>__layoutRuns),beforeParameterLayoutRuns,'Event and parameter edits never invoke ELK');
+      assert.equal(await page.$(`${main} [aria-label="触发事件"]`),null,
+        'A callable sequence does not expose an external startup trigger');
+      assert.deepEqual(await diagram(),before,'Inspecting behavior parameters preserves graph geometry');
+      assert.equal(await page.evaluate(()=>__layoutRuns),beforeParameterLayoutRuns,'Inspection never invokes layout');
       await page.select(`${main} [aria-label="第 1 步动作"]`,'group:navigation');
       await page.waitForSelector(`${main} [aria-label="地点"]`);
       const emptyWidth=await page.$eval(`${main} [aria-label="地点"]`,node=>node.getBoundingClientRect().width);
@@ -1354,7 +1200,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$('.behavior-collapse-event'),null);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Inline capability changes edit the draft without dispatching or saving');
       assert.deepEqual(errors,[]);
-      console.log('PASS: event parameters edit in place, navigation variants retain values, and all parameters stay visible in a compact row.');
+      console.log('PASS: callable behavior parameters retain navigation variants and values without external trigger fields or dispatch.');
       return;
     }
     if(process.argv.includes('--surfaces')) {

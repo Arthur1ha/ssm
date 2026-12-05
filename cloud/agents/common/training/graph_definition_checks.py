@@ -6,10 +6,10 @@ import time
 import pytest
 
 from cloud.agents.common.training import service, store
+from cloud.agents.common.training.authoring import authored_definition, behavior_definition
 from cloud.agents.common.training.board import prepare_manual, save_visual, validate_draft
 from cloud.agents.common.training.catalog import capability_matches, catalog_for
 from cloud.agents.common.training.graph_definition import iter_steps, project_transition
-from cloud.agents.common.training.models import Definition
 from cloud.agents.common.training.policy import definition_transition_ids, validate_definition
 from cloud.go2.card import _build_go2_card
 from cloud.space.execution import ExecutionContext
@@ -24,7 +24,7 @@ def behavior_graph(monkeypatch, tmp_path):
     def step(action, source):
         transition = next(edge for edge in catalog['transitions'] if edge['action'] == action and edge['src'] == source)
         return {'transition_ids': [transition['id']], 'defaults': {}, 'conditions': []}
-    definition = {'reusable': True, 'origins': ['user_delegated', 'agent_autonomous'],
+    definition = {'origins': ['user_delegated', 'agent_autonomous'],
         'graph': {'entry': 'start', 'terminals': ['done'],
             'nodes': [{'id': 'start', 'field': 'body_state', 'value': 'standing'},
                       {'id': 'seated', 'field': 'body_state', 'value': 'sitting'},
@@ -67,7 +67,7 @@ def test_graph_save_retry_and_update_are_one_record_one_revision(behavior_graph)
     assert saved['revision'] == 1 and saved['loaded_revision'] is None
     assert len(store.list_records('go2', space_id='main')) == 1
     assert save_visual(request, session) == saved
-    changed = deepcopy(saved['definition'])
+    changed = authored_definition(saved['definition'])
     changed['graph']['transitions'][1]['trigger']['where']['gesture'] = 'Open_Palm'
     update = {**request, 'operation': 'update', 'teaching_id': saved['teaching_id'],
               'expected_revision': 1, 'save_id': 'whole-graph-update', 'definition': changed}
@@ -76,7 +76,7 @@ def test_graph_save_retry_and_update_are_one_record_one_revision(behavior_graph)
     assert len(updated['history']) == 1
     assert updated['history'][0]['definition']['graph'] == saved['definition']['graph']
     with store.partition_lock('go2', space_id='main') as data:
-        assert data['board_groups'] == {}
+        assert 'board_groups' not in data
         assert len(data['records']) == 1
     assert validate_draft({'definition': updated['definition'], 'capability_hash': catalog['hash']}, card)['definition'] == updated['definition']
 
@@ -138,18 +138,20 @@ def test_graph_requires_current_capability_fingerprint(behavior_graph):
 def test_graph_derives_callable_behavior_without_a_separate_flag(behavior_graph, supplied):
     _, catalog, definition, _ = behavior_graph
     if supplied is None:
-        definition.pop('reusable')
+        definition.pop('reusable', None)
     else:
         definition['reusable'] = supplied
     assert validate_definition(definition, catalog)['reusable'] is True
 
 
-def test_legacy_sequence_contract_remains_valid(behavior_graph):
+def test_single_chain_is_a_callable_behavior(behavior_graph):
     _, catalog, definition, _ = behavior_graph
     legacy = {'steps': deepcopy(definition['graph']['transitions'][0]['steps']),
               'origins': ['user_delegated'], 'trigger': None}
-    assert Definition.model_validate(legacy).graph is None
-    assert len(validate_definition(legacy, catalog)['steps']) == 1
+    legacy.pop('trigger')
+    checked = behavior_definition(legacy, catalog)
+    assert checked['graph'] is None and checked['reusable'] is True
+    assert len(checked['steps']) == 1
 
 
 def test_manual_graph_keeps_internal_events_without_autonomous_start_permission(behavior_graph):
@@ -161,14 +163,14 @@ def test_manual_graph_keeps_internal_events_without_autonomous_start_permission(
     assert prepared['record']['definition']['graph']['transitions'][1]['trigger']['event_id'] == 'vision.hand_gesture'
 
 
-def test_graph_execution_still_enforces_legacy_global_owner_guard(behavior_graph):
+def test_unselected_behavior_does_not_add_a_global_owner_guard(behavior_graph):
     from cloud.agents.common.run_index import FileRunIndex
     card, catalog, definition, _ = behavior_graph
     context = ExecutionContext('manual-guarded-graph', 'admin', True)
     prepared = prepare_manual({'definition': definition, 'capability_hash': catalog['hash']}, card, context)
     guard = project_transition(prepared['record'], 'sit')
     guard['teaching_id'] = 'legacy-owner-guard'
-    guard['definition']['reusable'] = False
+    guard['definition']['reusable'] = True
     guard['definition']['steps'][0]['conditions'] = [
         {'field': 'requester_is_owner', 'op': 'eq', 'value': True}]
     trusted = replace(context, manual_behavior=prepared, training_ref=prepared['training_ref'],
@@ -176,8 +178,7 @@ def test_graph_execution_still_enforces_legacy_global_owner_guard(behavior_graph
     FileRunIndex().set_active_behavior('go2', 'main', 'graph-run', 'graph-thread')
     state = {'body_state': 'standing', 'activity_state': 'active', 'connected': True, 'body_telemetry_fresh': True}
     checked = service.evaluate_execution(card, state, 'Sit', {}, trusted, [guard], lambda *_: (True, None))
-    assert not checked['allowed']
-    assert {'code': 'condition_unknown', 'field': 'requester_is_owner'} in checked['reasons']
+    assert checked['allowed'] and checked['reasons'] == []
     missing_run = service.evaluate_execution(card, state, 'Sit', {}, replace(trusted, training_graph_run_id=None), [], lambda *_: (True, None))
     assert missing_run['reasons'] == [{'code': 'behavior_run_required'}]
     FileRunIndex().clear_active_behavior('go2', 'main', 'graph-run')
@@ -185,21 +186,11 @@ def test_graph_execution_still_enforces_legacy_global_owner_guard(behavior_graph
     assert cancelled['reasons'] == [{'code': 'behavior_run_cancelled'}]
 
 
-def test_legacy_board_group_cannot_silently_turn_into_one_behavior(behavior_graph):
+def test_retired_board_connections_are_rejected_without_saving(behavior_graph):
     _, catalog, definition, session = behavior_graph
-    sequence = project_transition({'definition': validate_definition(definition, catalog)}, 'sit')['definition']
-    original = save_visual({'unit_id': 'go2', 'operation': 'create', 'name': '旧白板组',
-        'save_id': 'legacy-group-create', 'expected_revision': 0,
-        'capability_hash': catalog['hash'], 'definition': sequence}, session)
-    key = original['teaching_id']
-    with store.partition_lock('go2', space_id='main', write=True) as data:
-        data['board_groups'][key] = [{'id': 'old-edge', 'source': 'old-standing', 'target': 'old-sitting',
-            'via': [], 'completionTarget': None, 'teaching_id': key}]
-    request = {'unit_id': 'go2', 'operation': 'update', 'name': '新完整行为', 'teaching_id': key,
-        'expected_revision': 1, 'capability_hash': catalog['hash'], 'definition': definition}
-    with pytest.raises(service.TrainingError, match='legacy_board_requires_new_behavior'):
-        save_visual({**request, 'save_id': 'legacy-group-replace'}, session)
-    with pytest.raises(service.TrainingError, match='legacy_board_requires_new_behavior'):
-        service.propose(request, {**session, 'training_source': service.UserText(session['session_id'], '更新为完整行为')})
-    unchanged = store.list_records('go2', space_id='main')[0]
-    assert unchanged['revision'] == 1 and unchanged['definition']['graph'] is None
+    request = {'unit_id': 'go2', 'operation': 'create', 'name': '完整行为',
+        'expected_revision': 0, 'capability_hash': catalog['hash'], 'definition': definition,
+        'save_id': 'retired-connections', 'connections': []}
+    with pytest.raises(ValueError):
+        save_visual(request, session)
+    assert store.list_records('go2', space_id='main') == []

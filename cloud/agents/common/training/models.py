@@ -81,16 +81,6 @@ class Definition(StrictModel):
         return self
 
 
-class Draft(StrictModel):
-    operation: Literal['create', 'update', 'remove']
-    definition: Definition | None
-
-
-class Confirmation(StrictModel):
-    proposal_id: StrictStr
-    expected_revision: StrictInt = Field(ge=0)
-
-
 CapabilityHash = Annotated[StrictStr, Field(pattern=r'^[a-f0-9]{64}$')]
 Timestamp = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
 BoardCoordinate = Annotated[StrictInt | StrictFloat, Field(ge=-100000, le=100000, allow_inf_nan=False)]
@@ -202,115 +192,12 @@ class Record(Revision):
         return self
 
 
-class ProposalRequest(StrictModel):
-    unit_id: Identifier
-    operation: Literal['create', 'update', 'remove']
-    teaching_id: Identifier | None = None
-    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
-    effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
-    supersedes_proposal_id: Identifier | None = None
-    definition: Definition | None = None
-    layout: BoardLayout | None = None
-    expected_revision: StrictInt = Field(ge=0)
-    capability_hash: CapabilityHash
-
-    @model_validator(mode='after')
-    def valid_operation(self):
-        if self.operation == 'create':
-            if self.teaching_id is not None or self.expected_revision != 0 or self.name is None or self.definition is None:
-                raise ValueError('create requires name, definition, revision=0 and no teaching_id')
-        elif self.teaching_id is None or self.expected_revision < 1:
-            raise ValueError('update/remove requires teaching_id and positive expected_revision')
-        if self.operation == 'update' and self.definition is None:
-            raise ValueError('update requires definition')
-        if self.operation == 'remove' and (self.definition is not None or self.name is not None or self.effect_text is not None or self.layout is not None):
-            raise ValueError('remove cannot change name or definition')
-        return self
-
-
-class BrowserProposal(ProposalRequest):
-    # Actual text of this authenticated browser request, never model provenance.
-    user_text: StrictStr = Field(min_length=1, max_length=4000)
-
-
 class BehaviorDraft(StrictModel):
     """Unconfirmed visual definition; never an authority or observation."""
     definition: Definition
     capability_hash: CapabilityHash
     name: StrictStr = Field(default='行为编排', min_length=1, max_length=120)
     layout: BoardLayout | None = None
-
-
-class BoardConnection(StrictModel):
-    id: Identifier
-    source: Identifier
-    target: Identifier
-    via: list[Identifier] = Field(default_factory=list, max_length=64)
-    completionTarget: Identifier | None = None
-    teaching_id: Identifier | None = None
-    expected_revision: StrictInt = Field(default=0, ge=0)
-    definition: Definition
-
-    @model_validator(mode='after')
-    def legacy_sequence_member(self):
-        if self.definition.graph is not None:
-            raise ValueError('board_connection_requires_sequence')
-        return self
-
-
-class VisualSaveRequest(ProposalRequest):
-    save_id: Identifier
-    connections: list[BoardConnection] | None = Field(default=None, min_length=1, max_length=64)
-
-    @model_validator(mode='after')
-    def saves_definition(self):
-        if self.operation == 'remove' or self.definition is None:
-            raise ValueError('visual save requires a definition')
-        return self
-
-
-class BoardMember(StrictModel):
-    id: Identifier
-    source: Identifier
-    target: Identifier
-    via: list[Identifier] = Field(default_factory=list, max_length=64)
-    completionTarget: Identifier | None = None
-    teaching_id: Identifier
-
-
-class BoardSavedMember(BoardMember):
-    revision: StrictInt = Field(ge=1)
-    definition: Definition
-
-
-class BoardSaveReceipt(StrictModel):
-    fingerprint: StrictStr
-    record: Record
-    members: list[BoardSavedMember] = Field(min_length=1, max_length=64)
-
-
-class Proposal(StrictModel):
-    proposal_id: Identifier
-    session_id: Identifier
-    source_run_id: Identifier | None = None
-    source_kind: Literal['conversation', 'parameter_edit', 'visual_edit', 'visual_save'] = 'conversation'
-    request: ProposalRequest
-    record: Record
-    created_at: Timestamp
-    expires_at: Timestamp
-    cancelled_at: Timestamp | None = None
-    superseded_by: Identifier | None = None
-
-    @model_validator(mode='after')
-    def valid_binding(self):
-        req, record = self.request, self.record
-        if req.unit_id != record.unit_id or req.capability_hash != record.capability_hash:
-            raise ValueError('proposal target/hash mismatch')
-        if req.teaching_id is not None and req.teaching_id != record.teaching_id:
-            raise ValueError('proposal teaching_id mismatch')
-        if self.expires_at != self.created_at + 1800:
-            raise ValueError('proposal must expire in 30 minutes')
-        return self
 
 
 class ConfirmRequest(StrictModel):
@@ -326,20 +213,7 @@ class StepParameterEdit(StrictModel):
 class ParameterEdit(StrictModel):
     expected_revision: StrictInt = Field(ge=1)
     capability_hash: CapabilityHash
-    event_params: dict[str, Any] = Field(default_factory=dict)
-    event_target: StrictStr | None = Field(default=None, min_length=1, max_length=200)
     steps: list[StepParameterEdit] = Field(default_factory=list, max_length=12)
-    emotion: StrictStr | None = None
-    cooldown_s: StrictInt | StrictFloat | None = None
-
-    @model_validator(mode='after')
-    def valid_event_target(self):
-        if 'event_target' in self.model_fields_set:
-            if self.event_target is None or self.event_target != self.event_target.strip():
-                raise ValueError('event_target_requires_trimmed_text')
-            if self.event_params:
-                raise ValueError('event_target_conflicts_with_event_params')
-        return self
 
 
 class LoadedVersion(StrictModel):
@@ -359,17 +233,137 @@ class TrustedSource(StrictModel):
     text: StrictStr = Field(min_length=1, max_length=4000)
 
 
+class AuthorBehaviorDefinition(StrictModel):
+    """A callable behavior. Start events and response preferences belong to policies."""
+    steps: list[Step] = Field(default_factory=list, max_length=12)
+    graph: BehaviorGraph | None = None
+    origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1,
+        description='行为适用的请求来源，必填且位于definition顶层；不能放进graph')
+
+    @model_validator(mode='after')
+    def one_definition(self):
+        if bool(self.steps) == (self.graph is not None):
+            raise ValueError('definition_requires_steps_or_graph')
+        return self
+
+
+class TeachingBehaviorEdit(StrictModel):
+    key: Identifier
+    operation: Literal['create', 'update', 'remove']
+    teaching_id: Identifier | None = None
+    expected_revision: StrictInt = Field(default=0, ge=0)
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
+    definition: AuthorBehaviorDefinition | None = None
+    layout: BoardLayout | None = None
+
+    @model_validator(mode='after')
+    def valid_change(self):
+        if self.operation == 'create':
+            if self.teaching_id is not None or self.expected_revision != 0:
+                raise ValueError('create_behavior_requires_new_identity')
+        elif self.teaching_id is None or self.expected_revision < 1:
+            raise ValueError('behavior_change_requires_exact_version')
+        if self.operation != 'remove' and (self.name is None or self.definition is None):
+            raise ValueError('behavior_change_requires_name_and_definition')
+        if self.operation == 'remove' and any(value is not None for value in (
+                self.name, self.definition, self.effect_text, self.layout)):
+            raise ValueError('remove_behavior_cannot_edit')
+        return self
+
+
+class DraftResponseCandidate(StrictModel):
+    behavior_key: Identifier | None = None
+    teaching_id: Identifier | None = None
+    revision: StrictInt | None = Field(default=None, ge=1)
+    conditions: list[Condition] = Field(default_factory=list, max_length=24)
+    situation: StrictStr = Field(default='', max_length=2000)
+
+    @model_validator(mode='after')
+    def exact_reference(self):
+        if self.behavior_key is not None:
+            if self.teaching_id is not None or self.revision is not None:
+                raise ValueError('candidate_reference_must_be_exclusive')
+        elif self.teaching_id is None or self.revision is None:
+            raise ValueError('candidate_requires_exact_behavior_reference')
+        return self
+
+
+class DraftResponseDefinition(StrictModel):
+    trigger: Trigger
+    mode: Literal['fixed', 'conditions', 'agent']
+    candidates: list[DraftResponseCandidate] = Field(min_length=1, max_length=12)
+    instructions: StrictStr = Field(default='', max_length=4000)
+
+
+class TeachingPolicyEdit(StrictModel):
+    operation: Literal['create', 'update', 'remove']
+    policy_id: Identifier | None = None
+    expected_revision: StrictInt = Field(default=0, ge=0)
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    definition: DraftResponseDefinition | None = None
+    desired_status: Literal['enabled', 'disabled'] = 'enabled'
+
+    @model_validator(mode='after')
+    def valid_change(self):
+        if self.operation == 'create':
+            if self.policy_id is not None or self.expected_revision != 0:
+                raise ValueError('create_policy_requires_new_identity')
+        elif self.policy_id is None or self.expected_revision < 1:
+            raise ValueError('policy_change_requires_exact_version')
+        if self.operation != 'remove' and (self.name is None or self.definition is None):
+            raise ValueError('policy_change_requires_name_and_definition')
+        if self.operation == 'remove' and (self.name is not None or self.definition is not None):
+            raise ValueError('remove_policy_cannot_edit')
+        return self
+
+
+class TeachingProposalRequest(StrictModel):
+    unit_id: Identifier
+    capability_hash: CapabilityHash
+    behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
+    policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
+    supersedes_proposal_id: Identifier | None = None
+
+    @model_validator(mode='after')
+    def complete_bundle(self):
+        if not self.behaviors and not self.policies:
+            raise ValueError('teaching_requires_behavior_or_policy')
+        keys = [row.key for row in self.behaviors]
+        ids = [row.teaching_id for row in self.behaviors if row.teaching_id]
+        policy_ids = [row.policy_id for row in self.policies if row.policy_id]
+        if len(set(keys)) != len(keys) or len(set(ids)) != len(ids) or len(set(policy_ids)) != len(policy_ids):
+            raise ValueError('duplicate_teaching_change')
+        return self
+
+
+class BrowserTeachingProposal(TeachingProposalRequest):
+    user_text: StrictStr = Field(min_length=1, max_length=4000)
+
+
+class VisualBehaviorSaveRequest(StrictModel):
+    unit_id: Identifier
+    operation: Literal['create', 'update']
+    teaching_id: Identifier | None = None
+    expected_revision: StrictInt = Field(ge=0)
+    capability_hash: CapabilityHash
+    name: StrictStr = Field(min_length=1, max_length=120)
+    effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
+    definition: AuthorBehaviorDefinition
+    layout: BoardLayout | None = None
+    save_id: Identifier
+
+
 class Partition(StrictModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     space_id: Identifier
     unit_id: Identifier
     records: dict[Identifier, Record] = Field(default_factory=dict, max_length=500)
     response_policies: dict[Identifier, dict[str, Any]] = Field(default_factory=dict, max_length=500)
-    proposals: dict[Identifier, Proposal] = Field(default_factory=dict)
     confirmed_proposals: dict[Identifier, Record] = Field(default_factory=dict)
+    teaching_proposals: dict[Identifier, dict[str, Any]] = Field(default_factory=dict)
+    teaching_receipts: dict[Identifier, dict[str, Any]] = Field(default_factory=dict)
     loaded_epoch: dict[Identifier, Identifier] = Field(default_factory=dict)
-    board_groups: dict[Identifier, list[BoardMember]] = Field(default_factory=dict, max_length=500)
-    board_saves: dict[Identifier, BoardSaveReceipt] = Field(default_factory=dict, max_length=51000)
     cursor: StrictInt = Field(default=0, ge=0)
 
     @model_validator(mode='after')
@@ -383,22 +377,12 @@ class Partition(StrictModel):
         for key, record in self.records.items():
             if key != record.teaching_id:
                 raise ValueError('record key mismatch')
-        for key, proposal in self.proposals.items():
-            if key != proposal.proposal_id:
-                raise ValueError('proposal key mismatch')
         records = list(self.records.values()) + list(self.confirmed_proposals.values())
-        records += [p.record for p in self.proposals.values()]
         if any(r.unit_id != self.unit_id or r.space_id != self.space_id for r in records):
             raise ValueError('partition identity mismatch')
+        if any(not r.definition.reusable or any(getattr(r.definition, key) is not None
+                for key in ('trigger', 'situation', 'emotion', 'cooldown_s')) for r in records):
+            raise ValueError('behavior_start_requires_response_policy')
         if set(self.loaded_epoch) - set(self.records):
             raise ValueError('unknown loaded teaching')
-        assigned = set()
-        for parent, members in self.board_groups.items():
-            keys = [member.teaching_id for member in members]
-            if (parent not in self.records or parent not in keys or not 1 <= len(members) <= 64
-                    or len({member.id for member in members}) != len(members)
-                    or len(set(keys)) != len(keys) or set(keys) - set(self.records)
-                    or assigned.intersection(keys)):
-                raise ValueError('invalid board group')
-            assigned.update(keys)
         return self

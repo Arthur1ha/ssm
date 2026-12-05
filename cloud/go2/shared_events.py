@@ -26,7 +26,6 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     from cloud.agents.common.runner import invoke_blocking
     from cloud.agents.common.training import service, store
     from cloud.agents.common.training.catalog import catalog_for
-    from cloud.agents.common.training.policy import training_event_candidates
     from cloud.agents.go2.personality.profile import get_profile
     from cloud.agents.go2.workflows.free_explore import build_motivation_graph
     from cloud.go2.card import _build_go2_card
@@ -113,20 +112,13 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     response = prepare_response(event,
         await invoke_blocking(list_policies, 'go2', space_id=execution.space_id), records,
         catalog, {'state': go2.state_snapshot(), 'state_fresh': True}, now=time.time())
-    candidates = (response['candidates'] if response['matched'] else training_event_candidates(
-        event, records, catalog, {'state': go2.state_snapshot(), 'state_fresh': True}, now=time.time()))
-    if response['matched']:
-        run_id = response_run_id('go2', event['event_id'])
-        execution = replace(execution, training_run_id=run_id)
-    if event['id'] == 'system.timer' and not response['matched']:
-        candidates = [item for item in candidates if item['teaching_id'] == event.get('teaching_id')
-                      and item['revision'] == event.get('teaching_revision')]
-    if not candidates and not response['matched']:
+    if not response['matched']:
         return {'result': 'ok', 'matched': False}
+    candidates = response['candidates']
+    run_id = response_run_id('go2', event['event_id'])
+    execution = replace(execution, training_run_id=run_id)
     try:
-        needs_model = (response.get('policy', {}).get('definition', {}).get('mode') == 'agent'
-                       if response['matched'] and response.get('policy') else
-                       bool(candidates and (len(candidates) > 1 or candidates[0].get('situation'))))
+        needs_model = bool(response.get('policy') and response['policy']['definition']['mode'] == 'agent')
         model = get_text_llm() if needs_model else None
     except Exception:
         model = None
@@ -136,7 +128,7 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     async with saver.async_run_lock(config['configurable']['thread_id']):
         try:
             state = await asyncio.wait_for(graph.ainvoke({'pending_event': {
-                **event, 'kind': 'response_policy_event' if response['matched'] else 'training_event',
+                **event, 'kind': 'response_policy_event',
                 'candidates': candidates, 'response': response,
                 'observation': event}, 'connected': go2.is_connected,
                 'interrupted': not available(execution), 'pending_question': False,
@@ -174,11 +166,6 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
             execution = replace(execution, response_policy_id=policy['policy_id'],
                                 response_policy_revision=policy['revision'],
                                 trigger_observation_id=event['id'])
-        else:
-            execution = replace(execution, trigger_ref=intent['teaching_id'],
-                trigger_revision=intent['revision'], trigger_transition_id=intent['transition_id'],
-                trigger_situation_confirmed=bool(intent.get('situation')),
-                trigger_observation_id=event['id'])
         prepared = {'unit_id': 'go2', 'record': record, 'catalog': catalog,
                     'steps': record['definition']['steps'], 'training_ref': record['teaching_id'],
                     'training_revision': record['revision'], 'training_overrides': {},

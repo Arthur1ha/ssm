@@ -1,5 +1,6 @@
 """Source-bound teaching contracts; declarations only, no network or devices."""
 from copy import deepcopy
+from contextlib import contextmanager
 import time
 
 import pytest
@@ -11,7 +12,9 @@ from cloud.agents.common.training.events import (
     event_cause, event_matches, repeated_event_effect, training_event_scope,
     validate_trigger_event,
 )
-from cloud.agents.common.training.policy import conflicts, training_event_candidates, validate_definition
+from cloud.agents.common.training.policy import validate_definition
+from cloud.agents.common.training.responses.runtime import prepare_response
+from cloud.agents.common.training.responses.validation import triggers_overlap, validate_policy_definition
 from cloud.cards.builder import build_card_from_manifest
 from edge.lamp_contract import FSM_VERSION
 
@@ -29,11 +32,35 @@ def contract():
     edge = next(item for item in catalog['transitions'] if item['action'] == 'BLINK' and item['src'] == 'OFF')
     definition = {'steps': [{'transition_ids': [edge['id']], 'conditions': [],
                             'defaults': {'r': 255, 'g': 0, 'b': 0, 'count': 3}, 'goal_state': None}],
-                  'origins': ['agent_autonomous'], 'cooldown_s': None,
-                  'trigger': {'event_id': 'device.action_started',
-                              'where': {'source_unit_id': 'other_lamp', 'action': 'BLINK',
-                                        'params': {'r': 0, 'g': 0, 'b': 255}}}}
+                  'origins': ['agent_autonomous'], 'reusable': True,
+                  'cooldown_s': None, 'trigger': None, 'situation': None, 'emotion': None}
     return target, source, catalog, definition
+
+
+def action_trigger():
+    return {'event_id': 'device.action_started', 'where': {
+        'source_unit_id': 'other_lamp', 'action': 'BLINK', 'params': {'r': 0, 'g': 0, 'b': 255}}}
+
+
+def response_contract(definition, catalog, trigger=None, reference='behavior'):
+    record = {'unit_id': catalog['unit_id'], 'space_id': 'main', 'teaching_id': reference,
+              'revision': 1, 'loaded_revision': 1, 'desired_status': 'enabled',
+              'capability_hash': catalog['hash'], 'definition': validate_definition(definition, catalog)}
+    policy = {'policy_id': 'response', 'unit_id': catalog['unit_id'], 'space_id': 'main',
+              'revision': 1, 'desired_status': 'enabled', 'capability_hash': catalog['hash'],
+              'definition': {'trigger': trigger or action_trigger(), 'mode': 'fixed',
+                             'candidates': [{'teaching_id': reference, 'revision': 1}]}}
+    policy['definition'] = validate_policy_definition(policy['definition'], [record], catalog)
+    return record, policy
+
+
+def bind_policy_partition(monkeypatch, record, policy):
+    from cloud.agents.common.training import store
+    @contextmanager
+    def partition(*_args, **_kwargs):
+        yield {'records': {record['teaching_id']: record},
+               'response_policies': {policy['policy_id']: policy}}
+    monkeypatch.setattr(store, 'partition_lock', partition)
 
 
 def test_sources_do_not_change_execution_hash_and_expose_business_schema(contract):
@@ -49,7 +76,8 @@ def test_sources_do_not_change_execution_hash_and_expose_business_schema(contrac
 
 def test_action_conditions_bind_parameters_and_exact_source(contract):
     _, _, catalog, definition = contract
-    checked = validate_definition(definition, catalog)
+    _, policy = response_contract(definition, catalog)
+    checked = policy['definition']
     event = {'id': 'device.action_started', 'event_id': 'action-1', 'source_unit_id': 'other_lamp',
              'ts': 100, 'deadline': 160,
              'values': {'action': 'BLINK', 'params': {'r': 0, 'g': 0, 'b': 255, 'count': 0}}}
@@ -70,31 +98,21 @@ def test_action_conditions_bind_parameters_and_exact_source(contract):
     ({'count': 3}, {'count': 4}, False),
 ])
 def test_nested_action_parameter_overlap_uses_existing_save_conflict_policy(contract, first, second, overlap):
-    from cloud.agents.common.training import service
-    _, _, catalog, definition = contract
-    definitions = []
+    triggers = []
     for params in (first, second):
-        item = deepcopy(definition)
+        item = action_trigger()
         if params is None:
-            item['trigger']['where'].pop('params')
+            item['where'].pop('params')
         else:
-            item['trigger']['where']['params'] = params
-        definitions.append(validate_definition(item, catalog))
-    old = {'teaching_id': 'old', 'desired_status': 'enabled', 'definition': definitions[0]}
-    new = {'teaching_id': 'new', 'desired_status': 'enabled', 'definition': definitions[1]}
-    assert bool(conflicts(definitions[1], [old])) is overlap
-    if overlap:
-        with pytest.raises(service.TrainingError) as error:
-            service._check_conflicts(new, {'records': {'old': old}})
-        assert error.value.code == 'training_conflict'
-    else:
-        service._check_conflicts(new, {'records': {'old': old}})
+            item['where']['params'] = params
+        triggers.append(item)
+    assert triggers_overlap(*triggers) is overlap
 
 
 @pytest.mark.parametrize('change', ['source', 'action', 'params', 'state', 'parameter'])
 def test_undeclared_source_capabilities_cannot_be_saved(contract, change):
     _, _, catalog, definition = contract
-    trigger = definition['trigger']
+    trigger = action_trigger()
     if change == 'source':
         trigger['where']['source_unit_id'] = 'unknown'
     elif change == 'action':
@@ -108,7 +126,7 @@ def test_undeclared_source_capabilities_cannot_be_saved(contract, change):
         trigger.update(event_id='device.parameter_changed', where={
             'source_unit_id': 'other_lamp', 'parameter': 'color', 'r': 0})
     with pytest.raises(ValueError):
-        validate_definition(definition, catalog)
+        response_contract(definition, catalog, trigger)
 
 
 def test_actual_source_state_and_whole_color_filters(contract):
@@ -121,8 +139,8 @@ def test_actual_source_state_and_whole_color_filters(contract):
         {'event_id': 'device.parameter_changed', 'where': {
             'source_unit_id': 'other_lamp', 'parameter': 'brightness', 'brightness': 0}},
     ]:
-        definition['trigger'] = trigger
-        assert validate_definition(definition, catalog)['trigger'] == trigger
+        _, policy = response_contract(definition, catalog, trigger)
+        assert policy['definition']['trigger'] == trigger
 
 
 @pytest.mark.parametrize('rgb,expected', [
@@ -160,14 +178,12 @@ def test_color_category_filters_use_original_rgb_with_other_filters(contract, ev
     else:
         where.update(action='BLINK', params={'count': 3})
         values = {'action': 'BLINK', 'params': {**rgb, 'count': 3}}
-    definition['trigger'] = {'event_id': event_id, 'where': where}
-    checked = validate_definition(definition, catalog)
-    record = {'teaching_id': 'red-rule', 'revision': 1, 'loaded_revision': 1,
-              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': checked}
+    record, policy = response_contract(definition, catalog, {'event_id': event_id, 'where': where})
+    checked = policy['definition']
     event = {'id': event_id, 'event_id': 'color-observed', 'source_unit_id': 'other_lamp',
              'ts': 100, 'deadline': 105, 'values': values}
     facts = {'state': {'ism': 'OFF'}, 'state_fresh': True}
-    assert len(training_event_candidates(event, [record], catalog, facts, now=101)) == 1
+    assert len(prepare_response(event, [policy], [record], catalog, facts, now=101)['candidates']) == 1
     validate_trigger_event(checked['trigger'], event, catalog, now=101)
     actual_rgb = values if event_id == 'device.parameter_changed' else values['params']
     actual_rgb.update(r=255, g=30, b=20, brightness=1)
@@ -197,9 +213,8 @@ def test_category_filters_reject_ambiguous_or_unsupported_conditions(contract, e
     where = {'source_unit_id': 'other_lamp', 'color': 'red',
              **({'parameter': 'color'} if event_id == 'device.parameter_changed' else {'action': 'BLINK'}),
              **changes}
-    definition['trigger'] = {'event_id': event_id, 'where': where}
     with pytest.raises(ValueError):
-        validate_definition(definition, catalog)
+        response_contract(definition, catalog, {'event_id': event_id, 'where': where})
 
 
 
@@ -217,30 +232,27 @@ def test_category_and_legacy_exact_rule_conflicts_are_color_sensitive(contract, 
     else:
         category['action'] = exact['action'] = 'BLINK'
         exact['params'] = rgb
-    definition['trigger'] = {'event_id': event_id, 'where': category}
-    old = deepcopy(definition)
-    old['trigger']['where'] = exact
-    assert bool(conflicts(definition, [{'teaching_id': 'old', 'desired_status': 'enabled', 'definition': old}])) == overlap
-    assert bool(conflicts(old, [{'teaching_id': 'category', 'desired_status': 'enabled', 'definition': definition}])) == overlap
+    category_trigger = {'event_id': event_id, 'where': category}
+    exact_trigger = {'event_id': event_id, 'where': exact}
+    assert triggers_overlap(category_trigger, exact_trigger) is overlap
+    assert triggers_overlap(exact_trigger, category_trigger) is overlap
 
 
 def test_external_event_uses_original_deadline_not_sensor_five_seconds(contract):
     _, _, catalog, definition = contract
-    record = {'teaching_id': 'teaching', 'revision': 1, 'loaded_revision': 1,
-              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': definition}
+    record, policy = response_contract(definition, catalog)
     event = {'id': 'device.action_started', 'event_id': 'action-1', 'source_unit_id': 'other_lamp',
              'ts': 100, 'deadline': 160,
              'values': {'action': 'BLINK', 'params': {'r': 0, 'g': 0, 'b': 255, 'count': 0}}}
     facts = {'state': {'ism': 'OFF'}, 'state_fresh': True}
-    assert len(training_event_candidates(event, [record], catalog, facts, now=120)) == 1
-    assert not training_event_candidates(event, [record], catalog, facts, now=161)
+    assert len(prepare_response(event, [policy], [record], catalog, facts, now=120)['candidates']) == 1
+    assert not prepare_response(event, [policy], [record], catalog, facts, now=161)['candidates']
 
 
 def test_local_light_enum_is_checked(contract):
     _, _, catalog, definition = contract
-    definition['trigger'] = {'event_id': 'sensor.light_changed', 'where': {'level': 'UNKNOWN'}}
     with pytest.raises(ValueError):
-        validate_definition(definition, catalog)
+        response_contract(definition, catalog, {'event_id': 'sensor.light_changed', 'where': {'level': 'UNKNOWN'}})
 
 
 
@@ -285,25 +297,24 @@ async def test_peer_application_binds_original_occurrence_and_fixed_parameters(c
     from cloud.agents.common.training.tools import prepare_training_application
     from cloud.space.execution import ExecutionContext
     target, _, catalog, definition = contract
-    definition['trigger'] = {'event_id': 'peer.message', 'where': {'source_unit_id': 'other_lamp'}}
-    definition['situation'] = '同伴请我提醒'
-    record = {'unit_id': 'lamp', 'teaching_id': 'teaching', 'revision': 1,
-              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': definition}
+    record, policy = response_contract(definition, catalog,
+        {'event_id': 'peer.message', 'where': {'source_unit_id': 'other_lamp'}}, reference='teaching')
     monkeypatch.setattr(service, '_target', lambda *_args: target)
     monkeypatch.setattr(store, 'list_records', lambda *_args, **_kwargs: [record])
     monkeypatch.setattr(catalogs, 'event_sources_for', lambda *_args: catalog['event_sources'])
     now = time.time()
     occurrence = {'id': 'peer.message', 'event_id': 'original-message',
-                  'source_unit_id': 'other_lamp', 'ts': now - 10, 'deadline': now + 50, 'values': {}}
+                  'source_unit_id': 'other_lamp', 'ts': now - 10, 'deadline': now + 50,
+                  'goal_revision': 0, 'values': {}}
     context = ExecutionContext('peer_original', 'visitor', False, 'main', 'agent_autonomous',
-                               int(now + 60), trigger_event=occurrence)
+                               int(now + 60), trigger_event=occurrence,
+                               response_policy_id=policy['policy_id'], response_policy_revision=1)
     arguments = {'unit_id': 'lamp', 'teaching_id': 'teaching', 'revision': 1, 'overrides': {}}
     prepared = await prepare_training_application(arguments, context)
     assert prepared['trigger_event'] == occurrence
-    trusted = prepared['execution_context']
-    assert trusted.trigger_ref == 'teaching' and trusted.trigger_revision == 1
-    assert trusted.trigger_observation_id == 'peer.message' and trusted.trigger_situation_confirmed
-    assert trusted.trigger_event_admitted is False
+    assert prepared['response_policy_id'] == policy['policy_id']
+    assert prepared['response_policy_revision'] == 1
+    assert context.trigger_ref is None and context.trigger_event_admitted is False
     with pytest.raises(ValueError, match='parameters_fixed'):
         await prepare_training_application({**arguments, 'overrides': {'count': 9}}, context)
 
@@ -325,18 +336,20 @@ async def test_ordered_repeated_steps_emit_cumulative_confirmed_effects(contract
                      if edge['action'] == 'BLINK' and edge['src'] == 'BLINKING')
     definition['steps'].append({'transition_ids': [next_edge['id']], 'conditions': [],
                                 'defaults': red, 'goal_state': None})
-    record = {'unit_id': 'lamp', 'teaching_id': 'repeated', 'revision': 1,
-              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': definition}
+    record, policy = response_contract(definition, catalog, reference='repeated')
+    bind_policy_partition(monkeypatch, record, policy)
     monkeypatch.setattr(store, 'list_records', lambda *_args, **_kwargs: [record])
     now = time.time()
     occurrence = {'id': 'device.action_started', 'event_id': 'source-start',
         'source_unit_id': 'other_lamp', 'ts': now, 'deadline': now + 60,
-        'values': {'action': 'BLINK', 'params': blue},
+        'values': {'action': 'BLINK', 'params': blue}, 'goal_revision': 0,
         'causal_chain': [{'unit_id': 'other_lamp', 'action': 'BLINK', 'params': blue}]}
     context = ExecutionContext('event-chain', 'visitor', False, 'main', 'agent_autonomous',
-                               int(now + 90), trigger_event=occurrence)
+                               int(now + 90), trigger_event=occurrence,
+                               response_policy_id=policy['policy_id'], response_policy_revision=1)
     prepared = {'unit_id': 'lamp', 'training_ref': 'repeated', 'training_revision': 1,
-                'record': record, 'trigger_event': occurrence}
+                'record': record, 'trigger_event': occurrence,
+                'response_policy_id': policy['policy_id'], 'response_policy_revision': 1}
     state = {'ism': 'OFF'}
     dispatched, completed = [], []
 
@@ -387,17 +400,19 @@ async def test_ledger_recovery_keeps_original_effect_parameters_before_receipt_c
     definition['steps'] = [
         {'transition_ids': [steady['id']], 'conditions': [], 'defaults': {}, 'goal_state': None},
         {'transition_ids': [steady['id']], 'conditions': [], 'defaults': red, 'goal_state': None}]
-    record = {'unit_id': 'lamp', 'teaching_id': 'crash-window', 'revision': 1,
-              'desired_status': 'enabled', 'capability_hash': catalog['hash'], 'definition': definition}
+    record, policy = response_contract(definition, catalog, reference='crash-window')
+    bind_policy_partition(monkeypatch, record, policy)
     monkeypatch.setattr(store, 'list_records', lambda *_args, **_kwargs: [record])
     now = time.time()
     event = {'id': 'device.action_started', 'event_id': 'original-source', 'source_unit_id': 'other_lamp',
-             'ts': now, 'deadline': now + 60, 'values': {
+             'ts': now, 'deadline': now + 60, 'goal_revision': 0, 'values': {
                  'action': 'BLINK', 'params': {'r': 0, 'g': 0, 'b': 255, 'count': 0}}}
     context = ExecutionContext('event-recovery', 'visitor', False, 'main', 'agent_autonomous',
-                               int(now + 90), trigger_event=event)
+                               int(now + 90), trigger_event=event,
+                               response_policy_id=policy['policy_id'], response_policy_revision=1)
     prepared = {'unit_id': 'lamp', 'training_ref': 'crash-window', 'training_revision': 1,
-                'record': record, 'trigger_event': event}
+                'record': record, 'trigger_event': event,
+                'response_policy_id': policy['policy_id'], 'response_policy_revision': 1}
     state = {'ism': 'ON', 'last_on': white}
     scopes, saved = [], []
 

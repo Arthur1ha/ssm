@@ -10,6 +10,7 @@ import tempfile
 from typing import Any, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from cloud.agents.common.model_context import prepare_messages
 from langgraph.graph import END, START, StateGraph
 
 from cloud.agents.common.checkpoint import FileCheckpointSaver
@@ -125,8 +126,8 @@ def build_daily_summary_graph(model: Any, *, episodes_dir: Path | None = None,
                          input={"system": bundle.system, "selected_memory": text,
                                 "human": bundle.human})
         try:
-            reply = await model.ainvoke([
-                SystemMessage(content=bundle.system), HumanMessage(content=bundle.human)])
+            reply = await model.ainvoke(prepare_messages([
+                SystemMessage(content=bundle.system), HumanMessage(content=bundle.human)]))
             summary = str(reply.content).strip()
             if not summary:
                 raise ValueError("empty_summary")

@@ -24,7 +24,6 @@ def visual_api(monkeypatch, tmp_path):
     monkeypatch.setattr(service, '_targets', lambda *_args: {'go2': card})
     monkeypatch.setattr(service, '_emit', lambda *_args, **_kwargs: None)
     definition = {'origins': ['user_delegated', 'agent_autonomous'],
-        'trigger': {'event_id': 'vision.owner_recognized', 'where': {'recognized': True}},
         'steps': [{'transition_ids': [next(edge['id'] for edge in catalog['transitions']
             if edge['action'] == action and edge['src'] == 'standing')], 'defaults': {}}
             for action in ('Hello', 'Dance1')]}
@@ -88,57 +87,15 @@ async def test_visual_save_renames_same_teaching_preserves_layout_and_rejects_st
 
 
 @pytest.mark.asyncio
-async def test_visual_save_multiple_independent_directions_round_trip_retry_and_delete(client, app, visual_api, api_env):
-    from copy import deepcopy
+async def test_retired_connections_cannot_create_independent_teachings(client, app, visual_api):
     app.include_router(training_router)
-    card, draft = visual_api
-    catalog = catalog_for(card)
+    _, draft = visual_api
     headers = await login_admin(client)
-    def definition(action):
-        return {'origins': ['user_delegated'], 'steps': [{'transition_ids': [next(edge['id'] for edge in catalog['transitions'] if edge['action'] == action)], 'defaults': {}}]}
-    layout = {'nodes': [{'id': 'a', 'field': 'body_state', 'value': 'standing', 'x': 120, 'y': 180},
-                        {'id': 'b', 'field': 'body_state', 'value': 'sitting', 'x': 400, 'y': 180}],
-              'edges': [{'id': 'forward', 'position': {'x': 200, 'y': 100}}, {'id': 'back', 'position': {'x': 200, 'y': 260}}]}
-    payload = {'unit_id': 'go2', 'operation': 'create', 'name': '往返动作', 'expected_revision': 0,
-        'save_id': 'two_edges', 'capability_hash': draft['capability_hash'], 'definition': definition('Sit'), 'layout': layout,
-        'connections': [{'id': 'forward', 'source': 'a', 'target': 'b', 'definition': definition('Sit')},
-                        {'id': 'back', 'source': 'b', 'target': 'a', 'definition': definition('RiseSit')}]}
-    before = list(api_env[1].messages)
-    response = await client.post('/api/training/board/save', json=payload, headers=headers)
-    assert response.status_code == 200, response.text
-    saved = response.json()
-    assert len(saved['board']['edges']) == 2 and len(store.list_records('go2', space_id='main')) == 2
-    assert saved['loaded_revision'] is None and api_env[1].messages == before
-    retry = await client.post('/api/training/board/save', json=payload, headers=headers)
-    assert retry.status_code == 200 and retry.json() == saved
-    snapshot = (await client.get('/api/devices/go2/training')).json()
-    roots = [row for row in snapshot['records'] if not row.get('board_parent_id')]
-    assert len(roots) == 1 and len(roots[0]['board']['edges']) == 2
-    changed = deepcopy(payload)
-    changed.update(operation='update', teaching_id=saved['teaching_id'], expected_revision=1, save_id='update_two')
-    changed['connections'] = [{**row, 'expected_revision': row['revision']} for row in saved['board']['edges']]
-    for row in changed['connections']:
-        row.pop('revision')
-    changed['name'] = '改名后的往返动作'
-    update = await client.post('/api/training/board/save', json=changed, headers=headers)
-    assert update.status_code == 200, update.text
-    assert update.json()['revision'] == 2 and all(row['revision'] == 2 for row in update.json()['board']['edges'])
-    stale = await client.post('/api/training/board/save', json={**changed, 'save_id': 'stale_two'}, headers=headers)
-    assert stale.status_code == 409
-    reduced = deepcopy(changed)
-    reduced.update(expected_revision=2, save_id='remove_first')
-    back = update.json()['board']['edges'][1]
-    reduced['connections'] = [{key: value for key, value in back.items() if key != 'revision'} | {'expected_revision': back['revision']}]
-    reduced['definition'] = back['definition']
-    result = await client.post('/api/training/board/save', json=reduced, headers=headers)
-    assert result.status_code == 200, result.text
-    assert len(result.json()['board']['edges']) == 1 and result.json()['revision'] == 3
-    assert result.json()['teaching_id'] == saved['teaching_id']
-    assert len([row for row in store.list_records('go2', space_id='main') if row['desired_status'] == 'enabled']) == 1
-    removed = await client.request('DELETE', '/api/training/' + saved['teaching_id'], headers=headers,
-        json={'expected_revision': 3, 'capability_hash': draft['capability_hash']})
-    assert removed.status_code == 200, removed.text
-    assert all(row['desired_status'] == 'removed' for row in store.list_records('go2', space_id='main'))
+    response = await client.post('/api/training/board/save', headers=headers, json={
+        'unit_id': 'go2', 'operation': 'create', 'expected_revision': 0,
+        'save_id': 'retired-connections', **draft, 'connections': []})
+    assert response.status_code == 422
+    assert store.list_records('go2', space_id='main') == []
 
 
 @pytest.mark.asyncio
@@ -188,12 +145,14 @@ async def test_teaching_layout_round_trips_with_full_chain_and_survives_chat_edi
     assert reopened['layout'] == record['layout']
     # Conversation updates edit the same teaching without resetting its board.
     changed = await client.post('/api/training/proposals', headers=headers, json={
-        **draft, 'unit_id': 'go2', 'operation': 'update', 'expected_revision': 1,
-        'teaching_id': record['teaching_id'], 'user_text': '保持动作顺序，修改教导名称',
-        'name': '见面回应'})
+        'unit_id': 'go2', 'capability_hash': draft['capability_hash'],
+        'user_text': '保持动作顺序，修改行为名称', 'behaviors': [{
+            'key': 'behavior', 'operation': 'update', 'expected_revision': 1,
+            'teaching_id': record['teaching_id'], 'definition': draft['definition'], 'name': '见面回应'}]})
     assert changed.status_code == 201, changed.text
-    assert changed.json()['after']['layout'] == record['layout']
-    assert changed.json()['after']['definition'] == record['definition']
+    after = changed.json()['behaviors'][0]['after']
+    assert after['layout'] == record['layout']
+    assert after['definition'] == record['definition']
     assert store.list_records('go2', space_id='main')[0]['revision'] == 1
 
 
@@ -224,7 +183,7 @@ async def test_layout_cannot_declare_states_actions_or_authority(client, app, vi
     assert result.status_code == 422, result.text
     assert not store.list_records('go2', space_id='main')
     with store.partition_lock('go2', space_id='main') as partition:
-        assert not partition['proposals']
+        assert not partition['teaching_proposals']
 
 
 @pytest.mark.parametrize('coordinate', [float('nan'), float('inf'), -float('inf')])
@@ -238,7 +197,7 @@ def test_layout_rejects_nonfinite_anchor_coordinates(coordinate, role):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['ok', 'timeout', 'global_guard'])
+@pytest.mark.parametrize('outcome', ['ok', 'timeout', 'unselected_guard'])
 async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
         client, visual_api, device, entry, monkeypatch, outcome):
     from cloud.agents.go2 import graph
@@ -258,7 +217,7 @@ async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
         return {'result': 'timeout' if outcome == 'timeout' else 'ok',
                 'confirmation_scope': 'completion', 'request_id': 'physical-' + command}
     robot.send_command.side_effect = send
-    if outcome == 'global_guard':
+    if outcome == 'unselected_guard':
         from cloud.agents.common.training.board import prepare_manual
         from time import time
         guard = prepare_manual(draft, visual_api[0],
@@ -282,12 +241,14 @@ async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
     response = await client.post('/api/commands/go2', json=payload, headers=headers)
     assert response.status_code == 200, response.text
     result = response.json()['result']
-    assert result['result'] == ('ok' if outcome == 'ok' else 'timeout' if outcome == 'timeout' else 'blocked'), result
+    assert result['result'] == ('timeout' if outcome == 'timeout' else 'ok'), result
     assert result['run_id'] == run_id
-    expected_calls = ['Hello', 'Dance1'] if outcome == 'ok' else ['Hello'] if outcome == 'timeout' else []
+    expected_calls = ['Hello'] if outcome == 'timeout' else ['Hello', 'Dance1']
     assert calls == expected_calls
-    assert len(model.inputs) == 1  # only the final reply, no model-planned actions
-    assert len(store.list_records('go2', space_id='main')) == (1 if outcome == 'global_guard' else 0)
+    # Unknown physical completion uses its receipt; successful runs may compose
+    # a final reply, but neither path asks a model to plan these saved actions.
+    assert len(model.inputs) == (0 if outcome == 'timeout' else 1)
+    assert len(store.list_records('go2', space_id='main')) == (1 if outcome == 'unselected_guard' else 0)
     again = await client.post('/api/commands/go2', json=payload, headers=headers)
     assert again.status_code == 200 and calls == expected_calls
     assert not any(fields.get('fact_kind') == 'observation' for _, fields in entry)

@@ -14,6 +14,7 @@ from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.messages import role_messages
 from cloud.agents.common.outcomes import outcome_summary
 from cloud.agents.common.replies import finalize_reply
+from cloud.agents.common.messages import reply_messages
 from cloud.agents.common.runner import GraphRun, run_role_graph
 from cloud.agents.common.training import service, store, tools
 from cloud.agents.common.training.graph_definition_checks import behavior_graph  # noqa: F401
@@ -52,17 +53,17 @@ async def test_tool_closing_keeps_previous_goal_and_receipt_in_the_same_session(
     class Arguments(BaseModel):
         unit_id: str
 
-    receipt = {'result': 'ok', 'result_kind': 'training_proposal', 'saved': False,
-               'proposal_id': 'new-sit-rise', 'confirmation_allowed': True}
+    receipt = {'result': 'ok', 'result_kind': 'query', 'connected': True, 'final': True}
     async def execute(name, args, identifier):
-        assert name == 'propose_training'
+        assert name == 'read_status'
         return receipt
 
     async def request(session):
-        planner = Model([call('propose_training', 'proposal', unit_id='go2')])
+        planner = Model([call('read_status', 'query', unit_id='go2')])
         speaker = Model([AIMessage(content='起坐草案已整理好，请核对卡片后确认。')])
         current = GraphRun('follow-' + session, session, '记住呀', time.time() + 30, agent_id=agent_id)
-        await run_role_graph(current, model=planner, tool_schemas={'propose_training': Arguments},
+        await run_role_graph(current, model=planner, tool_schemas={'read_status': Arguments},
+            effectful=lambda _: False,
             build_messages=lambda run: role_messages('以当前角色回应', run.goal), execute=execute,
             finalize=lambda run: finalize_reply(run, model=speaker, instructions='仅根据真实结果回应'),
             checkpointer=saver, effect_ledger=ledger)
@@ -74,7 +75,7 @@ async def test_tool_closing_keeps_previous_goal_and_receipt_in_the_same_session(
         assert original in contents and '起坐教导还没有设置成功。' in contents
         assert contents.count('记住呀') == 1
     assert isinstance(speaker.inputs[0][-1], ToolMessage)
-    assert json.loads(speaker.inputs[0][-1].content)['proposal_id'] == 'new-sit-rise'
+    assert json.loads(speaker.inputs[0][-1].content)['connected'] is True
     assert current.reply_source == 'persona_model'
     head = saver.get_tuple({'configurable': {'thread_id': thread_id_for(agent_id, 'same-session')}})
     assert head.checkpoint['channel_values']['messages'][-1].content == current.response
@@ -89,7 +90,7 @@ async def test_misnested_graph_origins_are_repaired_before_one_real_proposal(
     monkeypatch.setattr('cloud.agents.common.replies.emit_agent_event', lambda *a, **k: None)
     original = '看到人蹲下，你也坐下，看到人站起来，你也站起来'
     session['training_source'] = service.UserText(session['session_id'], original)
-    definition.pop('reusable')
+    definition.pop('reusable', None)
     definition['graph']['nodes'] = definition['graph']['nodes'][:2]
     definition['graph']['terminals'] = []
     definition['graph']['transitions'][0]['trigger'] = {
@@ -98,14 +99,15 @@ async def test_misnested_graph_origins_are_repaired_before_one_real_proposal(
         'event_id': 'vision.body_posture', 'where': {'posture': 'standing'}})
     malformed = deepcopy(definition)
     malformed['graph']['origins'] = malformed.pop('origins')
-    arguments = {'operation': 'create', 'unit_id': 'go2', 'name': '跟人起坐',
-                 'effect_text': original}
+    def arguments(value):
+        return {'unit_id': 'go2', 'behaviors': [{'key': 'sit-rise', 'operation': 'create',
+            'expected_revision': 0, 'name': '跟人起坐', 'definition': value}], 'policies': []}
     model = Model([
         call('list_training', 'query', unit_id='go2'),
         AIMessage(content='', tool_calls=[
-            {'name': 'propose_training', 'id': 'bad', 'args': {**arguments, 'definition': malformed}},
-            {'name': 'propose_training', 'id': 'discarded', 'args': {**arguments, 'definition': definition}}]),
-        call('propose_training', 'repaired', **arguments, definition=definition),
+            {'name': 'propose_training', 'id': 'bad', 'args': arguments(malformed)},
+            {'name': 'propose_training', 'id': 'discarded', 'args': arguments(definition)}]),
+        call('propose_training', 'repaired', **arguments(definition)),
     ])
     requests, executions = [], []
     async def api(path, payload, context, *, method):
@@ -136,14 +138,16 @@ async def test_misnested_graph_origins_are_repaired_before_one_real_proposal(
     feedback = json.loads(model.inputs[2][-1].content)
     assert feedback['dispatched'] is False and feedback['final'] is False
     assert {tuple(error['loc']) for error in feedback['validation_errors']} == {
-        ('definition', 'graph', 'origins'), ('definition', 'origins')}
+        ('behaviors', 0, 'definition', 'graph', 'origins'),
+        ('behaviors', 0, 'definition', 'origins')}
     assert all('input' not in error for error in feedback['validation_errors'])
     assert outcome_summary(current.steps)['unresolved_attempts'] == []
     assert ledger.read('go2', thread_id_for('go2', session['session_id']), 'repair', 'bad') is None
     assert store.list_records('go2', space_id='main') == []  # A proposal is not a confirmed save.
     proposal, = service.snapshot('go2', session)['proposals']
-    assert proposal['after']['definition']['reusable'] is True
-    closing_receipts = [json.loads(message.content) for message in speaker.inputs[0]
+    assert proposal['behaviors'][0]['after']['definition']['reusable'] is True
+    assert speaker.inputs == [] and current.reply_source == 'tool_receipt'
+    closing_receipts = [json.loads(message.content) for message in reply_messages('本次真实结果', current)
                         if isinstance(message, ToolMessage)]
     assert 'catalog' not in closing_receipts[0]
     assert catalog['hash'] == proposal['capability_hash']
@@ -153,7 +157,7 @@ async def test_failed_teaching_cannot_become_saved_prose_from_an_old_query(tmp_p
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
     monkeypatch.setattr('cloud.agents.common.replies.emit_agent_event', lambda *a, **k: None)
     model = Model([call('list_training', 'query', unit_id='go2'),
-                   call('propose_training', 'bad', unit_id='go2'),
+                   call('propose_training', 'bad', unit_id='go2', behaviors='invalid'),
                    AIMessage(content='记住啦，皮皮灯变紫色我就跳舞。')])
     query = {'result': 'ok', 'result_kind': 'query', 'records': [
         {'name': '皮皮灯变紫色我就跳舞', 'saved': True}], 'proposals': []}

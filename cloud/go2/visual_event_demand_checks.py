@@ -35,8 +35,8 @@ def test_retired_face_event_is_not_advertised_or_accepted_as_a_current_teaching(
     record = person_greeting_fixture()['records'][0]
     record['capability_hash'] = old_catalog['hash']
     assert not capability_matches(record, current)
-    record['definition']['trigger'] = {'event_id': retired, 'where': {'detected': True}}
-    with pytest.raises(ValueError, match='unknown event'):
+    record['definition'].update(reusable=False, trigger={'event_id': retired, 'where': {'detected': True}})
+    with pytest.raises(ValueError, match='unknown trigger event'):
         validate_definition(record['definition'], current)
 
 
@@ -49,7 +49,7 @@ def isolated_runtime(monkeypatch, tmp_path):
 
 def identity_rule(adapter, event_id='vision.owner_recognized'):
     record = events.list_records('go2')[0]
-    record['definition']['trigger'] = {'event_id': event_id, 'where': {'recognized': True}}
+    adapter._test_policies[0]['definition']['trigger'] = {'event_id': event_id, 'where': {'recognized': True}}
     return record
 
 
@@ -74,7 +74,7 @@ async def test_target_selection_controls_identity_and_reuses_original_event_exec
         recognition, listener, monkeypatch, target, event_id, identity_needed):
     adapter, _, _, _, calls = listener
     record = events.list_records('go2')[0]
-    record['definition']['trigger'] = {'event_id': event_id, 'where': (
+    adapter._test_policies[0]['definition']['trigger'] = {'event_id': event_id, 'where': (
         {'recognized': True} if identity_needed else
         {'target': target, 'detected': True} if event_id == 'vision.target_presence' else {'detected': True})}
     skill, provider, frame = wire_identity(recognition, listener, monkeypatch)
@@ -108,7 +108,7 @@ def test_only_current_enabled_valid_visual_teachings_request_identity(listener, 
     elif change == 'capability':
         record['capability_hash'] = 'old-capability'
     elif change == 'invalid':
-        record['definition']['trigger']['where'] = {'invented': True}
+        adapter._test_policies[0]['definition']['trigger']['where'] = {'invented': True}
     else:
         record['definition']['origins'] = ['user_delegated']
     assert not adapter.identity_demand()

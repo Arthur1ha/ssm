@@ -35,7 +35,7 @@ function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0}) {
 }
 
 function behaviorTransitionEventLabel(event,definition,catalog) {
-  if(definition?.reusable)return '响应策略选择';
+  if(definition?.reusable)return '调用行为';
   const trigger=definition?.trigger;
   if(!trigger)return '用户请求';
   const declared=event?.id===trigger.event_id?event:(catalog?.events || []).find(item=>item.id===trigger.event_id);

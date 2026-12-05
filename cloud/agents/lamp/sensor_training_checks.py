@@ -46,7 +46,7 @@ def sensor_teaching(monkeypatch, tmp_path):
         'agent_type': 'actuator', 'firmware_ver': 'test', 'fsm_version': FSM_VERSION,
         'capabilities': capabilities()})
     catalog = catalog_for(card)
-    records = []
+    records, policies = [], []
     sense = {'light_level': 'DIM', 'light_available': True,
              'sound_detected': False, 'time_period': '上午'}
     agent = SimpleNamespace(
@@ -72,6 +72,7 @@ def sensor_teaching(monkeypatch, tmp_path):
     monkeypatch.setattr(service, 'load_runtime', lambda *_a, **_k: True)
     monkeypatch.setattr(service, '_target', lambda *_a: card)
     monkeypatch.setattr(store, 'list_records', lambda *_a, **_k: deepcopy(records))
+    monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *_a, **_k: deepcopy(policies))
 
     def record(event_id, where, actions=('BLINK',)):
         source, steps = 'OFF', []
@@ -81,13 +82,23 @@ def sensor_teaching(monkeypatch, tmp_path):
             params = {'r': 255, 'g': 0, 'b': 0} if action in {'BLINK', 'SET_STEADY'} else {}
             steps.append({'transition_ids': [edge['id']], 'defaults': params})
             source = edge['completion_state']
-        definition = validate_definition({'origins': ['agent_autonomous'], 'steps': steps,
-            'trigger': {'event_id': event_id, 'where': where}}, catalog)
+        definition = validate_definition({'reusable': True, 'origins': ['agent_autonomous'], 'steps': steps}, catalog)
         saved = {'teaching_id': 'sensor-teaching', 'unit_id': card['unit_id'],
                  'space_id': 'main', 'revision': 1, 'loaded_revision': 1,
                  'desired_status': 'enabled', 'capability_hash': catalog['hash'],
-                 'name': '感知教导', 'source_text': '真实感知时响应', 'definition': definition}
+                 'name': '感知行为', 'source_text': '真实感知时响应', 'definition': definition,
+                 'schema_version': 2, 'created_at': 0, 'updated_at': 0, 'history': []}
         records[:] = [saved]
+        policy = {'schema_version': 1, 'policy_id': 'sensor-policy', 'unit_id': card['unit_id'],
+            'space_id': 'main', 'revision': 1, 'name': '感知响应', 'desired_status': 'enabled',
+            'capability_hash': catalog['hash'], 'created_at': 0, 'updated_at': 0, 'history': [],
+            'definition': {'trigger': {'event_id': event_id, 'where': where},
+                'mode': 'fixed', 'instructions': '', 'candidates': [{'teaching_id': saved['teaching_id'],
+                    'revision': saved['revision'], 'conditions': [], 'situation': ''}]}}
+        policies[:] = [policy]
+        with store.partition_lock(card['unit_id'], space_id='main', write=True) as data:
+            data['records'] = {saved['teaching_id']: saved}
+            data['response_policies'] = {policy['policy_id']: policy}
         return saved
 
     def event(event_id, *, ts=None, event_kind='event', **values):
@@ -97,7 +108,7 @@ def sensor_teaching(monkeypatch, tmp_path):
                 'enqueue_ts': now, 'autonomy_epoch': agent._autonomy_epoch}
 
     return SimpleNamespace(agent=agent, card=card, catalog=catalog, now=now, goal=goal,
-                           record=record, records=records, event=event, sense=sense)
+                           record=record, records=records, policies=policies, event=event, sense=sense)
 
 
 @pytest.mark.parametrize(('event_id', 'where'), [
@@ -110,7 +121,7 @@ def test_both_sensor_sources_can_start_every_lamp_action(sensor_teaching, event_
     saved = env.record(event_id, where, (action,))
     prepared = reactive.prepare_sensor_event(env.agent, env.event(event_id, **where), now=env.now)
     assert prepared is not None
-    intent = prepared[0]['training_intent']
+    intent = prepared[0]['response_selection']['candidates'][0]
     assert intent['teaching_id'] == saved['teaching_id']
     assert intent['params'] == saved['definition']['steps'][0]['defaults']
     assert saved['definition']['cooldown_s'] is None
@@ -217,7 +228,7 @@ def test_sensor_teaching_executes_ordered_chain_without_generic_second_decision(
     assert [step['tool'] for step in result['steps']] == ['blink_led', 'set_led_steady', 'turn_off_led']
     assert len(applied) == 1
     assert applied[0][0]['record']['definition'] == saved['definition']
-    assert applied[0][1].trigger_ref == saved['teaching_id']
+    assert applied[0][1].response_policy_id == env.policies[0]['policy_id']
 
 
 def test_light_categories_and_labels_come_from_card(sensor_teaching):
@@ -260,7 +271,7 @@ def test_shared_occurrence_uses_same_worker_with_original_provenance(sensor_teac
     queued = _queue_shared(env, occurrence)
     occurrence['values']['action'] = 'tampered-after-queue'
     prepared = reactive.prepare_sensor_event(env.agent, queued, now=env.now)
-    intent = prepared[0]['training_intent']
+    intent = prepared[0]['response_selection']['candidates'][0]
     assert intent['trigger_event']['event_id'] == 'source-dance-1'
     assert intent['trigger_event']['values']['action'] == 'Dance1'
     assert intent['goal_revision'] == 7
@@ -419,9 +430,10 @@ def test_shared_run_identity_is_stable_across_delivery(sensor_teaching, monkeypa
 def _timer_event(env):
     from cloud.agents.common.training.timers import timer_event
 
-    record = env.record('system.timer', {'kind': 'delay', 'minutes': 1})
-    record['updated_at'] = env.now - 60
-    return timer_event(record, env.now, goal_revision=7)
+    env.record('system.timer', {'kind': 'delay', 'minutes': 1})
+    policy = env.policies[0]
+    policy['updated_at'] = env.now - 60
+    return timer_event(policy, env.now, goal_revision=7)
 
 
 def test_timer_enters_original_lamp_graph_with_exact_confirmed_identity(sensor_teaching):
@@ -429,9 +441,9 @@ def test_timer_enters_original_lamp_graph_with_exact_confirmed_identity(sensor_t
     occurrence = _timer_event(env)
     queued = _queue_shared(env, occurrence)
     prepared = reactive.prepare_sensor_event(env.agent, queued, now=env.now)
-    intent = prepared[0]['training_intent']
-    assert intent['teaching_id'] == occurrence['teaching_id']
-    assert intent['revision'] == occurrence['teaching_revision']
+    intent = prepared[0]['response_selection']['candidates'][0]
+    assert intent['teaching_id'] == env.records[0]['teaching_id']
+    assert intent['revision'] == env.records[0]['revision']
     assert intent['trigger_event']['target_unit_id'] == env.card['unit_id']
     assert intent['trigger_event']['due_at'] == env.now
     assert reactive.prepare_sensor_event(env.agent, queued, now=env.now) is None
@@ -439,7 +451,7 @@ def test_timer_enters_original_lamp_graph_with_exact_confirmed_identity(sensor_t
 
 @pytest.mark.parametrize('changes', [
     {'target_unit_id': 'another_lamp'}, {'source_unit_id': 'source_robot'},
-    {'teaching_id': ''}, {'teaching_revision': 0}, {'teaching_revision': True},
+    {'response_policy_id': ''}, {'response_policy_revision': 0}, {'response_policy_revision': True},
 ])
 def test_timer_queue_rejects_other_targets_and_missing_identity(sensor_teaching, changes):
     env = sensor_teaching
@@ -447,7 +459,7 @@ def test_timer_queue_rejects_other_targets_and_missing_identity(sensor_teaching,
     assert env.agent._event_queue.empty()
 
 
-@pytest.mark.parametrize('changes', [{'teaching_id': 'another_rule'}, {'teaching_revision': 2}])
+@pytest.mark.parametrize('changes', [{'response_policy_id': 'another_rule'}, {'response_policy_revision': 2}])
 def test_timer_cannot_trigger_another_teaching_or_version(sensor_teaching, changes):
     env = sensor_teaching
     queued = _queue_shared(env, _timer_event(env) | changes)
@@ -475,4 +487,5 @@ def test_timer_never_catches_up_after_admission_is_lost(sensor_teaching, gate):
     elif gate == 'changed_revision':
         env.records[0]['revision'] = env.records[0]['loaded_revision'] = 2
     handled_at = env.now + 6 if gate == 'expired' else env.now
-    assert reactive.prepare_sensor_event(env.agent, queued, now=handled_at) is None
+    prepared = reactive.prepare_sensor_event(env.agent, queued, now=handled_at)
+    assert prepared is None or not prepared[0].get('training_candidates')

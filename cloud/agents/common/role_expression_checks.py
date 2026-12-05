@@ -1,4 +1,4 @@
-"""Emotion expressions enter the existing device teaching adapters once."""
+"""Reply emotion is preserved without automatically dispatching a saved behavior."""
 
 import time
 from types import SimpleNamespace
@@ -46,14 +46,13 @@ def expression(monkeypatch, tmp_path):
         sent.append((data, context, kwargs))
         return {'result': 'ok', 'training_ref': data['training_ref']}
 
-    monkeypatch.setattr(training_context, 'emotion_training_call', select)
     monkeypatch.setattr(tools, 'prepare_training_application', prepare)
     return SimpleNamespace(selected=selected, prepared=prepared, sent=sent, behavior=behavior,
                            model=HappyModel(), tmp_path=tmp_path)
 
 
 @pytest.mark.parametrize('origin', ['user_delegated', 'agent_autonomous'])
-def test_lamp_emotion_uses_saved_workflow_and_run_replay_is_read_only(expression, monkeypatch, origin):
+def test_lamp_reply_emotion_does_not_start_behavior_and_replay_is_read_only(expression, monkeypatch, origin):
     from cloud.agents.lamp import graph
     from cloud.agents.lamp.workflows import runtime
 
@@ -71,10 +70,8 @@ def test_lamp_emotion_uses_saved_workflow_and_run_replay_is_read_only(expression
     replay = graph.run_lamp_loop(agent, '你真棒', unit_id, context, None, run_id='happy-lamp')
     assert result['result'] == replay['result'] == 'ok'
     assert result['emotion'] == 'happy' and result['reply'] == '听到你这么说真开心。'
-    assert len(h.sent) == len(h.prepared) == h.model.calls == 1
-    assert h.sent[0][1] is context
-    assert h.sent[0][2]['run_id'] == 'happy-lamp:happy-lamp:emotion'
-    assert h.selected == [(unit_id, 'happy', {'space_id': 'main', 'origin_kind': origin})]
+    assert h.sent == h.prepared == h.selected == []
+    assert h.model.calls == 1 and result['steps'] == []
     assert 'apply_training' in h.model.tools
     assert ('propose_training' in h.model.tools) == (origin == 'user_delegated')
 
@@ -97,7 +94,7 @@ def test_lamp_fixed_lighting_task_does_not_append_emotion(expression, monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize('restricted', [False, True])
 @pytest.mark.parametrize('origin', ['user_delegated', 'agent_autonomous'])
-async def test_go2_emotion_reuses_device_workflow_but_respects_restricted_tools(
+async def test_go2_reply_emotion_keeps_scope_without_automatic_physical_expression(
         expression, monkeypatch, restricted, origin):
     from cloud.agents.go2 import graph
     from cloud.go2 import service
@@ -139,17 +136,7 @@ async def test_go2_emotion_reuses_device_workflow_but_respects_restricted_tools(
                                       run_id='happy-go2', **options)
     assert result['result'] == replay['result'] == 'ok'
     assert result['emotion'] == 'happy' and h.model.calls == 1
-    if restricted:
-        assert h.sent == h.prepared == h.selected == []
-        assert result['tool_results'] == []
-    else:
-        assert len(h.sent) == len(h.prepared) == 1
-        assert h.sent[0][1] is context
-        assert h.sent[0][2]['run_id'] == 'happy-go2:happy-go2:emotion'
-        assert result['tool_results'][0]['tool'] == 'apply_training'
-        if origin == 'agent_autonomous':
-            available = h.sent[0][2]['availability']
-            assert available(context)
-            drive._generation += 1
-            assert not available(context)
-            assert 'propose_training' not in h.model.tools
+    assert h.sent == h.prepared == h.selected == []
+    assert result['tool_results'] == []
+    if not restricted and origin == 'agent_autonomous':
+        assert 'propose_training' not in h.model.tools

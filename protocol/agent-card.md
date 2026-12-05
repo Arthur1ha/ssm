@@ -53,16 +53,16 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 教导与事件
 
-`GET /api/devices/{unit_id}/training` 按 Card 的区域和技能派生目录，不回灌 Card。定义和请求结构见 [models.py](../cloud/agents/common/training/models.py)，目录及许可见 [catalog.py](../cloud/agents/common/training/catalog.py)。
+`GET /api/devices/{unit_id}/training` 按 Card 的区域和技能派生目录，不回灌 Card。教导是创建或修改行为与响应策略的统一入口，定义和请求结构见 [models.py](../cloud/agents/common/training/models.py)，目录及许可见 [catalog.py](../cloud/agents/common/training/catalog.py)。
 
-- 执行定义在有序 `steps` 与完整行为 `graph` 中二选一。完整行为只有一个 ID、版本和启用/加载状态；`graph` 是其执行真相，不能将多条转换分别保存为独立教导。旧 `board_groups` 仅为展示分组，不自动解释为完整行为。
+- 行为的执行定义在有序 `steps` 与完整行为 `graph` 中二选一。一个行为只有一个 ID、版本和启用/加载状态；不能将完整图的多条转换分别保存为独立教导。
 - 图结构为 `{entry,terminals,nodes,transitions}`；节点 `{id,field,value}` 引用 Card 状态，节点身份与实时设备姿态不同，同一姿态可以用于不同起点或结束点。转换 `{id,source,target,trigger,conditions,steps}` 引用已有动作转换及参数；同一步 `transition_ids` 是合法源状态备选，不是执行顺序。
-- 图行为由 `graph` 结构确定为 `reusable=true`，不要求调用方另行指定；顶层 `trigger/situation/emotion` 为空且 `steps=[]`，`origins` 与 `graph` 同级。外部事件规则只启动整个行为，不指定内部路线。每条内部转换按自己的事件及准入条件决定是否执行；`trigger=null` 表示到达源节点后继续，非空表示等待新鲜事件。已消费事件不能再次推进后继转换；启动事件至多用于入口转换一次。多条同时满足时拒绝歧义，不按数组先后选择。
-- `entry` 指定起点，真实状态须满足起点约束；`terminals` 指定完成节点，空数组允许长期事件响应。到达终点才表示整图完成，一条转换完成不等于整图完成。等待不持续占用动作任务；在途或未知动作结果仍按原任务处理，不能借等待释放未知停止的占用。无事件的自动闭环不允许；图的 `cooldown_s` 为 null，不将旧单链冷却作用于内部转换。
-- 事件按目录中的来源与参数独立校验，不受动作事件白名单限制；动作仍按合法源状态、参数及执行门禁校验。图内支持已声明感知、设备及同伴事件；定时事件用于外部规则启动行为，不作为内部转换触发。旧单链的启动 `trigger` 语义保留；`emotion` 使用 [回复情绪](topics.md#公开过程与回复) 枚举，不能与传感触发混用。
+- 行为的可调用属性由后端确定，作者不填写 `reusable`。行为顶层不绑定启动事件、语义情境或情绪；图定义的 `steps=[]`，`origins` 与 `graph` 同级。外部响应策略只启动整个行为，不指定内部路线。每条内部转换按自己的事件及准入条件决定是否执行；`trigger=null` 表示到达源节点后继续，非空表示等待新鲜事件。已消费事件不能再次推进后继转换；启动事件至多用于入口转换一次。多条同时满足时拒绝歧义，不按数组先后选择。
+- `entry` 指定起点，真实状态须满足起点约束；`terminals` 指定完成节点，空数组允许长期事件响应。到达终点才表示整图完成，一条转换完成不等于整图完成。等待不持续占用动作任务；在途或未知动作结果仍按原任务处理，不能借等待释放未知停止的占用。无事件的自动闭环不允许。
+- 事件按目录中的来源与参数独立校验，不受动作事件白名单限制；动作仍按合法源状态、参数及执行门禁校验。图内支持已声明感知、设备及同伴事件；定时事件用于外部响应策略启动行为，不作为内部转换触发。
 - 保存须管理员 Cookie、CSRF、确切 ID/版本及能力指纹；保存、执行器加载、物理完成分别确认。版本或能力失配需重新确认，不自动改写、启用旧记录。
 - 能力校验仅接受当前目录的确切指纹，不生成或接受历史能力兼容目录。名称、健康状态和展示元数据不进入执行指纹。
-- 启动事件在首步前校验；准入后不要求人、物或原条件持续存在。每步仍复核教导版本、权限、目标代次、连接、租约和实际状态；失败或未知回执阻止后续派发。未要求冷却时 `cooldown_s=null`。
+- 启动事件在首步前校验；准入后不要求人、物或原条件持续存在。每步仍复核行为与策略版本、权限、目标代次、连接、租约和实际状态；失败或未知回执阻止后续派发。
 - 活动图只匹配当前节点的有效内部转换；命中后本次事件不再启动全局规则，未匹配才交给原全局事件处理。停止和新目标取消优先。等待恢复仍复核原目标、行为及启动规则的确切版本、授权和连接归属；过期事件、失效运行及历史回执不能恢复旧动作，重启不重放动作。
 - 状态/参数变化只来自已接受的实时前后快照；首次同步、retained、心跳和旧连接消息不触发。首次实时快照若归属当前服务启动后新建的确切灯任务，且观测输出与原任务有效参数一致，可与已有快照比较产生变化事件；历史任务不适用。动作阶段必须来自原任务真实回执，接单或传输成功不等于开始或完成。
 - 同一自动联动链再次要求同设备执行相同动作和相同有效参数时阻止重复派发；用户明确编排的重复步骤仍保留。
@@ -95,7 +95,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 响应策略与可复用行为
 
-可复用行为是 `definition.reusable=true` 的教导，`trigger/situation/emotion` 为空，各步业务参数完整；只在显式应用或策略选中时执行，不充当普通动作的全局约束。策略引用确切 `teaching_id/revision`，不复制或改写行为参数。
+行为独立保存，各步业务参数完整；只在用户显式应用或响应策略选中时执行，不充当普通动作的全局约束或默认参数。策略引用确切 `teaching_id/revision`，不复制或改写行为参数；多个策略可以引用同一行为。删除策略保留行为，行为版本变化后须明确更新引用。
 
 策略定义为 `{trigger,mode,instructions,candidates:[{teaching_id,revision,conditions,situation}]}`，完整请求见 [responses/models.py](../cloud/agents/common/training/responses/models.py)。
 
@@ -107,17 +107,24 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 选择结果为 `select/skip/insufficient_information`。同一事件复用已登记选择，执行中断不重新抽选；命中策略不回退其他自动动作。每步复核策略及行为版本，首个物理步骤还须校验事件期限；未知结果查询原任务，不换候选重做。文字偏好不是观察或权限。
 
+统一教导草案包含 `behaviors` 与 `policies` 两组变更，至少一组非空。行为变更以草案内唯一 `key` 标识；策略候选用 `behavior_key` 引用本草案的行为，或以互斥的 `teaching_id/revision` 引用已保存行为。后端将草案内引用解析为确切 ID/版本并在确认时复核所有对象，原子保存全部变更；任何对象或引用失效均不部分提交。只教一个动作可以只创建行为；增加事件响应可以只创建引用已有行为的策略。草案预览分别列出行为与策略的 `before/after`，一次确认回执分别返回两组已保存对象。
+
+当前教导存储版本为 `3`。旧版本教导和草案不读取、不迁移、不接受确认，不从旧参数绑定、展示分组或情绪映射恢复执行。
+
 ## 配置与执行接口
+
+模型工具 `list_training` 默认返回分页索引；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。`details=true` 按确切对象、转换或事件 ID 读取详情；`context_page` 标记内容层级、分页总数和剩余页。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
 
 读请求使用 Cookie 会话；下表配置写入均要求管理员 Cookie 和 CSRF，版本冲突拒绝。配置写入不派发物理动作；更新沿既有设备作用域 `training.updated` SSE 通知。
 
 | 接口 | 请求及结果约束 |
 | --- | --- |
-| `POST /api/training/board/save` | `ProposalRequest` 加 `save_id`；同 ID 同内容复用回执，换内容拒绝；保存后分别报告加载状态 |
+| `POST /api/training/proposals` | `TeachingProposalRequest`；浏览器附本次 `user_text`，内部调用由认证上下文绑定用户原话；创建组合草案，不执行动作 |
+| `GET /api/training/proposals`、`GET /api/training/proposals/{proposal_id}` | 返回当前会话组合草案及各行为、策略的精确变更；旧草案不可恢复 |
+| `POST /api/training/proposals/{proposal_id}/confirm` | `expected_revision=0/capability_hash`；逐对象复核草案内预期版本后原子保存；返回 `saved/behaviors/policies/proposal_id/cursor`，不表示加载或物理完成 |
+| `POST /api/training/board/save` | `VisualBehaviorSaveRequest`；同 `save_id` 同内容复用回执，换内容拒绝；只保存纯行为，保存后分别报告加载状态 |
 | 完整行为保存 | `definition.graph` 保存整图，只有一组 `teaching_id/expected_revision`；`layout` 仅存布局，不携带执行权限 |
-| 旧多转换保存的 `connections` | 每边含 `id/source/target/via/completionTarget/definition` 及已有 `teaching_id/expected_revision`；仅兼容旧展示分组，全部校验后原子提交，不能与 `definition.graph` 同时使用 |
-| `PATCH /api/training/{teaching_id}/parameters` | `expected_revision/capability_hash` 及允许编辑的事件、步骤参数、情绪或冷却；不改动作和步骤顺序 |
-| `event_target` 参数 | 去首尾空白的 1–200 字符正向视觉目标；人/主人/陌生人映射对应事件，其余映射物品；与非空 `event_params` 互斥 |
+| `PATCH /api/training/{teaching_id}/parameters` | `expected_revision/capability_hash` 及步骤业务参数；不改动作、步骤顺序或响应策略 |
 | `DELETE /api/training/{teaching_id}` | `expected_revision/capability_hash`；递增版本并保留历史，立即撤销后续准入，不伪造在途动作停止 |
 | `GET /api/devices/{unit_id}/response-policies` | 返回策略和 Card 派生目录 |
 | `POST /api/response-policies/save` | `unit_id/policy_id?/expected_revision/capability_hash/name/desired_status/definition`；拒绝可证明重叠的启用策略 |
@@ -125,7 +132,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | `POST /api/response-policies/preview` | `unit_id/capability_hash/definition/context_text`；返回 `simulation=true/executed=false`，模拟上下文不得进入真实执行 |
 | `POST /api/commands/{unit_id}`，`action=run_behavior` | `params={definition,capability_hash,name}` 及 `request_id`；启动确切定义，同 ID 读取原运行，不保存配置；图的等待与终结分别报告 |
 
-聊天 `selection` 仅指当前查看对象；修改须确切目标及版本，新建不自动覆盖选中对象。`behavior_draft` 仅提供未保存定义及布局，不授予执行权。已删除/禁用记录的加载回执只确认撤销；历史留存不表示生效。
+聊天 `selection` 仅指当前查看对象；修改须确切目标及版本，新建不自动覆盖选中对象。待确认组合草案使用 `proposal_id/teaching_id/transition_id` 联合定位行为，`teaching_id` 可以是本草案预分配且尚未落库的身份；服务端按当前会话、设备、能力指纹和草案状态复核，未指定行为时须唯一匹配，拒绝歧义及跨草案身份。`behavior_draft` 仅提供未保存定义及布局，不授予执行权。已删除/禁用记录的加载回执只确认撤销；历史留存不表示生效。
 
 ## Go2 数据面
 

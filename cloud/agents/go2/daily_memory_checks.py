@@ -39,6 +39,22 @@ def test_prior_dialogue_can_be_recalled_without_guest_access(tmp_path):
     assert "窗边的花" not in guest.text
 
 
+def test_irrelevant_persistent_memory_does_not_enter_an_unrelated_chat(tmp_path):
+    store = EpisodeMemory(tmp_path / 'episodes')
+    assert store.add_dialogue('past', '紫色灯光', '过去的私人谈话', ExecutionContext('owner', 'admin', True))
+    result = recall_memory('你好呀', actor='admin', persist=True, session_id='owner', episode_store=store)
+    assert not result.fragments
+    relevant = recall_memory('紫色灯光怎么样', actor='admin', persist=True, session_id='owner', episode_store=store)
+    assert '紫色灯光' in relevant.text
+
+
+def test_damaged_optional_memory_does_not_break_current_conversation(tmp_path):
+    store = EpisodeMemory(tmp_path / 'episodes')
+    (store.episodes_dir / (date.today().isoformat() + '.jsonl')).write_text('{broken json}\n')
+    result = recall_memory('上次聊过什么', actor='admin', persist=True, session_id='owner', episode_store=store)
+    assert result.unknown and not result.fragments
+
+
 def test_old_episode_waits_for_its_summary_before_cleanup(tmp_path):
     old_day = (date.today() - timedelta(days=8)).isoformat()
     episodes = tmp_path / "memory" / "episodes"

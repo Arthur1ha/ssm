@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ from cloud.agents.go2.memory import daily_summary
 from cloud.agents.go2.memory.episode import EpisodeMemory, EventType, _RETENTION_DAYS, episode_memory, read_day
 
 DEFAULT_BUDGET_CHARS = 2400
+logger = logging.getLogger(__name__)
 MAX_TODAY_EVENTS = 12
 MAX_SUMMARIES = 3
 MAX_HISTORY_TURNS = 6
@@ -158,7 +160,11 @@ def recall_memory(
 
     day = selected_date or today.isoformat()
     source_date = date.fromisoformat(day)
-    rows = read_day(day, store.episodes_dir) if source_date >= today - timedelta(days=_RETENTION_DAYS) else []
+    try:
+        rows = read_day(day, store.episodes_dir) if source_date >= today - timedelta(days=_RETENTION_DAYS) else []
+    except (ValueError, OSError):
+        logger.warning('Selected episode memory unavailable date=%s', day)
+        rows = []
     wanted_types = (
         {EventType.OBSERVATION.value, EventType.ACTION_TAKEN.value}
         if location_question else
@@ -170,6 +176,8 @@ def recall_memory(
          EventType.DIALOGUE.value}
     )
     candidates = [row for row in rows if row.get("event_type") in wanted_types]
+    if not history_question:
+        candidates = [row for row in candidates if _relevance(question, row.get('content', '')) > 0]
     candidates.sort(key=lambda row: (_relevance(question, row.get("content", "")), row.get("ts", 0)), reverse=True)
     event_limit = MAX_TODAY_EVENTS if history_question else 3
     if history_question:

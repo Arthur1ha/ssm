@@ -25,13 +25,12 @@ def board(monkeypatch, tmp_path):
     monkeypatch.setattr(service, '_targets', lambda *_args: {'go2': card})
     context = ExecutionContext('visual-user', 'admin', True, expires_at=int(time.time() + 300))
     catalog = catalog_for(card)
-    def make(actions=('Hello', 'Dance1'), *, trigger=True):
+    def make(actions=('Hello', 'Dance1')):
         steps = [{'transition_ids': [next(edge['id'] for edge in catalog['transitions']
                    if edge['action'] == action and edge['src'] == 'standing')],
                   'defaults': {}, 'conditions': []} for action in actions]
         return {'name': '组合行为', 'capability_hash': catalog['hash'], 'definition': {
-            'steps': steps, 'origins': ['user_delegated', 'agent_autonomous'],
-            'trigger': {'event_id': 'vision.owner_recognized', 'where': {'recognized': True}} if trigger else None}}
+            'steps': steps, 'origins': ['user_delegated', 'agent_autonomous']}}
     return card, catalog, context, make
 
 
@@ -150,17 +149,15 @@ async def test_manual_chain_rechecks_original_boundary_and_reuses_unknown_ids(bo
     assert not store.list_records('go2', space_id='main')
 
 
-def test_manual_click_does_not_bypass_existing_global_owner_guard(board):
+def test_manual_click_does_not_bypass_its_own_behavior_condition(board):
     card, _, context, make = board
-    prepared = prepare_manual(make(('Hello',), trigger=False), card, context)
-    guard = deepcopy(prepared['record'])
-    guard['teaching_id'] = 'owner-guard'
-    guard['definition']['steps'][0]['conditions'] = [
+    prepared = prepare_manual(make(('Hello',)), card, context)
+    prepared['record']['definition']['steps'][0]['conditions'] = [
         {'field': 'requester_is_owner', 'op': 'eq', 'value': True}]
     trusted = replace(context, manual_behavior=prepared, training_ref=prepared['training_ref'],
                       training_revision=1, training_step_index=0)
     state = {'body_state': 'standing', 'activity_state': 'active'}
-    checked = service.evaluate_execution(card, state, 'Hello', {}, trusted, [guard], lambda *_: (True, None))
+    checked = service.evaluate_execution(card, state, 'Hello', {}, trusted, [], lambda *_: (True, None))
     assert not checked['allowed']
     assert {'code': 'condition_unknown', 'field': 'requester_is_owner'} in checked['reasons']
 
@@ -191,7 +188,7 @@ async def test_finite_skill_unknown_stop_blocks_next_action_at_original_executor
     from cloud.go2.tools import tools
     card, _, context, make = board
     robot, lease = device
-    draft = make((action, 'Hello'), trigger=False)
+    draft = make((action, 'Hello'))
     draft['definition']['steps'][0]['defaults'] = params
     prepared = prepare_manual(draft, card, context)
     calls = []

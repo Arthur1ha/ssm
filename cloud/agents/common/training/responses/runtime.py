@@ -180,7 +180,9 @@ def space_snapshot(space) -> dict:
 def selection_messages(role: str, policy: dict, candidates: list[dict], event: dict,
                        space, device_state: dict) -> list:
     import json
-    return [SystemMessage(content=(
+    from cloud.agents.common.model_context import prepare_messages
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+    return prepare_messages([SystemMessage(content=(
         f'你是{role}，正在原角色 Graph 内选择本次事件的响应。'
         '仅从已校验的 candidates 中选择一个完整行为，返回 select 和确切 teaching_id；'
         '当前不适合响应时返回 skip，缺少必要事实或无法唯一选择时返回 insufficient_information。'
@@ -192,7 +194,8 @@ def selection_messages(role: str, policy: dict, candidates: list[dict], event: d
         HumanMessage(content=json.dumps({'policy': {'name': policy.get('name'),
             'instructions': policy['definition'].get('instructions', '')},
             'candidates': candidates, 'event': event, 'space': space,
-            'device': device_state}, ensure_ascii=False, default=str))]
+            'device': device_state}, ensure_ascii=False, default=str))],
+            tools=[convert_to_openai_tool(ResponseDecision)])
 
 
 def validate_decision(value, candidates: list[dict], space=None) -> dict:

@@ -6,6 +6,7 @@ import pytest
 from cloud.api.tests.conftest import login_admin
 from cloud.api.training import router as training_router
 from cloud.agents.common.training import store
+from cloud.agents.common.training.authoring import authored_definition
 from cloud.agents.common.training.graph_definition_checks import behavior_graph  # noqa: F401
 
 
@@ -31,7 +32,7 @@ async def test_whole_graph_save_read_update_and_retry(client, app, behavior_grap
     assert len(snapshot['records']) == 1
     assert snapshot['records'][0]['teaching_id'] == saved['teaching_id']
     assert len(snapshot['records'][0]['transition_ids']) == 2
-    updated_definition = deepcopy(saved['definition'])
+    updated_definition = authored_definition(saved['definition'])
     updated_definition['graph']['transitions'][1]['trigger']['where']['gesture'] = 'Open_Palm'
     update = {**body, 'operation': 'update', 'save_id': 'api-graph-update',
               'teaching_id': saved['teaching_id'], 'expected_revision': 1,

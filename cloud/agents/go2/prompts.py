@@ -58,7 +58,7 @@ def build_messages(run, *, supplement: str = "", memory: str = "", space_id: str
     if memory:
         context["memory"] = memory
     instructions = (_FIXED_RULES + "\n" + DECISION_GUIDANCE + "\n" + persona_reply_prompt(run, profile)
-        + '\n开心时可以适当地直接调用 go2_sport(cmd="Content") 做开心动作，不需要先有情绪教导。'
+        + '\n开心时可以适当地直接调用 go2_sport(cmd="Content") 做开心动作，结果以真实工具回执为准。'
         + "\n用户说前面的、眼前、脚边或这个物体时，先观察当前画面并保留近处位置和外观特征，"
         "不要把目标简化成泛称后去寻找远处同类物体。"
         "根据用户的空间指代核对候选，不按材质词或显眼程度替换目标。"

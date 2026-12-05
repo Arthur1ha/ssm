@@ -20,7 +20,6 @@ import time
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.runner import invoke_blocking
 from cloud.agents.common.training.catalog import catalog_for, capability_matches
-from cloud.agents.common.training.policy import training_event_candidates
 from cloud.agents.common.training.policy import validate_definition
 from cloud.agents.common.training.service import load_runtime, _emit
 from cloud.agents.common.training.store import list_records
@@ -361,15 +360,10 @@ class _ObservationTeachingListener:
             return
         response = prepare_response(occurrence, list_policies('go2', space_id=context.space_id),
                                     records, catalog, facts, now=time.time())
-        candidates = (response['candidates'] if response['matched'] else training_event_candidates(
-            occurrence, records, catalog, facts, now=time.time()))
-        if not candidates and not response['matched']:
-            self._trace_trigger('no_matching_training', body_state=snapshot.get('body_state'),
-                records=[{'teaching_id': row['teaching_id'], 'revision': row['revision'],
-                          'loaded_revision': row.get('loaded_revision'), 'status': row.get('desired_status'),
-                          'capability_matches': capability_matches(row, catalog)} for row in records
-                         if (row.get('definition', {}).get('trigger') or {}).get('event_id') == self._observation_id])
+        if not response['matched']:
+            self._trace_trigger('no_matching_response_policy', body_state=snapshot.get('body_state'))
             return
+        candidates = response['candidates']
         self._trace_trigger('matched', candidate_ids=[row['teaching_id'] for row in candidates])
         observation = {'event': self._observation_id, **values,
                        **event.get('source_evidence', {})}
@@ -379,13 +373,11 @@ class _ObservationTeachingListener:
                                name=self._recognized_person.name,
                                score=self._recognized_person.score)
         event = {**event, 'candidates': candidates,
-                 'kind': 'response_policy_event' if response['matched'] else 'training_event',
-                 'response': response, 'observation': occurrence if response['matched'] else observation}
+                 'kind': 'response_policy_event',
+                 'response': response, 'observation': occurrence}
         saver = FileCheckpointSaver()
         try:
-            needs_model = (response.get('policy', {}).get('definition', {}).get('mode') == 'agent'
-                           if response['matched'] and response.get('policy') else
-                           bool(candidates and (len(candidates) > 1 or candidates[0].get('situation'))))
+            needs_model = bool(response.get('policy') and response['policy']['definition']['mode'] == 'agent')
             model = get_text_llm() if needs_model else None
         except Exception:
             model = None
@@ -429,11 +421,6 @@ class _ObservationTeachingListener:
                     return
                 context = replace(context, response_policy_id=policy['policy_id'],
                                   response_policy_revision=policy['revision'], trigger_event=occurrence)
-            else:
-                context = replace(context, trigger_ref=intent['teaching_id'],
-                                  trigger_revision=intent['revision'],
-                                  trigger_transition_id=intent['transition_id'],
-                                  trigger_situation_confirmed=bool(intent.get('situation')))
             record = next((row for row in list_records('go2', space_id=context.space_id)
                            if row['teaching_id'] == intent['teaching_id']
                            and row['revision'] == intent['revision']), None)
@@ -458,7 +445,7 @@ class _ObservationTeachingListener:
                                     trigger_event=occurrence)
                 # The fresh event starts one whole behavior. Presence is no
                 # longer a continuing condition; takeover and device checks are.
-                run_id = response_run_id('go2', event['event_id']) if response['matched'] else 'teaching_' + event_key
+                run_id = response_run_id('go2', event['event_id'])
                 context = replace(context, expires_at=math.ceil(time.time() + 180),
                                   training_run_id=run_id)
                 self._admitted_behavior = self._behavior_identity(context)
@@ -548,7 +535,7 @@ class _TargetTeachingListener(_ObservationTeachingListener):
         return (self._coordinator is not None
                 and self._coordinator._target_signatures.get(self.target) == self.signature
                 and self._enabled and self._presence is True
-                and context.trigger_ref in self.references
+                and context.response_policy_id in self.references
                 and context.trigger_mode_epoch == self._generation
                 and context.session_id == self._context.session_id
                 and context.origin_kind == 'agent_autonomous'
@@ -887,10 +874,6 @@ class PersonTeachingListener(_ObservationTeachingListener):
         from cloud.agents.common.training.responses.service import list_policies
         from cloud.agents.common.training.responses.validation import validate_policy_definition
         visual_ids = IDENTITY_OBSERVATIONS | {'vision.person_presence', 'vision.target_presence'}
-        visual_records = [row for row in saved_records
-                          if row.get('desired_status') == 'enabled'
-                          and 'agent_autonomous' in row['definition'].get('origins', [])
-                          and (row['definition'].get('trigger') or {}).get('event_id') in visual_ids]
         policies = [row for row in list_policies('go2', space_id=self._context.space_id)
                     if row.get('desired_status') == 'enabled'
                     and row['definition']['trigger']['event_id'] in visual_ids]
@@ -899,22 +882,9 @@ class PersonTeachingListener(_ObservationTeachingListener):
         # just to discover that no matching visual demand exists.
         from cloud.agents.common.training.graph_runtime import active_observations
         internal = active_observations('go2', go2.state_snapshot(), space_id=self._context.space_id)
-        if not visual_records and not policies and not internal:
+        if not policies and not internal:
             return []
         catalog = catalog_for(_build_go2_card())
-        for record in visual_records:
-            trigger = record['definition'].get('trigger') or {}
-            if (record.get('desired_status') != 'enabled'
-                    or not capability_matches(record, catalog)
-                    or 'agent_autonomous' not in record['definition'].get('origins', [])
-                    or trigger.get('event_id') not in IDENTITY_OBSERVATIONS | {
-                        'vision.person_presence', 'vision.target_presence'}):
-                continue
-            try:
-                validate_definition(record['definition'], catalog)
-            except ValueError:
-                continue
-            records.append(record)
         for policy in policies:
             trigger = policy['definition']['trigger']
             if (policy.get('desired_status') != 'enabled'

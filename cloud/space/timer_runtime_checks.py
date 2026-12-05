@@ -17,10 +17,10 @@ async def observed_poll(scheduler):
 BASE = datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp()
 
 
-def teaching(kind='delay', revision=1, **where):
+def policy(kind='delay', revision=1, **where):
     fields = {'delay': {'minutes': 1}, 'daily': {'time': '00:01'},
               'once': {'at': '2026-12-01T00:01'}}[kind]
-    return {'unit_id': 'lamp', 'space_id': 'main', 'teaching_id': 'timer_teaching',
+    return {'unit_id': 'lamp', 'space_id': 'main', 'policy_id': 'timer_policy',
             'revision': revision, 'desired_status': 'enabled', 'updated_at': BASE,
             'definition': {'trigger': {'event_id': 'system.timer',
                 'where': {'kind': kind, 'timezone': 'UTC', **fields, **where}}}}
@@ -34,14 +34,14 @@ def runtime(tmp_path, records, clock, sent, **kwargs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['delay', 'daily', 'once'])
 async def test_future_due_emits_one_fact_with_exact_version_and_no_device_call(tmp_path, kind):
-    records, clock, sent = [teaching(kind)], [BASE + 1], []
+    records, clock, sent = [policy(kind)], [BASE + 1], []
     scheduler = runtime(tmp_path, records, clock, sent)
     assert await observed_poll(scheduler) == []
     clock[0] = BASE + 60
     assert len(await observed_poll(scheduler)) == 1
     assert len(sent) == 1
     assert sent[0]['target_unit_id'] == 'lamp'
-    assert sent[0]['teaching_revision'] == 1
+    assert sent[0]['response_policy_revision'] == 1
     assert sent[0]['due_at'] == BASE + 60
     assert sent[0]['goal_revision'] == 7
     await observed_poll(scheduler)
@@ -53,11 +53,11 @@ async def test_future_due_emits_one_fact_with_exact_version_and_no_device_call(t
 
 @pytest.mark.asyncio
 async def test_restart_and_late_wakeup_never_replay_missed_occurrences(tmp_path):
-    records, clock, sent = [teaching('once')], [BASE + 61], []
+    records, clock, sent = [policy('once')], [BASE + 61], []
     scheduler = runtime(tmp_path, records, clock, sent)
     await observed_poll(scheduler)
     assert sent == []
-    records[:] = [teaching('daily')]
+    records[:] = [policy('daily')]
     clock[0] = BASE + 1
     scheduler = runtime(tmp_path, records, clock, sent)
     await observed_poll(scheduler)
@@ -80,10 +80,10 @@ async def test_restart_and_late_wakeup_never_replay_missed_occurrences(tmp_path)
 
 @pytest.mark.asyncio
 async def test_edit_disable_delete_revoke_original_schedule(tmp_path):
-    records, clock, sent = [teaching()], [BASE + 1], []
+    records, clock, sent = [policy()], [BASE + 1], []
     scheduler = runtime(tmp_path, records, clock, sent)
     await observed_poll(scheduler)
-    records[0] = {**teaching(revision=2), 'updated_at': BASE + 30}
+    records[0] = {**policy(revision=2), 'updated_at': BASE + 30}
     clock[0] = BASE + 30
     await observed_poll(scheduler)
     clock[0] = BASE + 60
@@ -91,8 +91,8 @@ async def test_edit_disable_delete_revoke_original_schedule(tmp_path):
     assert sent == []
     clock[0] = BASE + 90
     await observed_poll(scheduler)
-    assert [item['teaching_revision'] for item in sent] == [2]
-    records[0] = {**teaching(revision=3), 'updated_at': BASE + 90}
+    assert [item['response_policy_revision'] for item in sent] == [2]
+    records[0] = {**policy(revision=3), 'updated_at': BASE + 90}
     await observed_poll(scheduler)
     records[0]['desired_status'] = 'disabled'
     clock[0] = BASE + 150
@@ -108,7 +108,7 @@ async def test_recheck_revocation_at_due_before_claim(tmp_path):
 
     def targets():
         reads[0] += 1
-        return [teaching()] if reads[0] < 3 else []
+        return [policy()] if reads[0] < 3 else []
 
     scheduler = TimerRuntime(sent.append, read_targets=targets, clock=lambda: clock[0],
         directory=tmp_path / 'claims', goal_revision=lambda: 7)
@@ -121,7 +121,7 @@ async def test_recheck_revocation_at_due_before_claim(tmp_path):
 
 @pytest.mark.asyncio
 async def test_atomic_claim_deduplicates_two_instances_and_failed_delivery(tmp_path):
-    records, clock, sent = [teaching()], [BASE + 1], []
+    records, clock, sent = [policy()], [BASE + 1], []
     first = runtime(tmp_path, records, clock, sent)
     second = runtime(tmp_path, records, clock, sent)
     await asyncio.gather(observed_poll(first), observed_poll(second))
@@ -140,7 +140,7 @@ async def test_atomic_claim_deduplicates_two_instances_and_failed_delivery(tmp_p
     def fail(_event):
         raise RuntimeError('delivery unavailable')
 
-    records[0] = teaching(revision=2)
+    records[0] = policy(revision=2)
     clock[0] = BASE + 1
     failed = TimerRuntime(fail, read_targets=lambda: records, clock=lambda: clock[0],
         directory=tmp_path / 'claims', goal_revision=lambda: 7)
@@ -162,7 +162,7 @@ async def test_delivery_summary_is_observable_and_never_becomes_physical_success
         calls.append(event)
         return {'status': status, 'reason': 'current_device_gate'}
 
-    scheduler = TimerRuntime(emit, read_targets=lambda: [teaching()], clock=lambda: clock[0],
+    scheduler = TimerRuntime(emit, read_targets=lambda: [policy()], clock=lambda: clock[0],
         directory=tmp_path / 'claims', goal_revision=lambda: 7)
     await observed_poll(scheduler)
     clock[0] = BASE + 60
@@ -176,7 +176,7 @@ async def test_delivery_summary_is_observable_and_never_becomes_physical_success
 @pytest.mark.asyncio
 async def test_start_stop_is_idempotent_and_has_no_catchup(tmp_path):
     clock, sent = [BASE + 61], []
-    scheduler = runtime(tmp_path, [teaching('once')], clock, sent, poll_interval=.05)
+    scheduler = runtime(tmp_path, [policy('once')], clock, sent, poll_interval=.05)
     task = scheduler.start()
     assert scheduler.start() is task
     await asyncio.sleep(.1)
@@ -186,12 +186,12 @@ async def test_start_stop_is_idempotent_and_has_no_catchup(tmp_path):
 
 @pytest.mark.asyncio
 async def test_slow_graph_delivery_does_not_block_other_due_or_next_day(tmp_path):
-    clock, records, sent = [BASE + 1], [{**teaching('daily'), 'teaching_id': 'slow'}], []
+    clock, records, sent = [BASE + 1], [{**policy('daily'), 'policy_id': 'slow'}], []
     entered, release, fast = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def emit(event):
         sent.append(event)
-        if event['teaching_id'] == 'slow' and not entered.is_set():
+        if event['response_policy_id'] == 'slow' and not entered.is_set():
             entered.set()
             await release.wait()
         else:
@@ -202,7 +202,7 @@ async def test_slow_graph_delivery_does_not_block_other_due_or_next_day(tmp_path
         directory=tmp_path / 'claims', goal_revision=lambda: 7)
     await scheduler.poll()
     clock[0] = BASE + 59
-    records.append({**teaching(minutes=.05), 'teaching_id': 'fast', 'updated_at': clock[0]})
+    records.append({**policy(minutes=.05), 'policy_id': 'fast', 'updated_at': clock[0]})
     await scheduler.poll()
     clock[0] = BASE + 60
     await asyncio.wait_for(scheduler.poll(), 1)
@@ -211,11 +211,11 @@ async def test_slow_graph_delivery_does_not_block_other_due_or_next_day(tmp_path
     clock[0] = BASE + 62
     await asyncio.wait_for(scheduler.poll(), 1)
     await asyncio.wait_for(fast.wait(), 1)
-    assert any(event['teaching_id'] == 'fast' for event in sent)
+    assert any(event['response_policy_id'] == 'fast' for event in sent)
     clock[0] = BASE + 86460
     await asyncio.wait_for(scheduler.poll(), 1)
     await asyncio.sleep(.01)
-    assert len([event for event in sent if event['teaching_id'] == 'slow']) == 2
+    assert len([event for event in sent if event['response_policy_id'] == 'slow']) == 2
     release.set()
     await scheduler.wait_deliveries()
     await scheduler.stop()
@@ -226,7 +226,7 @@ async def test_running_confirmation_short_delay_survives_first_scan_lag_but_rest
     clock, records, sent = [BASE], [], []
     scheduler = runtime(tmp_path, records, clock, sent)
     await observed_poll(scheduler)
-    records.append({**teaching(minutes=.01), 'updated_at': BASE + 10})
+    records.append({**policy(minutes=.01), 'updated_at': BASE + 10})
     clock[0] = BASE + 10.8
     await observed_poll(scheduler)
     assert len(sent) == 1 and sent[0]['due_at'] == BASE + 10.6
@@ -245,7 +245,7 @@ async def test_stop_cancels_inflight_delivery_and_keeps_original_claim_occupied(
         entered.set()
         await asyncio.Event().wait()
 
-    scheduler = TimerRuntime(emit, read_targets=lambda: [teaching()], clock=lambda: clock[0],
+    scheduler = TimerRuntime(emit, read_targets=lambda: [policy()], clock=lambda: clock[0],
         directory=tmp_path / 'claims', goal_revision=lambda: 7)
     await scheduler.poll()
     clock[0] = BASE + 60
@@ -255,7 +255,7 @@ async def test_stop_cancels_inflight_delivery_and_keeps_original_claim_occupied(
     row = json.loads(next((tmp_path / 'claims').glob('*.json')).read_text())
     assert row['status'] == 'delivery_cancelled' and len(calls) == 1
     clock[0] = BASE + 1
-    another = runtime(tmp_path, [teaching()], clock, [])
+    another = runtime(tmp_path, [policy()], clock, [])
     await observed_poll(another)
     clock[0] = BASE + 60
     assert await observed_poll(another) == []

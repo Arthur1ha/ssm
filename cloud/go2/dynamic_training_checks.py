@@ -1,6 +1,7 @@
 """Rule-selected visual targets and trusted stranger observations, without hardware."""
 
 import asyncio
+from hashlib import sha256
 from copy import deepcopy
 from dataclasses import replace
 import time
@@ -29,14 +30,20 @@ def dynamic(listener, monkeypatch):
     records = events.list_records('go2')
     template = deepcopy(records[0])
     records.clear()
+    adapter._test_policies.clear()
 
     def add(target, *, teaching_id=None):
         record = deepcopy(template)
-        record['teaching_id'] = teaching_id or target
+        record['teaching_id'] = teaching_id or 'target_' + sha256(target.encode()).hexdigest()[:12]
         record['name'] = '看到' + target + '就挥手'
-        record['definition']['trigger'] = {
-            'event_id': 'vision.target_presence', 'where': {'target': target, 'detected': True}}
         records.append(record)
+        from cloud.agents.common.training.check_fixtures import person_greeting_fixture
+        response = deepcopy(person_greeting_fixture()['policies'][0])
+        response['policy_id'] = 'policy-' + record['teaching_id']
+        response['definition']['trigger'] = {'event_id': 'vision.target_presence',
+            'where': {'target': target, 'detected': True}}
+        response['definition']['candidates'][0]['teaching_id'] = record['teaching_id']
+        adapter._test_policies.append(response)
         return record
 
     observations = {}
@@ -81,12 +88,12 @@ def dynamic(listener, monkeypatch):
 def test_target_parameters_are_required_and_different_targets_do_not_conflict(dynamic):
     book, food = dynamic.add('书本'), dynamic.add('食物')
     assert not conflicts(book['definition'], [food])
-    assert conflicts(book['definition'], [deepcopy(book)])[0]['code'] == 'event_overlap'
+    assert not conflicts(book['definition'], [deepcopy(book)])
     for where in ({}, {'target': '书本'}, {'target': '', 'detected': True},
                   {'target': '书本', 'detected': 1}, {'target': '书本', 'detected': False},
                   {'target': '书本', 'detected': True, 'unknown': True}):
         value = deepcopy(book['definition'])
-        value['trigger']['where'] = where
+        value.update(reusable=False, trigger={'event_id': 'vision.target_presence', 'where': where})
         with pytest.raises(ValueError):
             validate_definition(value, dynamic.catalog)
 
@@ -113,7 +120,7 @@ async def test_only_confirmed_demand_is_observed_and_targets_are_batched(dynamic
     assert len(f.requests) == 1 and f.requests[0][2] == ['书本', '食物']
     assert len(f.calls) == 1
     assert f.calls[0][2].trigger_observation_id == 'vision.target_presence'
-    assert f.calls[0][2].trigger_ref == '书本'
+    assert f.calls[0][2].response_policy_id == f.adapter._test_policies[0]['policy_id']
     assert f.calls[0][2].goal_revision > 0
 
 
@@ -287,7 +294,7 @@ async def test_late_identity_binds_its_source_frame_goal_not_the_latest_frame(li
     from cloud.space.user_goals import get_goal_registry
     adapter, _robot, _snapshot, _drive, calls = listener
     record = events.list_records('go2')[0]
-    record['definition']['trigger'] = {'event_id': 'vision.owner_recognized', 'where': {'recognized': True}}
+    adapter._test_policies[0]['definition']['trigger'] = {'event_id': 'vision.owner_recognized', 'where': {'recognized': True}}
     original = face_frame(1)
     adapter.on_vision_frame(original)
     get_goal_registry().advance('user', 'new-goal-during-identity')
@@ -320,7 +327,7 @@ async def test_stale_visual_response_does_not_renew_capture_time(dynamic, monkey
 async def test_stranger_requires_a_fresh_successful_unmatched_identity(listener):
     adapter, _robot, _snapshot, _drive, calls = listener
     record = events.list_records('go2')[0]
-    record['definition']['trigger'] = {
+    adapter._test_policies[0]['definition']['trigger'] = {
         'event_id': 'vision.stranger_recognized', 'where': {'recognized': True}}
     adapter.on_vision_frame(face_frame(1))
     for status, role, error in (('error', 'stranger', 'service_unavailable'),
@@ -350,7 +357,7 @@ async def test_unmatched_provider_result_reaches_original_stranger_command_bound
     adapter, robot, lease, f = bound_listener
     with store.partition_lock('go2', space_id='main', write=True) as data:
         record = data['records'][f['records'][0]['teaching_id']]
-        record['definition']['trigger'] = {
+        data['response_policies'][f['policies'][0]['policy_id']]['definition']['trigger'] = {
             'event_id': 'vision.stranger_recognized', 'where': {'recognized': True}}
     robot.send_command.return_value = {'result': 'ok', 'confirmation_scope': 'completion'}
     source = {**face_frame(1), 'faces': {'detected': True, 'count': 1, 'boxes': [(0, 0, 100, 100)]}}

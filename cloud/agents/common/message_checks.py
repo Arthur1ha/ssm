@@ -112,7 +112,7 @@ async def test_invalid_reply_format_uses_facts_without_retrying_persona_model(mo
                                      "proposal_id": "pending"}}])
     model = SimpleNamespace(ainvoke=lambda *_a: pytest.fail("unexpected rewrite"))
     await finalize_reply(current, model=model, instructions="以自己的身份回复")
-    assert current.reply_source == "runtime"
+    assert current.reply_source == "tool_receipt"
     assert "核对" in current.response
     assert "调好了" not in current.response and "记住了" not in current.response
 
@@ -314,8 +314,9 @@ async def test_public_reply_translates_codes_without_another_call_or_receipt_cha
                   steps=[{"tool": "go2_push_cargo", "result": receipt}])
     model = SimpleNamespace(ainvoke=lambda *_: pytest.fail("unexpected rewrite"))
     await finalize_reply(current, model=model, instructions="按真实回执回复。")
-    assert current.response == f"我看见盒子了。这一步反馈是{explanation}，先停在这里。"
-    assert current.reply_source == "decision_model"
+    assert explanation in current.response and "未完成" in current.response
+    assert "我看见盒子了" not in current.response  # The draft is not an observation.
+    assert current.reply_source == "runtime"
     assert current.status == "partial" and current.steps[0]["result"] == receipt
     assert code not in factual_fallback(current.agent_id, current.status, current)
 

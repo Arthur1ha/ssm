@@ -15,6 +15,8 @@ import pytest
 from cloud.agents.common.training import catalog as catalogs, service, store
 from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.tools import prepare_training_application
+from cloud.agents.common.training.responses import service as responses
+from cloud.agents.common.training.responses.runtime import response_run_id
 from cloud.cards.builder import build_card_from_manifest
 from cloud.go2.card import _build_go2_card
 from cloud.peers.inbound import handle_api_peer_message
@@ -40,7 +42,7 @@ def isolated(monkeypatch, tmp_path):
                  'SSM_TRAINING_DIR', 'SSM_USER_GOALS_DIR', 'SPACE_DATA_DIR'):
         monkeypatch.setenv(name, str(tmp_path / name))
     monkeypatch.setenv('SSM_MQTT_SIGNING_SECRET', 'peer-training-integration-test-secret')
-    monkeypatch.setattr('cloud.space.activity.get_activity_store', lambda: SimpleNamespace(current=lambda: None))
+    monkeypatch.setattr('cloud.space.activity.get_activity_store', lambda: SimpleNamespace(current=lambda **_kwargs: None))
     monkeypatch.setattr('cloud.api.intents.publish_agent_event', Mock())
 
 
@@ -54,6 +56,8 @@ def teachings(isolated, monkeypatch):
                for unit_id, card in cards.items()}
     monkeypatch.setattr(catalogs, 'event_sources_for', lambda card, *_args: deepcopy(sources[card['unit_id']]))
     monkeypatch.setattr(service, '_target', lambda unit_id, _space: cards[unit_id])
+    monkeypatch.setattr(service, '_targets', lambda _space: cards)
+    monkeypatch.setattr(service, 'load_runtime', lambda *_args: True)
     records = {}
     for unit_id, action, state, params, source in (
             (LAMP, 'BLINK', 'OFF', {'r': 255, 'g': 0, 'b': 0, 'count': 3}, DOG),
@@ -62,12 +66,21 @@ def teachings(isolated, monkeypatch):
         edge = next(row for row in catalog['transitions'] if row['action'] == action and row['src'] == state)
         definition = {'steps': [{'transition_ids': [edge['id']], 'conditions': [], 'defaults': params,
                                 'goal_state': None}], 'origins': ['agent_autonomous'],
-                      'cooldown_s': None, 'situation': '同伴请我提醒',
-                      'trigger': {'event_id': 'peer.message', 'where': {'source_unit_id': source}}}
-        records[unit_id] = {'unit_id': unit_id, 'space_id': 'main', 'teaching_id': 'teach_' + unit_id,
-            'name': '同伴提醒', 'revision': 1, 'loaded_revision': 1, 'desired_status': 'enabled',
-            'capability_hash': catalog['hash'], 'definition': definition}
-    monkeypatch.setattr(store, 'list_records', lambda unit_id, **_kwargs: [deepcopy(records[unit_id])])
+                      'reusable': True, 'cooldown_s': None, 'situation': None, 'trigger': None}
+        record = store.commit({'schema_version': 2, 'unit_id': unit_id, 'space_id': 'main',
+            'teaching_id': 'behavior_' + unit_id, 'name': '提醒行为', 'source_text': '保存提醒行为',
+            'revision': 1, 'loaded_revision': None, 'desired_status': 'enabled', 'history': [],
+            'created_at': 0, 'updated_at': 0, 'capability_hash': catalog['hash'], 'definition': definition},
+            expected_revision=0, proposal_id='fixture_' + unit_id)
+        responses.save({'unit_id': unit_id, 'expected_revision': 0, 'capability_hash': catalog['hash'],
+            'name': '收到同伴消息时提醒', 'definition': {
+                'trigger': {'event_id': 'peer.message', 'where': {'source_unit_id': source}},
+                'mode': 'fixed', 'candidates': [{'teaching_id': record['teaching_id'], 'revision': 1}]}},
+            {'session_id': 'peer-policy-editor', 'actor': 'admin', 'space_id': 'main',
+             'expires_at': time.time() + 300})
+        with store.partition_lock(unit_id, space_id='main', write=True) as data:
+            data['records'][record['teaching_id']]['loaded_revision'] = 1
+        records[unit_id] = store.list_records(unit_id, space_id='main')[0]
     return cards, records
 
 
@@ -83,27 +96,42 @@ def test_only_original_ordinary_message_can_supply_teaching_occurrence(changes):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('role', [LAMP, DOG])
 async def test_peer_application_uses_original_source_and_rejects_reinterpretation(teachings, role):
-    _, records = teachings
+    cards, records = teachings
     source = DOG if role == LAMP else LAMP
     incoming = message(sender=source, target=role)
+    policy = responses.list_policies(role)[0]
+    occurrence = {**peer_message_event(incoming), 'goal_revision': 0}
     context = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 90),
-        trigger_event=peer_message_event(incoming))
+        trigger_event=occurrence, response_policy_id=policy['policy_id'],
+        response_policy_revision=policy['revision'])
     args = {'unit_id': role, 'teaching_id': records[role]['teaching_id'], 'revision': 1, 'overrides': {}}
     prepared = await prepare_training_application(args, context)
     assert prepared['record']['definition'] == records[role]['definition']
-    assert prepared['execution_context'].trigger_event['event_id'] == incoming['message_id']
-    assert prepared['execution_context'].trigger_situation_confirmed is True
-    assert prepared['execution_context'].trigger_ref == records[role]['teaching_id']
-    with pytest.raises(ValueError, match='parameters_fixed'):
+    assert prepared['trigger_event']['event_id'] == incoming['message_id']
+    assert prepared['response_policy_id'] == policy['policy_id']
+    assert prepared['response_policy_revision'] == policy['revision']
+    assert context.trigger_ref is None
+    assert prepared['record']['definition']['trigger'] is None
+    with pytest.raises(ValueError):
         await prepare_training_application({**args, 'overrides': {'count': 9}}, context)
+
+    def admit(trusted):
+        with store.partition_lock(role, space_id='main') as data:
+            return service.validate_response_application(trusted, records[role], catalog_for(cards[role]),
+                data['response_policies'], data['records'])
+
+    assert admit(context)['policy_id'] == policy['policy_id']
     for replacement in (
             peer_message_event({**incoming, 'sender': role}),
             peer_message_event({**incoming, 'reply_to': 'prior'}),
             peer_message_event({**incoming, 'interaction_kind': 'game_invite'})):
         from dataclasses import replace
         with pytest.raises(ValueError):
-            await prepare_training_application(args, replace(context, trigger_event=replacement))
+            admit(replace(context, trigger_event=replacement))
+    with pytest.raises(ValueError, match='response_policy_required'):
+        await prepare_training_application(args, replace(context, response_policy_id=None,
+                                                        response_policy_revision=None))
 
 
 def test_signed_duplicate_enters_lamp_once_and_explicit_reply_has_no_auto_echo(isolated, monkeypatch):
@@ -176,12 +204,14 @@ async def test_existing_go2_inbox_passes_original_occurrence_to_role_once(isolat
 
 
 @pytest.mark.parametrize('role', [LAMP, DOG])
-def test_original_role_apply_branch_passes_bound_context_to_workflow_once(teachings, monkeypatch, role):
+@pytest.mark.parametrize('outcome', ['ok', 'unknown'])
+def test_original_role_select_branch_passes_policy_context_to_workflow_once(teachings, monkeypatch, role, outcome):
     from cloud.agents.go2 import graph as dog_graph
     from cloud.agents.lamp import graph as lamp_graph
     from cloud.agents.go2.run_view import Go2RunView
     cards, records = teachings
     record = records[role]
+    policy = responses.list_policies(role)[0]
     incoming = message(sender=DOG if role == LAMP else LAMP, target=role)
     occurrence = peer_message_event(incoming)
     context = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
@@ -190,19 +220,25 @@ def test_original_role_apply_branch_passes_bound_context_to_workflow_once(teachi
 
     async def workflow(prepared, trusted, **kwargs):
         calls.append((prepared, trusted, kwargs))
-        assert trusted.trigger_ref == record['teaching_id'] and trusted.trigger_revision == 1
-        assert trusted.trigger_event == occurrence and trusted.trigger_situation_confirmed
-        return {'result': 'ok', 'step_count': 1}
+        assert trusted.trigger_ref is None and trusted.trigger_revision is None
+        assert trusted.response_policy_id == policy['policy_id']
+        assert trusted.response_policy_revision == policy['revision']
+        assert trusted.trigger_event == {**occurrence, 'goal_revision': context.goal_revision}
+        assert prepared['response_policy_id'] == policy['policy_id']
+        return {'result': outcome, 'step_count': 1, 'task_id': 'original-physical-task'}
 
     async def runner(run, **kwargs):
         messages = kwargs['build_messages'](run)
         assert any('"trigger_event"' in str(row.content) and incoming['message_id'] in str(row.content)
                    for row in messages)
-        args = {'unit_id': role, 'teaching_id': record['teaching_id'], 'revision': 1, 'overrides': {}}
-        result = await kwargs['execute']('apply_training', args, 'apply-saved')
-        assert result['result'] == 'ok'
-        run.steps = [{'step_id': 'apply-saved', 'tool': 'apply_training', 'params': args, 'result': result}]
-        run.status, run.reply_ready, run.response = 'ok', True, ''
+        assert kwargs['initial_tool'] == ('select_event_response', {})
+        assert 'select_event_response' in kwargs['tool_schemas']
+        result = await kwargs['execute']('select_event_response', {}, 'select-saved')
+        assert result['result'] == outcome and result['final'] is True
+        assert result['response_decision']['teaching_id'] == record['teaching_id']
+        assert result['task_id'] == 'original-physical-task'
+        run.steps = [{'step_id': 'select-saved', 'tool': 'select_event_response', 'params': {}, 'result': result}]
+        run.status, run.reply_ready, run.response = outcome, True, ''
         return run
 
     base_messages = lambda *_args, **_kwargs: [SystemMessage(content='测试角色'), HumanMessage(content=incoming['content'])]
@@ -213,14 +249,18 @@ def test_original_role_apply_branch_passes_bound_context_to_workflow_once(teachi
         monkeypatch.setattr(lamp_graph, 'pin_completed_run', lambda *_args, **_kwargs: {})
         monkeypatch.setattr('cloud.agents.lamp.workflows.runtime.run_training_behavior', workflow)
         monkeypatch.setattr(lamp_graph.cards, 'get_registry', lambda: SimpleNamespace(get_card=lambda _unit: cards[LAMP]))
-        agent = SimpleNamespace(_llm=object())
+        agent = SimpleNamespace(_llm=object(), _state=SimpleNamespace(actuator_snapshot=lambda: {
+            LAMP: {'state': {'ism': 'OFF', '_received_at': time.time()}}}))
         result = lamp_graph.run_lamp_loop(agent, incoming['content'], LAMP,
                                          context, Mock(), run_id=incoming['message_id'])
     else:
         view = Go2RunView()
         monkeypatch.setattr(view, 'pin', lambda *_args: None)
         monkeypatch.setattr(dog_graph, '_view', view)
-        monkeypatch.setattr(dog_graph, 'go2', SimpleNamespace(is_connected=True))
+        monkeypatch.setattr(dog_graph, 'go2', SimpleNamespace(is_connected=True,
+            state_snapshot=lambda: {'body_state': 'standing', 'body_telemetry_fresh': True,
+                                    'activity_state': 'active'}))
+        monkeypatch.setattr('cloud.go2.space_context.prompt_space_context', lambda: '{}')
         monkeypatch.setattr(dog_graph, 'go2_messages', base_messages)
         monkeypatch.setattr(dog_graph, 'recall_memory', lambda *_args, **_kwargs: SimpleNamespace(text='', fragments=[]))
         monkeypatch.setattr(dog_graph, 'get_text_llm', lambda: object())
@@ -228,7 +268,7 @@ def test_original_role_apply_branch_passes_bound_context_to_workflow_once(teachi
         monkeypatch.setattr('cloud.go2.service.run_training_behavior', workflow)
         result = asyncio.run(dog_graph.run_go2_loop(context.session_id, incoming['content'], context=context,
                                                    run_id=incoming['message_id'], publish_reply=False))
-    assert result['result'] == 'ok'
+    assert result['result'] == outcome
     assert len(calls) == 1
     assert calls[0][0]['record']['definition'] == record['definition']
-    assert calls[0][2]['run_id'] == incoming['message_id'] + ':apply-saved'
+    assert calls[0][2]['run_id'] == response_run_id(role, incoming['message_id'])

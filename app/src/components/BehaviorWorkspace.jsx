@@ -157,7 +157,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const layoutFor = (item=graphRef.current.edges.find(row=>row.definition)) => {
     if(!item?.definition?.steps?.length)return {nodes:[],edges:[]};
     const current=graphRef.current;
-    if(current.behaviorGraph || current.kind!=='base' && (current.edges.filter(row=>row.definition && !row.readOnly).length>1 || current.boardIdentity)){
+    if(current.behaviorGraph){
       return {nodes:current.nodes.map(({id,field,value,x,y})=>({id,field,value,x,y})),
         edges:current.edges.filter(row=>row.definition && !row.readOnly).map(row=>{
           const placement=layoutCache.current.cards.get(row.id) || {};
@@ -198,7 +198,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const saveIssues=graph.behaviorGraph?wholePayload().issues:teachingEdit?graph.edges.filter(row=>row.definition && !row.readOnly).flatMap(issuesFor):[];
   const selectedPayload = graph.behaviorGraph?wholePayload():saveEdge ? {...payloadFor(saveEdge),complete:!saveIssues.length,issues:saveIssues} : null;
   const source = proposal || record;
-  const externalIdentity = source ? `${source.proposal_id || source.teaching_id || source.after?.teaching_id}:${source.revision || source.after?.revision || ''}:${source.confirmed}:${source.cancelled}:${source.superseded}:${source.expired}:${JSON.stringify(source.board || source.definition || source.after?.definition)}` : '';
+  const externalIdentity = source ? `${source.proposal_id || source.teaching_id || source.after?.teaching_id}:${source.revision || source.after?.revision || ''}:${source.confirmed}:${source.cancelled}:${source.superseded}:${source.expired}:${JSON.stringify(source.definition || source.after?.definition)}` : '';
 
   const resetStepMemory=()=>{
     stepMemory.current={steps:[],tokens:[],variants:new Map(),counter:stepMemory.current.counter};
@@ -524,7 +524,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(!canEdit)return;
     try {
       if(graphRef.current.behaviorGraph && material.kind==='event' && material.id==='system.timer')throw new Error('定时事件请在外部事件规则中配置，用于启动整个行为。');
-      if(graphRef.current.reusable && !graphRef.current.behaviorGraph && material.kind==='event')throw new Error('请在事件规则中配置启动事件；这里编排可复用行为的动作。');
+      if(!graphRef.current.behaviorGraph && material.kind==='event')throw new Error('请在事件规则中配置启动事件；这里编排可复用行为的动作。');
       if(material.manualOnly) {
         const current=graphRef.current;
         if(current.kind!=='base')throw new Error('这项能力仅用于基础状态机的手动控制。');
@@ -831,13 +831,10 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const save=async()=>{
     if(!saveEdge || !canEdit || busy || submitting || !callbacks.current.onSave)return;
-    const payload=graph.behaviorGraph?wholePayload():{...payloadFor(saveEdge),...(graph.boardIdentity || {})};
+    const payload=graph.behaviorGraph?wholePayload():payloadFor(saveEdge);
     const connections=graph.edges.filter(item=>item.definition && !item.readOnly);
     if(saveIssues.length){setError([...new Set(saveIssues)].join('；'));return;}
-    if(!graph.behaviorGraph && (connections.length>1 || graph.boardIdentity))payload.connections=connections.map(item=>({id:item.id,
-      source:item.source,target:item.target,via:item.via || [],completionTarget:item.completionTarget || null,
-      teaching_id:item.expected_revision>0?item.teaching_id || null:null,
-      expected_revision:item.expected_revision || 0,definition:B.copy(item.definition)}));
+    if(!graph.behaviorGraph && connections.length>1){setError('请新建完整行为，把这些转换编排在同一个行为中。');return;}
     if(!payload.complete || graph.materials.length){setError([...payload.issues,...(graph.materials.length?['还有未连接的组件。']:[])].join('；'));return;}
     if(!payload.name.trim()){setError('请填写教导名称。');return;}
     setSubmitting(true);setError('');
@@ -857,12 +854,10 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       setGraph(previous=>{
         const unchanged=JSON.stringify({edges:previous.edges.filter(row=>row.definition && !row.readOnly).map(item=>[item.id,item.definition,item.name]),layout:layoutFor(saveEdge)})===signature;
         const edges=previous.edges.map(row=>{
-          const member=saved.board?.edges.find(item=>item.id===row.id);
-          const identity=member?{teaching_id:member.teaching_id,revision:member.revision,expected_revision:member.revision}
-            :row.id===saveEdge.id?B.recordIdentity(saved):{};
+          const identity=row.id===saveEdge.id?B.recordIdentity(saved):{};
           return {...row,...identity,editing:true,dirty:!unchanged,proposal_id:undefined};
         });
-        return {...previous,kind:'saved',dirty:!unchanged,edges,...(saved.board?{boardIdentity:B.recordIdentity(saved)}:{})};
+        return {...previous,kind:'saved',dirty:!unchanged,edges};
       });
       setNotice('');
     }catch(e){setError(e.message || '保存失败，请重试。');}
@@ -1022,17 +1017,6 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}
     const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || parameterIssues[0] || velocityIssue || '';
-    const eventOptions=capabilities.events;
-    const eventCards=capabilities.eventCards.map(group=>group.variants?{...group,variants:group.variants.filter(option=>eventOptions.some(row=>row.id===option.id))}:group)
-      .filter(group=>!group.manual && (group.variants?group.variants.length:eventOptions.some(option=>option.id===group.id)));
-    const selectTeachingEvent=event=>{
-      if(!canEdit || !definition)return;
-      const group=eventCards.find(row=>row.id===event.target.value);
-      try{
-        if(event.target.value==='reusable')makeReusable(item,definition);
-        else updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));
-      }catch(error){setError(error.message);}
-    };
     const isSelected=edge?.id===item.id;
     const expanded=focused && expandedEdge===item.id;
     return <div key={item.id} ref={focused?undefined:element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}
@@ -1053,9 +1037,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           :BehaviorMaterials.label({action:selected.controlTransition.action,label:selected.label})}/>}
       <div className="behavior-transition__fields" hidden={!expanded}>
       <div className="behavior-trigger"><BehaviorKindIcon kind="event"/>
-        <select aria-label="触发事件" data-field="event" value="manual" disabled={!canEdit || !definition} onChange={selectTeachingEvent}>
-          <option value="manual">用户请求</option><option value="reusable">由响应策略选择</option>{eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
-        </select>
+        <span>用户请求</span>
+        {canEdit && definition && <button type="button" className="response-text-button" onClick={()=>makeReusable(item,definition)}>编排为行为</button>}
       </div>
       <div className="behavior-sequence" aria-label="直接控制动作"><div className={`behavior-step${spec?.skill_id?' behavior-step--skill':''}`} data-behavior-step={0} data-step-index={0}>
         <BehaviorKindIcon kind={spec?.skill_id?'skill':'action'}/>
@@ -1125,14 +1108,13 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       <div className="behavior-transition__fields" hidden={!expanded}>
       <div className="behavior-trigger">
         <BehaviorKindIcon kind="event"/>
-        <select aria-label="触发事件" data-field="event" value={selectedEventId} disabled={!canEdit}
+        {graph.behaviorGraph ? <select aria-label="内部触发事件" data-field="event" value={selectedEventId} disabled={!canEdit}
           onChange={event=>{const group=eventCards.find(row=>row.id===event.target.value);try{
-            if(event.target.value==='reusable')makeReusable(item,definition);
-            else updateDefinition(item.id,B.setTrigger({...definition,reusable:false},group?.variants?.[0] || group,undefined,catalog));
+            updateDefinition(item.id,B.setTrigger(definition,group?.variants?.[0] || group,undefined,catalog));
           }catch(e){setError(e.message);}}}>
-          {(!graph.reusable || graph.behaviorGraph) && <option value="manual">{graph.behaviorGraph?'到达后继续':'用户请求'}</option>}{!graph.behaviorGraph && <option value="reusable">由响应策略选择</option>}{selectedEventId==='unavailable' && <option value="unavailable">原事件已不可用</option>}{(!graph.reusable || graph.behaviorGraph) && eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
-        </select>
-        {definition.reusable && <span className="behavior-reusable-note">可复用行为</span>}
+          <option value="manual">到达后继续</option>{selectedEventId==='unavailable' && <option value="unavailable">原事件已不可用</option>}
+          {eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
+        </select> : <span>调用行为</span>}
         {selectedEventGroup?.variants && <select aria-label="事件目标" data-field="event_target" value={event?.id} disabled={!canEdit}
           onChange={event=>{try{updateDefinition(item.id,B.setTrigger(definition,eventOptions.find(row=>row.id===event.target.value),undefined,catalog));}catch(e){setError(e.message);}}}>
           {selectedEventGroup.variants.map(option=><option key={option.id} value={option.id}>{option.variantLabel || option.label}{option.availabilityReason?'（当前不可触发）':''}</option>)}
@@ -1143,11 +1125,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             const updated=B.copy(definition);updated.trigger.where=B.updateEventParams(event,updated.trigger.where,key,value);
             updateDefinition(item.id,updated);
           }}/>}
-        {event?.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
-          <span>内容符合</span><input aria-label="消息适用情境" placeholder="不限内容" value={definition.situation || ''} disabled={!canEdit}
-            style={{width:BehaviorMaterials.fieldWidth(definition.situation || '不限内容')}}
-            onChange={change=>updateDefinition(item.id,{...B.copy(definition),situation:change.target.value || null})}/>
-        </label>}
+
       </div>
       {event?.id!=='peer.message' && (definition.situation || definition.emotion) && <span className="behavior-context-note" title={definition.situation || definition.emotion}>{definition.situation || '情绪：'+definition.emotion}</span>}
       <div className="behavior-sequence" aria-label="按顺序执行的动作">
@@ -1222,7 +1200,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const saveBehavior=canEdit && teachingEdit && (graph.dirty || saveEdge?.dirty) && <button type="button" className="btn behavior-save" aria-label="保存状态机"
     disabled={busy || submitting || !selectedPayload?.complete || !!graph.materials.length || !onSave}
-    title={selectedPayload?.issues?.[0] || ''} onClick={save}>{submitting?'保存中…':composition?'保存行为':'保存'}</button>;
+    title={selectedPayload?.issues?.[0] || (proposal?.proposal_id?'一起保存这份教导中的全部行为与响应策略，不执行动作。':'')}
+    onClick={save}>{submitting?'保存中…':proposal?.proposal_id?'确认并保存教导':composition?'保存行为':'保存'}</button>;
   const startBehavior=graph.behaviorGraph && <button type="button" className="btn behavior-run" aria-label="启动完整行为" disabled={busy || submitting || !onExecute || !selectedPayload?.complete}
     title={selectedPayload?.issues?.[0] || '从行为起点启动，内部按事件与条件继续'} onClick={executeWhole}>▶ 启动行为</button>;
   const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,startBehavior,
@@ -1256,7 +1235,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     <section className="behavior-board" aria-label="状态机编排白板" aria-busy={!!layoutRequest}>
       <header className="behavior-board__heading">{compositionHeader || <>
         <span>{composition?.title || (graph.kind==='base'?'基础状态机':(saveEdge?.name || graph.name || '新的教导'))}</span><span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>
-        {(graph.boardIdentity || graph.reusable || saveEdge?.definition?.reusable) && <span className="behavior-reusable-note">{graph.behaviorGraph?'完整行为':graph.boardIdentity?'已有教导分组':'可复用行为'}</span>}
+        {(graph.reusable || saveEdge?.definition?.reusable) && <span className="behavior-reusable-note">{graph.behaviorGraph?'完整行为':'行为'}</span>}
         {startBehavior}{saveBehavior}</>}
       </header>
       {incoming && <div className="behavior-incoming" role="status">新的教导草案已生成，当前修改仍保留。

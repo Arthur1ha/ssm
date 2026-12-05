@@ -2,7 +2,9 @@
 const commandBus = {
   executeBehavior(unitId, draft, options = {}) {
     const requestId = draft.run_id || `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`;
-    const params = {definition:draft.definition, capability_hash:draft.capability_hash,
+    const definition={steps:draft.definition.steps || [],graph:draft.definition.graph || null,
+      origins:draft.definition.origins || ['user_delegated','agent_autonomous']};
+    const params = {definition, capability_hash:draft.capability_hash,
       ...(draft.name ? {name:draft.name} : {})};
     return this.command(unitId, 'run_behavior', params, {...options, requestId});
   },
@@ -180,7 +182,7 @@ const commandBus = {
     if (result?.behavior_graph_waiting === true) return '行为已启动，等待新事件';
     if (result?.dispatch_only && result?.result === 'accepted') return '指令已发送';
     if (result?.result === 'needs_clarification' && result.question) return processUserText(result.question) || '请补充执行所需的信息';
-    if (result?.error === 'training_blocked' && result.reasons?.length) return result.reasons.map(reason => reason.code === 'cooldown' ? `冷却中，还需等待 ${Math.ceil(reason.remaining_s)} 秒` : ({condition_unsatisfied:'未满足教导条件',condition_unknown:'无法确认教导条件',awaiting_load:'教导等待加载'})[reason.code] || '教导暂时无法执行').join('；');
+    if (result?.error === 'training_blocked' && result.reasons?.length) return result.reasons.map(reason => ({condition_unsatisfied:'未满足行为条件',condition_unknown:'无法确认行为条件',awaiting_load:'行为等待加载'})[reason.code] || '行为暂时无法执行').join('；');
     if (result?.error === 'stop_unconfirmed') return '停止指令尚未确认，请查看机器狗当前状态';
     if (result?.result_kind === 'message') return processOutcome({status:result.result,result_kind:'message',public_result:result}) || '消息处理结果尚未确认';
     if (result?.result === 'accepted') return result.result_kind === 'message' ? '已接受' : '执行完成';

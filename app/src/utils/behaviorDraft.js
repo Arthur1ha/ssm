@@ -260,12 +260,18 @@
     return eventSelection(event,updated);
   }
   function definitionFor(steps, trigger = null) {
-    return {steps: copy(steps), origins: trigger ? ['user_delegated', 'agent_autonomous'] : ['user_delegated'],
+    return {steps: copy(steps), origins: ['user_delegated', 'agent_autonomous'],
       cooldown_s: null, trigger: copy(trigger), situation: null, emotion: null};
   }
   function reusableDefinition(definition) {
     return {...copy(definition),reusable:true,trigger:null,situation:null,emotion:null,cooldown_s:null,
       origins:['user_delegated','agent_autonomous']};
+  }
+  function authorDefinition(definition) {
+    // Public behavior authoring carries execution content only. Callable scope
+    // is derived by the server; response triggers belong to response policies.
+    return {steps:copy(definition?.steps || []),graph:copy(definition?.graph || null),
+      origins:copy(definition?.origins || ['user_delegated','agent_autonomous'])};
   }
   function graphDefinition(board) {
     const edges=(board.edges || []).filter(edge=>edge.definition && !edge.readOnly);
@@ -401,16 +407,6 @@
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
         entry:spec.entry,terminals:copy(spec.terminals || []),dirty:false},layout);
-    }
-    const board=record?.board || record?.after?.board;
-    if(board?.edges?.length){
-      const layout=board.layout || record.layout || record.after?.layout;
-      const nodes=(layout?.nodes || []).map(node=>nodeFor(card,catalog,node.field,node.value,node.id,node.x,node.y));
-      const name=record.name || record.after?.name || '新的教导';
-      const edges=board.edges.map(item=>({...copy(item),name,expected_revision:item.revision,
-        definition:copy(item.definition),base:false,editing:true,dirty:false}));
-      return restoreLayout({nodes,edges,materials:[],kind:'saved',name,dirty:false,
-        boardIdentity:recordIdentity(record)},layout);
     }
     const definition = copy(record?.definition || record?.after?.definition);
     if (!definition?.steps?.length) return baseGraph(card, catalog);
@@ -602,7 +598,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,graphDefinition,allSteps,
+    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

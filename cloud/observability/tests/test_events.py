@@ -1,3 +1,4 @@
+import ast
 import json
 import multiprocessing
 import select
@@ -7,6 +8,31 @@ from pathlib import Path
 import pytest
 
 from cloud.observability import bind_context, configure_logging, emit_agent_event
+
+
+def test_literal_production_events_are_registered():
+    """A diagnostic producer cannot fail business work on an unknown event."""
+    from cloud.observability.events import EVENTS
+
+    root = Path(__file__).resolve().parents[3]
+    missing = []
+    for path in (root / 'cloud').rglob('*.py'):
+        if 'data' in path.parts or 'tests' in path.parts or path.name.endswith('_checks.py'):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            relative = path.relative_to(root).as_posix()
+            name = node.func.id
+            position = (0 if name == 'emit_agent_event' or
+                        name == 'emit' and relative == 'cloud/agents/common/runner.py' else
+                        1 if name == 'event' and relative == 'cloud/agents/lamp/workflows/reactive.py' else None)
+            if position is None or len(node.args) <= position:
+                continue
+            kind = node.args[position]
+            if isinstance(kind, ast.Constant) and isinstance(kind.value, str) and kind.value not in EVENTS:
+                missing.append((relative, node.lineno, kind.value))
+    assert missing == []
 
 
 def _writer(directory: str, service: str, count: int) -> None:
@@ -89,6 +115,15 @@ def test_large_model_input_is_complete_and_redacted(tmp_path, monkeypatch):
     assert row["input"]["credential"] == "[REDACTED]"
     with pytest.raises(ValueError):
         emit_agent_event("arbitrary.event")
+
+
+def test_json_context_memory_is_redacted_without_hiding_current_facts(tmp_path):
+    from cloud.agents.common.messages import context_message
+    configure_logging('api', log_dir=tmp_path)
+    emit_agent_event('model.request', input=[context_message({
+        'memory': 'PRIVATE_MEMORY_MARKER', 'device_state': {'body_state': 'sitting'}})])
+    encoded = next(tmp_path.glob('*.jsonl')).read_text()
+    assert 'PRIVATE_MEMORY_MARKER' not in encoded and 'sitting' in encoded
 
 
 def test_go2_prompt_memory_is_redacted_but_user_input_is_visible(tmp_path):

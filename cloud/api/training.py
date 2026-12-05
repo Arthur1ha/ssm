@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from cloud.agents.common.training import service, store
 from cloud.agents.common.training.models import (
-    BrowserProposal, ConfirmRequest, LoadedRequest, ParameterEdit, ProposalRequest, TrustedSource, VisualSaveRequest,
+    BrowserTeachingProposal, ConfirmRequest, LoadedRequest, ParameterEdit, TeachingProposalRequest, TrustedSource, VisualBehaviorSaveRequest,
 )
 from cloud.api.auth import require_admin, require_admin_csrf, require_session
 from cloud.space.execution import ExecutionContext, require_service_context, require_authenticated_read
@@ -69,14 +69,14 @@ def device_training(unit_id: str, session: dict = Depends(_reader)):
 
 
 @router.post('/api/training/proposals', status_code=201)
-def propose_training(request: BrowserProposal | ProposalRequest, session: dict = Depends(_proposer)):
+def propose_training(request: BrowserTeachingProposal | TeachingProposalRequest, session: dict = Depends(_proposer)):
     # This is the actual authenticated user's utterance in this HTTP request.
     # Model/tool arguments cannot set source_text or inject trusted context.
     if 'training_source' in session:
-        if isinstance(request, BrowserProposal):
+        if isinstance(request, BrowserTeachingProposal):
             raise HTTPException(422, {'code': 'model_cannot_supply_user_text'})
         return _call(service.propose, request.model_dump(exclude_unset=True), session)
-    if not isinstance(request, BrowserProposal):
+    if not isinstance(request, BrowserTeachingProposal):
         raise HTTPException(422, {'code': 'user_text_required'})
     context = {**session, 'training_source': service.UserText(session_id=session['session_id'], text=request.user_text)}
     return _call(service.propose, request.model_dump(exclude={'user_text'}, exclude_unset=True), context)
@@ -88,7 +88,7 @@ def proposal_history(unit_id: str | None = None, session: dict = Depends(require
 
 
 @router.post('/api/training/board/save')
-def save_visual_training(request: VisualSaveRequest, session: dict = Depends(require_admin_csrf)):
+def save_visual_training(request: VisualBehaviorSaveRequest, session: dict = Depends(require_admin_csrf)):
     from cloud.agents.common.training.board import save_visual
     return _call(save_visual, request.model_dump(exclude_unset=True), session)
 

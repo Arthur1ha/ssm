@@ -51,39 +51,39 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
                 'connected': card.get('online') is True}
 
     def training_progress(resolved, trusted, result=None):
-        from cloud.api.intents import publish_agent_event
-        from cloud.agents.common.progress_facts import public_arguments, public_tool_result
-        from cloud.observability import current_event_context
-        correlation = current_event_context()
-        index = trusted.training_step_index
-        tool = (PHYSICAL_ACTIONS.get(resolved['action']) or {}).get('tool', resolved['action'])
-        phase = 'observed' if result is not None else 'executing'
-        autonomous = context.origin_kind == 'agent_autonomous'
-        occurrence = trusted.training_graph_event or trusted.trigger_event or {}
-        step_run_id = trusted.training_run_id or run_id
-        publish_agent_event('agent_progress', agent_id=unit_id,
-            session_id='' if autonomous else context.session_id,
-            scope='space' if autonomous else 'session', space_id=context.space_id,
-            source='autonomous' if autonomous else 'training',
-            run_id=step_run_id, parent_run_id=trusted.training_graph_run_id or correlation.get("run_id") or context.training_run_id or '',
-            trace_id=correlation.get("trace_id") or run_id,
-            step_id=f'{step_run_id}:training:{index}',
-            event_id=f'{step_run_id}:training:{index}:{phase}',
-            training_graph_run_id=trusted.training_graph_run_id,
-            training_transition_id=trusted.training_transition_id,
-            training_graph_visit=trusted.training_graph_visit,
-            teaching_id=prepared['training_ref'], version=prepared['training_revision'],
-            response_policy_id=trusted.response_policy_id,
-            response_policy_revision=trusted.response_policy_revision,
-            observation_event_id=occurrence.get('event_id'), observation_id=occurrence.get('id'),
-            trigger_message_id=(occurrence.get('source_request_id')
-                                if occurrence.get('id') == 'peer.message' else None),
-            name=prepared['record'].get('name', ''), step_number=index + 1,
-            stage=phase, fact_kind='result' if result is not None else 'call',
-            result_kind='training', tool=tool,
-            arguments=public_arguments(resolved['params'], tool=tool),
-            public_result=public_tool_result(result or {}, result_kind='training'),
-            status=(result or {}).get('result', 'executing'), sequence=index * 2 + (result is not None))
+        try:
+            from cloud.api.intents import publish_agent_event
+            from cloud.agents.common.progress_facts import public_arguments, training_step_facts
+            from cloud.agents.common.training.graph_definition import project_transition
+            from cloud.observability import current_event_context
+
+            correlation = current_event_context()
+            tool = (PHYSICAL_ACTIONS.get(resolved['action']) or {}).get('tool', resolved['action'])
+            autonomous = trusted.origin_kind == 'agent_autonomous'
+            occurrence = (trusted.training_graph_event or prepared.get('observation')
+                          or prepared.get('trigger_event') or trusted.trigger_event or {})
+            record = (project_transition(prepared['record'], trusted.training_transition_id)
+                      if trusted.training_transition_id else prepared['record'])
+            facts = training_step_facts(record, resolved, run_id=trusted.training_run_id or run_id,
+                phase='result' if result is not None else 'call', result=result,
+                observation=occurrence,
+                observation_id=((trusted.training_graph_event or {}).get('id')
+                                or trusted.trigger_observation_id or (trusted.trigger_event or {}).get('id')))
+            parent_run_id = (facts.pop('parent_run_id', None) or trusted.training_graph_run_id
+                             or correlation.get('run_id') or context.training_run_id or '')
+            publish_agent_event('agent_progress', agent_id=unit_id,
+                session_id='' if autonomous else trusted.session_id,
+                scope='space' if autonomous else 'session', space_id=trusted.space_id,
+                source='autonomous' if autonomous else 'training',
+                **facts, parent_run_id=parent_run_id, trace_id=correlation.get('trace_id') or run_id,
+                event_id=facts['source_event_id'], goal_revision=trusted.goal_revision,
+                response_policy_id=trusted.response_policy_id,
+                response_policy_revision=trusted.response_policy_revision,
+                trigger_message_id=(occurrence.get('source_request_id')
+                                    if occurrence.get('id') == 'peer.message' else None),
+                tool=tool, arguments=public_arguments(resolved['params'], tool=tool))
+        except Exception:
+            logger.warning('Lamp training progress unavailable', exc_info=True)
 
     def before_step(resolved, trusted):
         if not available():
@@ -121,18 +121,23 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
                                            snapshot=snapshot, execute=execute,
                                            before_step=before_step, after_step=after_step, observe=observe)
         if 'behavior_graph_waiting' in result:
-            from cloud.api.intents import publish_agent_event
-            from cloud.agents.common.progress_facts import public_tool_result
-            publish_agent_event('agent_progress', agent_id=unit_id,
-                session_id='' if context.origin_kind == 'agent_autonomous' else context.session_id,
-                scope='space' if context.origin_kind == 'agent_autonomous' else 'session',
-                space_id=context.space_id, source='training', run_id=run_id,
-                training_graph_run_id=run_id, step_id=run_id + ':graph:' + str(result.get('transition_count', 0)),
-                event_id=run_id + ':graph:' + str(result.get('transition_count', 0)) + ':result',
-                fact_kind='result', result_kind='training', stage='observed', tool='run_behavior',
-                public_result={**public_tool_result(result, result_kind='training'),
-                               'training_run_finished': not result.get('behavior_graph_waiting')},
-                status=result['result'])
+            try:
+                from cloud.api.intents import publish_agent_event
+                from cloud.agents.common.progress_facts import public_tool_result
+                publish_agent_event('agent_progress', agent_id=unit_id,
+                    session_id='' if context.origin_kind == 'agent_autonomous' else context.session_id,
+                    scope='space' if context.origin_kind == 'agent_autonomous' else 'session',
+                    space_id=context.space_id, source='training', run_id=run_id,
+                    response_policy_id=context.response_policy_id,
+                    response_policy_revision=context.response_policy_revision,
+                    training_graph_run_id=run_id, step_id=run_id + ':graph:' + str(result.get('transition_count', 0)),
+                    event_id=run_id + ':graph:' + str(result.get('transition_count', 0)) + ':result',
+                    fact_kind='result', result_kind='training', stage='observed', tool='run_behavior',
+                    public_result={**public_tool_result(result, result_kind='training'),
+                                   'training_run_finished': not result.get('behavior_graph_waiting')},
+                    status=result['result'])
+            except Exception:
+                logger.warning('Lamp behavior graph progress unavailable', exc_info=True)
         return result
     finally:
         if getattr(agent, '_training_behavior_run_id', None) == run_id:
@@ -191,11 +196,9 @@ class ReactiveMind:
         if event['id'] == 'system.timer' and (
                 event.get('source_unit_id') != 'system'
                 or event.get('target_unit_id') != self._find_led_unit()
-                or not ((isinstance(event.get('response_policy_id'), str) and event['response_policy_id']
-                         and type(event.get('response_policy_revision')) is int
-                         and event['response_policy_revision'] >= 1)
-                        or (isinstance(event.get('teaching_id'), str) and event['teaching_id']
-                            and type(event.get('teaching_revision')) is int and event['teaching_revision'] >= 1))):
+                or not (isinstance(event.get('response_policy_id'), str) and event['response_policy_id']
+                        and type(event.get('response_policy_revision')) is int
+                        and event['response_policy_revision'] >= 1)):
             return False
         if event['id'] == 'system.timer' and (not self._should_act() or not self._device_online()):
             return False

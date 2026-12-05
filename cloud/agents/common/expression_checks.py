@@ -82,9 +82,11 @@ async def test_failed_expression_discards_draft_and_never_replans(options, statu
     await run_role_graph(run, model=planner, execute=execute,
         prepare_emotion=lambda current: dict(REFERENCE),
         finalize=lambda current: finalize_reply(current, model=speaker, instructions="根据真实回执回应。"), **options)
-    assert len(dispatched) == planner.calls == speaker.calls == 1
+    assert len(dispatched) == planner.calls == 1
+    assert speaker.calls == 0  # Failure wording comes from the receipt.
     assert run.status == status and run.decision_draft == ""
-    assert run.response == "这次动作尚未完成。" and run.emotion == "happy"
+    assert ("尚未确认" if status in {"timeout", "unknown", "executing"} else "未完成") in run.response
+    assert run.emotion == "happy"
     assert run.steps[0]["result"]["final"] is True
 
 

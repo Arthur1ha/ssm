@@ -330,63 +330,10 @@ class Drive:
 
         run_id = "social_" + uuid.uuid4().hex
 
-        async def express_emotion(social_state: dict) -> dict:
-            from cloud.agents.common.runner import GraphRun, invoke_blocking
-            from cloud.agents.common.training.context import emotion_training_call
-            from cloud.agents.common.training.tools import prepare_training_application
-            from cloud.go2.service import run_training_behavior
-            from cloud.api.intents import publish_agent_event
-
-            decision = social_state["decision"]
-            runtime = runtime_for(go2)
-            epoch = runtime.data.get("epoch") if runtime is not None else None
-
-            def expression_available(_trusted=None):
-                latest = runtime_for(go2)
-                return bool(available(activity_id, decision["target"])
-                            and latest is not None and latest.data.get("epoch") == epoch
-                            and latest.data.get("autonomy_mode") == "free_explore"
-                            and not latest.active_reason())
-
-            if not expression_available():
-                return {"result": "blocked", "error": "autonomy_unavailable"}
-            execution = replace(self._context, session_id=owner, actor="visitor", persist=False,
-                                origin_kind="agent_autonomous", expires_at=int(time.time() + 90))
-            current_run = GraphRun(run_id, owner, decision["content"], time.time() + 60,
-                                   agent_id="go2", origin_kind="agent_autonomous",
-                                   emotion=decision["emotion"])
-            arguments = await invoke_blocking(emotion_training_call, current_run,
-                space_id=execution.space_id, origin_kind="agent_autonomous")
-            if arguments is None:
-                return {"result": "skipped", "reason": "no_emotion_training"}
-            step_id = run_id + ":emotion"
-            trigger_message_id = (social_state.get("delivery") or {}).get("message_id")
-            try:
-                prepared = await prepare_training_application(arguments, execution)
-                self._activity_event("action_progress", "", action="apply_training",
-                                     task_id=step_id, status="executing",
-                                     trigger_message_id=trigger_message_id)
-                outcome = await run_training_behavior(prepared, execution, run_id=step_id,
-                                                       availability=expression_available)
-            except ValueError as exc:
-                outcome = {"result": "rejected", "error": str(exc)}
-            except Exception as exc:
-                outcome = {"result": "unknown", "error": type(exc).__name__}
-            if current():
-                self._activity_event("action_result", self._result_text(outcome), action="apply_training",
-                                     task_id=step_id, status=outcome.get("result", "unknown"),
-                                     trigger_message_id=trigger_message_id)
-                publish_agent_event("agent_progress", agent_id="go2", scope="space",
-                    space_id=execution.space_id, source="autonomous", run_id=run_id,
-                    step_id=step_id, stage="observed", status=outcome.get("result", "unknown"),
-                    tool="apply_training", training_ref=arguments["teaching_id"],
-                    trigger_message_id=trigger_message_id)
-            return outcome
-
         saver = FileCheckpointSaver()
         graph = build_social_graph(
             get_text_llm(), profile_loader=get_profile, can_send=can_send,
-            send_message=deliver, checkpointer=saver, express_emotion=express_emotion)
+            send_message=deliver, checkpointer=saver)
         thread_id = "go2:social:" + run_id
         games = [{"target": peer["unit_id"], **game}
                  for peer in peers for game in game_catalog(activity_id, "go2", peer["unit_id"])]

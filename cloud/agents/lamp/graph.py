@@ -349,7 +349,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                      lighting_only=lighting_only)
         if context.trigger_event:
             messages.insert(1, context_message({'trigger_event': context.trigger_event,
-                'instruction': '这是本轮真实收到的事件。符合的已确认事件教导可通过 apply_training 应用；不改写其参数。'}))
+                'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:
@@ -357,13 +357,6 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             messages.insert(1, context_message(draft_context(context.behavior_draft)))
         return task_adapter.messages(messages, current) if task_adapter is not None else messages
 
-    def prepare_emotion(current: GraphRun):
-        # A fixed lighting/training task must not gain an unrelated expression.
-        if lighting_only or context.training_ref or selection or task_adapter is not None or response_turn and response_turn['matched']:
-            return None
-        from cloud.agents.common.training.context import emotion_training_call
-        return emotion_training_call(current, space_id=context.space_id,
-                                     origin_kind=context.origin_kind)
 
     @async_model_clients()
     async def invoke_graph():
@@ -386,7 +379,6 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             tool_schemas=declarations,
             build_messages=messages_for,
             execute=execute, reconcile_effect=reconcile,
-            prepare_emotion=prepare_emotion,
             finalize=finalize, checkpointer=saver, on_progress=progress,
             effectful=lambda name: name not in READ_ONLY_TOOLS and name not in {"list_training", "submit_game_decision"},
             resume=resume, resume_value=text if resume else None,

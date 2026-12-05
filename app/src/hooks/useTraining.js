@@ -20,6 +20,33 @@ function useSessionTranscript(sessionId, scope, initialRows = []) {
 function trainingRuleText(record) {
   return record?.summaryText || record?.name || record?.source_text || '设备规则';
 }
+// A teaching proposal is one transaction. Canvas navigation projects one of
+// its behaviors while the conversation card always owns the complete bundle.
+function trainingProposalBehavior(proposal, teachingId) {
+  const item=(proposal?.behaviors || []).find(item=>item.operation!=='remove'
+    && (!teachingId || (item.after || item.before)?.teaching_id===teachingId));
+  if(!item)return null;
+  const record=item.after || item.before;
+  return {...proposal,...item,teaching_id:record.teaching_id,name:record.name,
+    bundle_expected_revision:proposal.expected_revision,expected_revision:item.expected_revision};
+}
+function trainingSnapshotRecords(snapshot,update) {
+  if(!snapshot)return snapshot;
+  const records=update(snapshot.behaviors || snapshot.records || []);
+  return {...snapshot,records,behaviors:records};
+}
+function trainingBundleReceipt(proposal,receipt) {
+  if(receipt?.saved!==true || receipt.executed!==false || receipt.proposal_id!==proposal.proposal_id)return false;
+  return [['behaviors','teaching_id'],['policies','policy_id']].every(([kind,identity])=>{
+    const changes=proposal[kind] || [],saved=receipt[kind];
+    return Array.isArray(saved) && saved.length===changes.length && changes.every(change=>{
+      const expected=change.after || change.before;
+      const found=saved.find(item=>item[identity]===expected?.[identity]);
+      return found?.unit_id===proposal.unit_id && found.revision===change.expected_revision+1
+        && found.desired_status===expected.desired_status;
+    });
+  });
+}
 function trainingDefinitionSteps(definition) {
   return definition?.graph ? (definition.graph.transitions || []).flatMap(edge=>edge.steps || []) : definition?.steps || [];
 }
@@ -58,29 +85,13 @@ function trainingNeedsConfirmation(record, catalog) {
   return !!(record.execution_reasons?.some(reason => reason.code === 'capability_changed')
     || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash);
 }
-const trainingEmotionLabels = {neutral:'平常',happy:'开心',curious:'好奇',confused:'困惑',surprised:'惊讶',angry:'生气',sad:'难过',relaxed:'放松'};
-const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度',cooldown_s:'执行间隔'};
+const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度'};
 function trainingValueText(value, schema = {}) {
   return schema['x-enum-labels']?.[value] || (typeof value === 'boolean' ? value ? '是' : '否'
     : value != null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
 }
 function trainingFieldInputValue(field) {
   return trainingValueText(field.value,field.schema);
-}
-// A display parameter is not an identity assertion. The server resolves this
-// vocabulary to the declared observation and validates the saved definition.
-const trainingVisionTargets = {
-  'vision.owner_recognized':'主人', 'vision.stranger_recognized':'陌生人',
-  'vision.person_presence':'人',
-};
-function trainingVisionTarget(trigger) {
-  if (!trigger) return null;
-  const keys=Object.keys(trigger.where || {});
-  if (trigger.event_id === 'vision.target_presence' && trigger.where?.detected === true
-      && keys.length===2 && typeof trigger.where.target === 'string') return trigger.where.target;
-  const target = trainingVisionTargets[trigger.event_id];
-  const guard=['vision.owner_recognized','vision.stranger_recognized'].includes(trigger.event_id) ? 'recognized' : 'detected';
-  return target && keys.length===1 && trigger.where?.[guard]===true ? target : null;
 }
 function trainingSharedEventText(trigger,catalog) {
   if(trigger?.event_id==='system.timer') {
@@ -108,16 +119,7 @@ function trainingSharedEventText(trigger,catalog) {
 }
 function trainingTransitionView(record,catalog) {
   const definition=record?.definition || record?.after?.definition || {};
-  const trigger=definition.trigger;
-  const spec=catalog?.events?.find(item=>item.id===trigger?.event_id);
-  const visualTarget=trainingVisionTarget(trigger);
-  const event=definition.reusable ? '响应策略选择' : visualTarget!=null ? '看到' : spec?.name || (trigger ? '事件待同步'
-    : definition.emotion!=null ? '情绪表达' : definition.situation ? '情境匹配' : '用户请求');
-  const eventParams=visualTarget!=null ? visualTarget : trigger
-    ? Object.entries(trigger.where || {}).filter(([,value])=>typeof value!=='boolean')
-      .map(([key,value])=>trainingValueText(value,spec?.params_schema?.properties?.[key])).join('、')
-    : definition.emotion!=null ? trainingEmotionLabels[definition.emotion] || definition.emotion : definition.situation || '';
-  const eventText=trainingSharedEventText(trigger,catalog) || event+(eventParams ? `（${eventParams}）` : '');
+  const event='调用行为',eventParams='',eventText=event;
   const paths=trainingDefinitionSteps(definition).flatMap((step,stepIndex)=>(step.transition_ids || []).map(id=>{
     const edge=catalog?.transitions?.find(item=>item.id===id);
     const source=edge?.source_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.src] || '源状态待同步';
@@ -139,19 +141,7 @@ function trainingRuleView(record, catalog) {
   const field = (key,value,schema,path,label) => ({key,value,schema:schema || {},path,
     label:label || schema?.title || trainingParameterLabels[key] || key,editable:!!schema && !schema.readOnly && !('const' in schema)
       && simple(value) && ['string','number','integer','boolean'].includes(schema.type)});
-  const trigger = definition.trigger;
-  const event = catalog?.events?.find(item => item.id === trigger?.event_id);
-  const visualTarget=trainingVisionTarget(trigger);
-  const sharedText=trainingSharedEventText(trigger,catalog);
-  const triggerGroup = sharedText ? {label:'事件',value:sharedText,fields:[]} : trigger ? {label:'事件',value:visualTarget!=null ? '看到' : event?.name || '事件待同步',
-    fields:visualTarget!=null ? [field('target',visualTarget,event ? {type:'string',minLength:1,maxLength:200} : null,'event:target','事件参数')]
-      : Object.entries(trigger.where || {}).map(([key,value]) => field(key,value,
-      event?.params_schema?.properties?.[key] || (event?.fields?.[key] ? {type:event.fields[key]} : null),`event:${key}`))}
-    : definition.emotion != null ? {label:'触发',value:'情绪表达',fields:[field('emotion',definition.emotion,
-      {type:'string',title:'情绪',enum:Object.keys(trainingEmotionLabels),'x-enum-labels':trainingEmotionLabels},'emotion')]}
-    : {label:'触发',value:definition.situation ? '情境匹配' : (definition.origins || []).map(origin =>
-      ({user_delegated:'用户请求',agent_autonomous:'自主决策'})[origin] || origin).join(' / ') || '按原规则',
-      description:definition.situation,fields:[]};
+  const triggerGroup={label:'启动',value:'用户调用或响应策略',fields:[]};
   const steps = trainingSteps(record).map(step => {
     const edges = (step.transition_ids || []).map(id => catalog?.transitions?.find(edge => edge.id === id));
     const schemas = key => {
@@ -176,9 +166,7 @@ function trainingRuleView(record, catalog) {
         catalog?.presentation?.parameters?.[edges.find(Boolean)?.action]?.[key])),
       conditions:step.conditionText,goal:step.goalText};
   });
-  const limits = definition.cooldown_s != null ? {label:'执行间隔',value:'冷却时间',fields:[field('cooldown_s',definition.cooldown_s,
-    catalog?.limits?.cooldown_s ? {type:'number',title:'秒',...catalog.limits.cooldown_s} : null,'cooldown_s')]} : null;
-  return [triggerGroup,...steps,...(limits ? [limits] : [])];
+  return [triggerGroup,...steps];
 }
 function trainingRuleHeading(record,catalog) {
   const groups=trainingRuleView(record,catalog), trigger=groups[0];
@@ -195,24 +183,8 @@ function trainingRuleSentence(record,catalog) {
   const projected=trainingRecordProjection(record?.after && !record.definition ? {...record.after,stepSummaries:record.stepSummaries} : record,catalog);
   const definition=projected?.definition || {};
   const groups=trainingRuleView(projected,catalog);
-  const view=trainingTransitionView(projected,catalog);
-  const endWhen=text=>/[时后]$/.test(text) ? text : `${text}时`;
-  const visualTarget=trainingVisionTarget(definition.trigger);
-  const sharedText=trainingSharedEventText(definition.trigger,catalog);
-  let cause;
-  if(visualTarget!=null)cause=`看到${trainingValueText(visualTarget)}时`;
-  else if(sharedText)cause=endWhen(sharedText);
-  else if(definition.emotion!=null)cause=`${trainingValueText(definition.emotion,{'x-enum-labels':trainingEmotionLabels})}时`;
-  else if(definition.situation)cause=endWhen(definition.situation);
-  else if(definition.trigger){
-    const spec=catalog?.events?.find(event=>event.id===definition.trigger.event_id);
-    const fields=Object.entries(definition.trigger.where || {}).map(([key,value])=>{
-      const schema=spec?.params_schema?.properties?.[key];
-      return `${schema?.title || trainingParameterLabels[key] || key}为${trainingValueText(value,schema)}`;
-    });
-    cause=`${view.event}${fields.length ? `（${fields.join('、')}）` : ''}事件发生时`;
-  }else cause=(definition.origins || []).length===1 && definition.origins[0]==='agent_autonomous' ? '自主决策时' : '收到请求时';
-  if(definition.situation && (definition.trigger || definition.emotion!=null))cause=`${cause}，且${endWhen(definition.situation)}`;
+  if(definition.graph)return `完整行为：${definition.graph.nodes.length} 个状态、${definition.graph.transitions.length} 条转换；内部转换按事件和条件继续。`;
+  const cause='调用此行为时';
   const steps=trainingSteps(projected).map(step=>{
     const edges=(step.transition_ids || []).map(id=>catalog?.transitions?.find(edge=>edge.id===id)).filter(Boolean);
     const actions=[...new Set(edges.map(edge=>edge.action))];
@@ -250,8 +222,7 @@ function trainingRuleSentence(record,catalog) {
     if(conditions.length)action=`满足${conditions.join('且')}时，${action}`;
     return action;
   });
-  const interval=definition.cooldown_s!=null ? `；执行间隔 ${trainingValueText(definition.cooldown_s)} 秒` : '';
-  return `${cause}，${steps.join('，然后') || '状态转移待同步'}${interval}。`;
+  return `${cause}，${steps.join('，然后') || '状态转移待同步'}。`;
 }
 function trainingRuleChanges(before,after,catalog) {
   const flatten=record=>Object.fromEntries(trainingRuleView(trainingRecordProjection(record,catalog),catalog)
@@ -267,15 +238,14 @@ function trainingRuleChanges(before,after,catalog) {
       before:old[key]?.value ?? '无',after:next[key]?.value ?? '无'}]);
 }
 function trainingParameterPatch(record, catalog, values) {
-  const patch = {event_params:{},steps:[]};
+  const patch = {steps:[]};
   for (const group of trainingRuleView(record,catalog)) for (const field of group.fields) {
     if (!field.editable || !(field.path in values)) continue;
     const raw=String(values[field.path]);
     const text=raw.trim();
     const schema=field.schema;
     let value;
-    if(field.path==='cooldown_s' && ['', '不限', '无间隔'].includes(text))value=null;
-    else if(schema.enum){
+    if(schema.enum){
       let legacy;
       try{legacy=JSON.parse(text);}catch(_){}
       const choices=schema.enum.filter(choice=>trainingValueText(choice,schema)===text || String(choice)===text || JSON.stringify(choice)===JSON.stringify(legacy));
@@ -287,7 +257,7 @@ function trainingParameterPatch(record, catalog, values) {
       else throw new Error(`${field.label}请输入“是”或“否”`);
     }else if(['integer','number'].includes(schema.type)){
       value=text==='' ? NaN : Number(text);
-    }else value=field.path==='event:target' ? text : raw;
+    }else value=raw;
     if(typeof value==='number'){
       if(!Number.isFinite(value) || schema.type==='integer' && !Number.isInteger(value))throw new Error(`${field.label}请输入有效${schema.type==='integer'?'整数':'数字'}`);
       if(Number.isFinite(schema.minimum) && value<schema.minimum || Number.isFinite(schema.maximum) && value>schema.maximum)throw new Error(`${field.label}需在${schema.minimum ?? '不限'}至${schema.maximum ?? '不限'}之间`);
@@ -297,9 +267,7 @@ function trainingParameterPatch(record, catalog, values) {
       if(Number.isFinite(schema.minLength) && length<schema.minLength || Number.isFinite(schema.maxLength) && length>schema.maxLength)throw new Error(`${field.label}长度需在${schema.minLength ?? 0}至${schema.maxLength ?? '不限'}字之间`);
     }
     if (JSON.stringify(value) === JSON.stringify(field.value)) continue;
-    if (field.path==='event:target' && trainingVisionTarget(record?.definition?.trigger)!=null) patch.event_target=value;
-    else if (field.path.startsWith('event:')) patch.event_params[field.key]=value;
-    else if (field.path.startsWith('step:')) {
+    if (field.path.startsWith('step:')) {
       const index=Number(field.path.split(':')[1]);
       let step=patch.steps.find(item=>item.step_index===index);
       if (!step) {step={step_index:index,params:{}};patch.steps.push(step);}
@@ -385,7 +353,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     try {
       const data = await Promise.all(allUnits.current.map(uid => apiClient.request(`/api/devices/${encodeURIComponent(uid)}/training`)));
       if (current(token) && sequence === allRequest.current) {
-        setAllRecords(data.flatMap(item => (item.records || []).map(record => ({...record, unit_id:item.unit_id || record.unit_id}))));
+        setAllRecords(data.flatMap(item => (item.behaviors || item.records || []).map(record => ({...record, unit_id:item.unit_id || record.unit_id}))));
         setCatalogs(previous=>({...previous,...Object.fromEntries(data.map((item,index)=>[item.unit_id || allUnits.current[index],item.catalog]))}));
         setReadErrors(previous => ({...previous,all:''}));
       }
@@ -450,6 +418,17 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
   }, [load, loadAll, loadHistory, getProposal, unitId]);
   const proposal = [...proposals].sort((a,b) => (b.created_at || 0) - (a.created_at || 0)).find(trainingProposalOpen) || null;
   const invalidateReads = () => { snapshotRequest.current++; allRequest.current++; historyRequest.current++; };
+  const applyReceipt=(receipt,unit)=>{
+    const replacements=new Set(receipt.behaviors.map(item=>item.teaching_id));
+    const policies=new Set(receipt.policies.map(item=>item.policy_id));
+    const apply=previous=>{
+      if(!previous || previous.unit_id!==unit)return previous;
+      const next=trainingSnapshotRecords(previous,records=>[...records.filter(item=>!replacements.has(item.teaching_id)),...receipt.behaviors]);
+      return {...next,policies:[...(next.policies || []).filter(item=>!policies.has(item.policy_id)),...receipt.policies]};
+    };
+    snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
+    setAllRecords(previous=>[...previous.filter(item=>item.unit_id!==unit || !replacements.has(item.teaching_id)),...receipt.behaviors]);
+  };
   const act = async (selected, action) => {
     const target = selected || proposal;
     if (!target || !trainingProposalOpen(target)) return false;
@@ -462,8 +441,14 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       });
       if (!current(token)) return false;
       // A successful write owns its feedback even if a following read fails.
+      if(action==='confirm' && !trainingBundleReceipt(target,result))
+        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+      if(action==='confirm')applyReceipt(result,target.unit_id);
       setProposals(previous=>previous.map(item=>item.proposal_id!==target.proposal_id ? item : {
-        ...item,...(action==='confirm' ? {confirmed:true,after:result?.teaching_id ? result : item.after} : {cancelled:true}),
+        ...item,...(action==='confirm' ? {confirmed:true,behaviors:(item.behaviors || []).map(change=>({...change,
+          after:result.behaviors.find(record=>record.teaching_id===(change.after || change.before)?.teaching_id) || change.after})),
+          policies:(item.policies || []).map(change=>({...change,
+            after:result.policies.find(policy=>policy.policy_id===(change.after || change.before)?.policy_id) || change.after}))} : {cancelled:true}),
       }));
       setProposalErrors(previous=>({...previous,[target.proposal_id]:''}));
       await getProposal(target.proposal_id); await loadHistory(); await load();
@@ -488,12 +473,12 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       if (!current(token)) return true;
       if(removed?.teaching_id!==record.teaching_id || removed.desired_status!=='removed'
           || !Number.isInteger(removed.revision) || removed.revision<=record.revision)
-        throw new Error('尚未取得事件删除回执，请重新读取后确认');
+        throw new Error('尚未取得行为删除回执，请重新读取后确认');
       // The DELETE receipt owns the view immediately. An earlier read must not
       // resurrect this version while the audit/history refresh is still slow.
       invalidateReads();
-      const apply=previous=>previous ? {...previous,records:(previous.records || []).map(item=>
-        item.teaching_id===removed.teaching_id ? removed : item)} : previous;
+      const apply=previous=>trainingSnapshotRecords(previous,records=>records.map(item=>
+        item.teaching_id===removed.teaching_id ? removed : item));
       snapshotValue.current=apply(snapshotValue.current);
       setSnapshot(apply);
       setAllRecords(previous=>previous.map(item=>item.teaching_id===removed.teaching_id ? removed : item));
@@ -501,7 +486,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       void load();void loadHistory();if(allUnits.current.length)void loadAll();
       return true;
     } catch (e) {
-      const reason=e.status===409 ? '事件已变化，请重新载入后再删除' : apiErrorText(e,'未确认删除结果，请重新读取后重试');
+      const reason=e.status===409 ? '行为已变化，请重新载入后再删除' : apiErrorText(e,'未确认删除结果，请重新读取后重试');
       throw new Error(reason);
     }
   };
@@ -519,14 +504,15 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         await load(); if (allUnits.current.length) await loadAll();
         throw new Error(code==='capability_changed' ? '设备能力已变化，请重新确认规则' : '规则已更新，请重新载入后再修改');
       }
-      const reason={parameter_not_editable:'当前事件不支持修改此参数',invalid_parameter_value:'事件参数不符合设备能力要求，请检查后重试',
-        teaching_removed:'此事件已删除，请重新打开状态转移'}[code];
+      const reason={parameter_not_editable:'当前行为不支持修改此参数',invalid_parameter_value:'动作参数不符合设备能力要求，请检查后重试',
+        teaching_removed:'此行为已删除，请重新打开行为'}[code];
       if (reason) throw new Error(reason);
-      if (error.status===422) throw new Error('事件参数格式不正确，请检查文本长度和取值后重试');
+      if (error.status===422) throw new Error('动作参数格式不正确，请检查文本长度和取值后重试');
       throw new Error(apiErrorText(error,'参数未保存，请检查取值后重试'));
     }
     if (!current(token)) return saved;
-    setSnapshot(previous=>previous ? {...previous,records:(previous.records || []).map(item=>item.teaching_id===saved.teaching_id ? saved : item)} : previous);
+    const apply=previous=>trainingSnapshotRecords(previous,records=>records.map(item=>item.teaching_id===saved.teaching_id ? saved : item));
+    snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
     setAllRecords(previous=>previous.map(item=>item.teaching_id===saved.teaching_id ? saved : item));
     await load(); if (allUnits.current.length) await loadAll();
     return saved;
@@ -539,15 +525,52 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     const token = generation.current;
     // Save is the user's confirmation of this exact complete visual definition.
     const pending = proposals.find(item => item.proposal_id === draft.proposal_id && trainingProposalOpen(item));
-    const updating = pending ? pending.operation === 'update' : !!draft.teaching_id && draft.expected_revision > 0;
+    if(pending) {
+      invalidateReads();
+      const request=pending.request;
+      const change=pending.behaviors?.find(item=>(item.after || item.before)?.teaching_id===draft.teaching_id);
+      if(!request || !change)throw new Error('请重新读取完整教导后再保存行为。');
+      const body={...request,supersedes_proposal_id:pending.proposal_id,
+        behaviors:request.behaviors.map(item=>item.key===change.key?{...item,
+          name:draft.name?.trim() || '新的行为',definition:BehaviorDraft.authorDefinition(draft.definition),
+          layout:draft.layout || null}:item)};
+      const signature=JSON.stringify(['bundle',scope,body]);
+      if(visualSave.current?.signature!==signature)visualSave.current={signature,proposal:null};
+      const attempt=visualSave.current;
+      if(!attempt.proposal) {
+        try {
+          attempt.proposal=await apiClient.request('/api/training/proposals',{method:'POST',body:{...body,
+            user_text:'通过行为画布修改教导：'+(draft.name?.trim() || '新的行为')}});
+        } catch(error) {
+          // A lost proposal response can still have superseded the original.
+          // Recover that exact descendant instead of creating another bundle.
+          const original=await apiClient.request(`/api/training/proposals/${encodeURIComponent(pending.proposal_id)}`);
+          const descendant=original.superseded_by && await apiClient.request(`/api/training/proposals/${encodeURIComponent(original.superseded_by)}`);
+          if(!descendant || JSON.stringify(descendant.request)!==JSON.stringify(body))throw error;
+          attempt.proposal=descendant;
+        }
+      }
+      const proposal=attempt.proposal;
+      const receipt=await apiClient.request(`/api/training/proposals/${encodeURIComponent(proposal.proposal_id)}/confirm`,{
+        method:'POST',body:{expected_revision:0,capability_hash:catalog.hash}});
+      if(!trainingBundleReceipt(proposal,receipt))
+        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+      const saved=receipt.behaviors.find(item=>item.teaching_id===(proposal.behaviors.find(item=>item.key===change.key)?.after?.teaching_id));
+      if(!saved)throw new Error('尚未取得行为保存回执，请重新读取后确认');
+      if(current(token)){
+        applyReceipt(receipt,pending.unit_id);
+        setProposals(previous=>previous.map(item=>item.proposal_id===pending.proposal_id?{...item,superseded:true,superseded_by:proposal.proposal_id}:item));
+        void load();void loadHistory();
+      }
+      return saved;
+    }
+    const updating = !!draft.teaching_id && draft.expected_revision > 0;
     const body = {unit_id:unitId, operation:updating ? 'update' : 'create',
-      name:draft.name?.trim() || '新的教导', definition:draft.definition,
+      name:draft.name?.trim() || '新的行为', definition:BehaviorDraft.authorDefinition(draft.definition),
       expected_revision:updating ? draft.expected_revision : 0,
       capability_hash:catalog.hash,
       ...(draft.layout ? {layout:draft.layout} : {}),
-      ...(draft.connections ? {connections:draft.connections} : {}),
-      ...(updating ? {teaching_id:draft.teaching_id} : {}),
-      ...(pending ? {supersedes_proposal_id:pending.proposal_id} : {})};
+      ...(updating ? {teaching_id:draft.teaching_id} : {})};
     const signature=JSON.stringify([scope,body]);
     if(visualSave.current?.signature!==signature)visualSave.current={signature,id:'save_'+crypto.randomUUID().replaceAll('-','')};
     invalidateReads();
@@ -556,7 +579,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       saved = await apiClient.request('/api/training/board/save', {method:'POST', body:{...body,save_id:visualSave.current.id}});
     } catch (error) {
       const code = error.data?.detail?.code;
-      if(code==='legacy_board_requires_new_behavior')throw new Error('这份旧画布包含独立事件教导，请新建完整行为重新编排；原有事件规则会保留。');
       if (error.status === 409) {
         void load();
         throw new Error(code === 'capability_changed' ? '设备能力已变化，草案已保留，请重新读取能力后确认'
@@ -569,7 +591,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     if (!saved?.teaching_id || saved.unit_id!==unitId || !Number.isInteger(saved.revision)
         || saved.revision!==body.expected_revision+1)throw new Error('尚未取得保存回执，请重试');
     invalidateReads();
-    const apply=previous=>previous ? {...previous,records:[...(previous.records || []).filter(item=>item.teaching_id!==saved.teaching_id),saved]}:previous;
+    const apply=previous=>trainingSnapshotRecords(previous,records=>[...records.filter(item=>item.teaching_id!==saved.teaching_id),saved]);
     snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
     setAllRecords(previous=>[...previous.filter(item=>item.teaching_id!==saved.teaching_id),saved]);
     setProposals(previous=>previous.map(item=>item.proposal_id===draft.proposal_id?{...item,superseded:true}:item));
@@ -577,7 +599,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     void load();void loadHistory();
     return saved;
   };
-  return {catalog:snapshot?.catalog, records:snapshot?.records || [], allRecords,
+  return {catalog:snapshot?.catalog, records:snapshot?.behaviors || snapshot?.records || [], policies:snapshot?.policies || [], allRecords,
     catalogs,saveParameters,saveDraft,
     proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};
@@ -585,4 +607,4 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
 Object.assign(window, {useTraining,useSessionTranscript,trainingRuleText,trainingSteps,trainingTransitionIds,
   trainingRuleView,trainingValueText,trainingFieldInputValue,trainingParameterPatch,trainingRuleHeading,trainingRuleSentence,trainingRuleChanges,trainingTransitionView,
   trainingPreviousRecord,trainingRecordProjection,trainingNeedsConfirmation,
-  trainingProposalOpen,trainingTimeline});
+  trainingProposalBehavior,trainingBundleReceipt,trainingProposalOpen,trainingTimeline});

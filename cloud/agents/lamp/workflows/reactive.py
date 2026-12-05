@@ -18,13 +18,13 @@ from typing import TypedDict
 
 from langchain_core.messages import AIMessage
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, ConfigDict
 
 from cloud.agents.common.replies import factual_fallback, public_reply_text, valid_reply_format
 from cloud.agents.common.emotions import EMOTION_INSTRUCTIONS, REPLY_INSTRUCTIONS, parse_emotional_reply
 from cloud.agents.lamp.prompts import persona_reply_prompt
 from cloud.agents.common.runner import GraphRun
 from cloud.agents.common.messages import observed_tool_messages, reply_messages, role_messages
+from cloud.agents.common.model_context import input_budget, prepare_messages, token_count
 from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.observability import emit_agent_event
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
@@ -44,18 +44,10 @@ class ReactiveState(TypedDict, total=False):
     reply: str
     decision_text: str
     emotion: str
-    emotion_step_id: str
     autonomy_epoch: int
     decision_space: dict
     replayed: bool
     response_decision: dict
-
-
-class TrainingEventSelection(BaseModel):
-    """Select a saved candidate using the current event's semantic context."""
-    model_config = ConfigDict(extra='forbid')
-    teaching_id: str | None = None
-    reason: str = ''
 
 
 def select_response(policy: dict, candidates: list[dict], event: dict,
@@ -144,7 +136,6 @@ def _prompt(agent, state: ReactiveState):
         "游戏目录不是发起游戏的理由。可以普通交流或不发消息。邀请不等于游戏完成。"
         "目录只供选择玩法，选中后由既有游戏流程提供当前阶段的约定。"
         "观测中的 training_intent 是本次唯一允许启动的事件教导；若不执行，应说明原因。"
-        "training_intent.situation 若存在，是用户教导的语义适用情境，须结合真实当前上下文理解。"
         "事件出现不代表该情境已成立；当前不适用时说明原因并不执行。"
         "仍须遵守用户让位和真实执行回执。"
         f"社交主动性：{profile['traits']['social_initiative']}/100；"
@@ -153,9 +144,7 @@ def _prompt(agent, state: ReactiveState):
     )
     instructions += ('若本轮不需要调用工具，最终回复输出 JSON：'
                      '{"text":"要说的话","emotion":"neutral"}。' + EMOTION_INSTRUCTIONS
-                     + '本轮尚未执行灯光动作时，最终 emotion 可自动应用唯一匹配且没有 situation 的已确认情绪教导。'
-                     '情绪教导不需要伪造传感器事件或 lighting_eligible；仍受模式、用户让位和任务占用约束。'
-                     '回复不能预先声称表达动作已经完成。')
+                     + '回复 emotion 只表示本轮表达，不自动触发物理动作；回复不能预先声称动作已完成。')
     return role_messages(instructions, "根据本次自主机会决定下一步。",
                          context={"observations": state["sense"], "space": space,
                                   "agent_names": agent_names(), "games": games,
@@ -240,31 +229,12 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                     'response_decision': decision, 'turns': 1,
                     'call': {'name': 'apply_training', 'args': {},
                              'id': 'response_' + selected['event_id']}}
-        candidates = state['sense'].get('training_candidates') or [state['sense']['training_intent']]
-        selected = candidates[0] if len(candidates) == 1 and not candidates[0].get('situation') else None
-        if selected is None:
-            from cloud.space.context import get_space_context
-            messages = role_messages(
-                "依据本次真实观测和当前空间上下文，语义判断哪一条教导适用。"
-                "情境是开放描述，不按关键词匹配；事件出现不代表该情境已成立。"
-                "只选择候选中当前适用的一条 teaching_id；无法确认或均不适用时返回 null。",
-                "选择本次观察适用的教导。", context={
-                    'candidates': candidates, 'observations': state['sense'],
-                    'space': get_space_context(agent._find_led_unit(), state=agent._state)})
-            event(state, 'model.request', stage='lamp_training_selection', input=messages)
-            try:
-                answer = model.with_structured_output(TrainingEventSelection, method='function_calling').invoke(messages)
-                answer = TrainingEventSelection.model_validate(answer)
-                selected = next((item for item in candidates if item['teaching_id'] == answer.teaching_id), None)
-                event(state, 'model.response', stage='lamp_training_selection', output=answer.model_dump())
-            except Exception as exc:
-                event(state, 'model.error', stage='lamp_training_selection', error=type(exc).__name__)
-                return {'status': 'error', 'call': None}
+        candidates = state['sense'].get('training_candidates') or []
+        selected = candidates[0] if len(candidates) == 1 and candidates[0].get('graph_resume') else None
         if selected is None or time.time() >= selected['deadline']:
             return {'status': 'blocked', 'call': None}
         return {'sense': {**state['sense'], 'training_intent': selected}, 'turns': 1,
-                'call': {'name': 'apply_training', 'args': {},
-                         'id': 'training_' + selected['event_id']}}
+                'call': {'name': 'apply_training', 'args': {}, 'id': 'behavior_' + selected['event_id']}}
 
     def plan(state):
         if state.get("turns", 0) >= 4:
@@ -273,9 +243,10 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 or not agent._should_act() or not agent._device_online()
                 or getattr(agent, '_peer_game_id', None)):
             return {"status": "blocked", "call": None}
-        prompt = _prompt(agent, state)
-        event(state, "model.request", stage="lamp_reactive", input=prompt)
         try:
+            prompt = prepare_messages(_prompt(agent, state), tools=declarations)
+            event(state, "model.request", stage="lamp_reactive", input=prompt,
+                  input_tokens_estimate=token_count(prompt, declarations), input_token_budget=input_budget())
             response = bound.invoke(prompt)
             if not isinstance(response, AIMessage):
                 raise TypeError("invalid_model_message")
@@ -294,22 +265,6 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 return {"status": "error", "call": None}
             update = {"status": "ok", "call": None,
                       "decision_text": text, "emotion": emotion}
-            if (emotion != 'neutral' and not state.get('emotion_step_id')
-                    and not any(step.get('tool') in PHYSICAL | {'apply_training'}
-                                for step in state.get('steps', []))):
-                from cloud.agents.common.training.context import emotion_training_call
-                run = GraphRun(state['run_id'], 'agent_auto', text, time.time() + 90,
-                               agent_id=agent._find_led_unit(), origin_kind='agent_autonomous',
-                               emotion=emotion, steps=state.get('steps', []))
-                try:
-                    args = emotion_training_call(run, space_id='main', origin_kind='agent_autonomous')
-                except Exception as exc:
-                    event(state, 'emotion.skipped', error=type(exc).__name__)
-                else:
-                    if args:
-                        step_id = state['run_id'] + ':emotion'
-                        update.update(emotion_step_id=step_id,
-                                      call={'name': 'apply_training', 'args': args, 'id': step_id})
             return update
         call = calls[0]
         if call.get("name") not in VISIBLE or not isinstance(call.get("args"), dict):
@@ -321,21 +276,6 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
     def route_plan(state):
         return "act" if state.get("call") else "reply"
 
-    def expression_current(state):
-        if (state['autonomy_epoch'] != agent._autonomy_epoch or not agent._device_online()
-                or getattr(agent, '_peer_game_id', None)):
-            return False
-        opportunity = state['sense'].get('social_opportunity') or {}
-        activity_id = opportunity.get('activity_id')
-        if activity_id:
-            from cloud.space.activity import get_activity_store
-            activity = get_activity_store().current()
-            member = ((activity or {}).get('devices') or {}).get(agent._find_led_unit()) or {}
-            return bool(activity and activity.get('activity_id') == activity_id
-                        and activity.get('status') in {'starting', 'active', 'partial'}
-                        and member.get('status') == 'joined' and member.get('owner') == activity_id)
-        return True
-
     def act(state):
         call = state["call"]
         if (state["autonomy_epoch"] != agent._autonomy_epoch
@@ -343,38 +283,6 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 or getattr(agent, '_peer_game_id', None)):
             return {"status": "blocked", "call": None}
         name, args = call["name"], dict(call["args"])
-        if call['id'] == state.get('emotion_step_id'):
-            from cloud.agents.common.training.tools import prepare_training_application
-            from cloud.agents.lamp.workflows.runtime import run_training_behavior
-            from cloud.space.execution import ExecutionContext
-            context = ExecutionContext('agent_auto', 'agent', False, 'main',
-                                       'agent_autonomous', int(time.time() + 90))
-
-            async def express():
-                if not expression_current(state):
-                    return {'result': 'cancelled', 'error': 'emotion_context_changed'}
-                try:
-                    prepared = await prepare_training_application(args, context)
-                except ValueError as exc:
-                    return {'result': 'rejected', 'error': str(exc)}
-                if prepared['unit_id'] != agent._find_led_unit():
-                    return {'result': 'rejected', 'error': 'training_target_mismatch'}
-                return await run_training_behavior(prepared, context,
-                    run_id=state['run_id'] + ':' + call['id'], agent=agent,
-                    availability=lambda: expression_current(state))
-
-            event(state, 'tool.dispatch', tool=name, params=args, tool_call_id=call['id'])
-            result = asyncio.run(express())
-            agent._last_reactive_tool_result = result
-            step = {'step_id': call['id'], 'tool': name, 'params': args, 'result': result}
-            event(state, 'tool.result', tool=name, step_id=call['id'], result=result,
-                  status=result.get('result', 'unknown'))
-            publish('agent_progress', agent_id=agent._find_led_unit(), scope='space',
-                    space_id='main', source='autonomous', status=result.get('result', 'unknown'),
-                    run_id=state['run_id'], step_id=call['id'], stage='observed', tool=name,
-                    training_ref=args['teaching_id'], training_revision=args['revision'])
-            return {'status': result.get('result', 'unknown'), 'call': None,
-                    'steps': [*state.get('steps', []), step]}
         intent = state['sense'].get('training_intent')
         if intent:
             from cloud.agents.common.training.store import list_records
@@ -415,10 +323,6 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
             response = state['sense'].get('response_selection')
             context = ExecutionContext('agent_auto', 'agent', False, 'main',
                 'agent_autonomous', int(time.time()+180),
-                trigger_ref=None if response else record['teaching_id'],
-                trigger_revision=None if response else record['revision'],
-                trigger_transition_id=None if response else intent['transition_id'],
-                trigger_situation_confirmed=bool(intent.get('situation')) if not response else False,
                 trigger_event=trigger_event,
                 trigger_observation_id=trigger_event['id'] if trigger_event else None,
                 goal_revision=intent.get('goal_revision', 0),
@@ -514,24 +418,11 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 "status": status}
 
     def route_act(state):
-        return "plan" if state["status"] == "executing" and not state.get('emotion_step_id') else "reply"
+        return "plan" if state["status"] == "executing" else "reply"
 
     def reply(state):
         opportunity = state['sense'].get('social_opportunity') or {}
         answer = public_reply_text(state.get('decision_text', ''))
-        if state.get('emotion_step_id'):
-            if not expression_current(state) or not agent._should_act():
-                return {'reply': ''}
-            if state.get('status') != 'ok':
-                run = GraphRun(state['run_id'], 'agent_auto', answer, time.time() + 15,
-                               agent_id=agent._find_led_unit(), status=state['status'],
-                               steps=state.get('steps', []))
-                answer = factual_fallback(run.agent_id, run.status, run)
-            publish('agent_reply' if state.get('status') == 'ok' else 'reply_error',
-                    agent_id=agent._find_led_unit(), scope='space',
-                    space_id='main', source='autonomous', status=state['status'],
-                    run_id=state['run_id'], text=answer, emotion=state.get('emotion', 'neutral'))
-            return {'reply': answer}
         if (opportunity.get('kind') == 'activity_request'
                 and not state.get('steps') and state.get('status') == 'ok'
                 and valid_reply_format(answer)):
@@ -625,7 +516,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                                    "总结最近桌面空间记录的规律。", context={"records": lines})
             event(state, "model.request", stage="lamp_belief_summary", input=prompt)
             try:
-                answer = model.invoke(prompt).content
+                answer = model.invoke(prepare_messages(prompt)).content
                 agent._belief_summary = str(answer).strip()[:100]
                 event(state, "model.response", stage="lamp_belief_summary",
                       output=agent._belief_summary)
@@ -716,11 +607,9 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         if shared['id'] == 'system.timer' and (
                 shared.get('source_unit_id') != 'system'
                 or shared.get('target_unit_id') != agent._find_led_unit()
-                or not ((isinstance(shared.get('response_policy_id'), str) and shared['response_policy_id']
-                         and type(shared.get('response_policy_revision')) is int
-                         and shared['response_policy_revision'] >= 1)
-                        or (isinstance(shared.get('teaching_id'), str) and shared['teaching_id']
-                            and type(shared.get('teaching_revision')) is int and shared['teaching_revision'] >= 1))):
+                or not (isinstance(shared.get('response_policy_id'), str) and shared['response_policy_id']
+                        and type(shared.get('response_policy_revision')) is int
+                        and shared['response_policy_revision'] >= 1)):
             return None
         try:
             shared = event_cause(shared)
@@ -772,7 +661,6 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
     response = None
     if observation:
         from cloud.agents.common.training.catalog import catalog_for
-        from cloud.agents.common.training.policy import training_event_candidates
         from cloud.agents.common.training.store import list_records
         from cloud.agents.common.training.service import load_runtime
         from cloud.cards.registry import get_registry
@@ -813,9 +701,6 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
                 sense['response_selection'] = response
                 sense['trigger_event'] = occurrence
                 candidates = response['candidates']
-            else:
-                candidates = training_event_candidates({**observation, 'event_id': event_id},
-                    records, catalog_for(card), facts, now=now)
         if candidates or response and response['matched']:
             seen.add(event_id)
             if len(seen) > 256:

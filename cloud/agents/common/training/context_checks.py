@@ -61,16 +61,17 @@ def teachings(monkeypatch, tmp_path):
                      {"transition_ids": [hello["id"]], "conditions": [
                          {"field": "body_state", "op": "eq", "value": "standing"}]}]
             situation = "用户想打个招呼时"
-        return {"steps": steps, "origins": ["user_delegated"], "situation": situation}
+        return {"steps": steps, "origins": ["user_delegated"]}
 
     def save(role, *, confirmed=True, definition_override=None):
         card = cards[role]
-        proposal = service.propose({"operation": "create", "unit_id": card["unit_id"],
-            "name": "阅读用紫色" if role == "lamp" else "先起身再招呼",
-            "effect_text": "沿用已确认的颜色" if role == "lamp" else "先站起来，再挥手打招呼",
-            "definition": definition_override or definition(role),
-            "expected_revision": 0, "capability_hash": catalog_for(card)["hash"]}, session)
-        return service.confirm(proposal["proposal_id"], 0, session) if confirmed else proposal
+        proposal = service.propose({"unit_id": card["unit_id"],
+            "behaviors": [{"key": "main", "operation": "create", "expected_revision": 0,
+                "name": "阅读用紫色" if role == "lamp" else "先起身再招呼",
+                "effect_text": "沿用已确认的颜色" if role == "lamp" else "先站起来，再挥手打招呼",
+                "definition": definition_override or definition(role)}],
+            "capability_hash": catalog_for(card)["hash"]}, session)
+        return service.confirm(proposal["proposal_id"], 0, session)['behaviors'][0] if confirmed else proposal
 
     def messages(role, session_id="new-session", current=None):
         run = current or GraphRun("run-" + session_id, session_id,
@@ -89,39 +90,37 @@ def teachings(monkeypatch, tmp_path):
 @pytest.mark.parametrize("role", ["lamp", "go2"])
 def test_new_session_sees_confirmed_teaching_and_current_state(teachings, role):
     proposal = teachings.save(role, confirmed=False)
-    assert teachings.messages(role)[1]["training"]["records"] == []
-    saved = service.confirm(proposal["proposal_id"], 0, teachings.session)
+    assert teachings.messages(role)[1]["training"]["behaviors"] == []
+    saved = service.confirm(proposal["proposal_id"], 0, teachings.session)["behaviors"][0]
     assert saved["loaded_revision"] is None  # Device ACK is not a prerequisite for model context.
     for session_id in ("new-session", "another-session"):
         messages, context = teachings.messages(role, session_id)
         training = context["training"]
         assert training["status"] == "ok"
-        record, = training["records"]
+        record, = training["behaviors"]
         assert record["teaching_id"] == saved["teaching_id"] and record["revision"] == 1
-        assert record["definition"] == saved["definition"]
+        assert 'definition' not in record and training['context_page']['detail'] == 'index'
         assert record["effect_text"] == saved["effect_text"]
         assert "apply_training" in messages[0].content
         assert "原会话的教学原话" not in str(messages)
         assert not {"history", "source_text", "proposals"}.intersection(record)
         if role == "lamp":
-            assert record["definition"]["steps"][0]["defaults"] == PURPLE
             assert context["lamp"][training["unit_id"]]["state"]["ism"] == "OFF"
         else:
             assert context["device_state"]["body_state"] == "lying"
-            assert record["definition"]["steps"][1]["conditions"][0]["value"] == "standing"
-            assert {edge["action"] for edge in training["transitions"]} == {"StandUp", "Hello"}
+            assert training['transitions'] == []
 
 
 @pytest.mark.parametrize("role", ["lamp", "go2"])
 def test_each_model_turn_refreshes_revision_disable_and_removal(teachings, role):
     saved = teachings.save(role)
     changed = store.commit(saved | {"name": "更新后的教导"}, expected_revision=1, proposal_id="updated")
-    record, = teachings.messages(role)[1]["training"]["records"]
+    record, = teachings.messages(role)[1]["training"]["behaviors"]
     assert record["revision"] == 2 and record["name"] == "更新后的教导"
     for status in ("disabled", "removed"):
         changed = store.commit(changed | {"desired_status": status},
                                expected_revision=changed["revision"], proposal_id=status)
-        assert teachings.messages(role)[1]["training"]["records"] == []
+        assert teachings.messages(role)[1]["training"]["behaviors"] == []
 
 
 @pytest.mark.parametrize("role", ["lamp", "go2"])
@@ -137,7 +136,7 @@ def test_incompatible_or_wrong_origin_rules_are_not_offered(teachings, role, cha
         changed["definition"]["origins"] = ["agent_autonomous"]
     store.commit(changed, expected_revision=1, proposal_id="incompatible")
     context = teachings.messages(role)[1]["training"]
-    assert context["records"] == [] and context["transitions"] == []
+    assert context["behaviors"] == [] and context["transitions"] == []
 
 
 def test_context_cannot_read_another_space_and_reports_storage_failure(teachings, monkeypatch):
@@ -150,7 +149,7 @@ def test_context_cannot_read_another_space_and_reports_storage_failure(teachings
 
     monkeypatch.setattr(store, "list_records", unreadable)
     assert decision_context(unit) == {
-        "unit_id": unit, "status": "unavailable", "records": [], "transitions": []}
+        "unit_id": unit, "status": "unavailable", "behaviors": [], "policies": [], "transitions": []}
 
 
 def test_semantic_lighting_tasks_can_apply_saved_teaching_without_editing_it():
@@ -185,7 +184,7 @@ async def test_new_session_selects_saved_reference_without_reconstructing_parame
             if self.calls > 1:
                 return AIMessage(content="已经按之前教的做好了。")
             data = next(message for message in messages if message.name == "context")
-            record, = json.loads(data.content.split("\n", 1)[1])["training"]["records"]
+            record, = json.loads(data.content.split("\n", 1)[1])["training"]["behaviors"]
             assert record["teaching_id"] == saved["teaching_id"]
             return AIMessage(content="", tool_calls=[{
                 "name": "apply_training", "id": "saved-behavior",

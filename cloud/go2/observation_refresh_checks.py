@@ -22,7 +22,7 @@ def stale_context(f):
     worker = f.adapter._target_listeners['书本']
     worker._presence = worker._visible_latched = True
     worker._frame_ts = time.time() - 6
-    return worker, replace(worker._context, trigger_ref='书本', trigger_revision=1,
+    return worker, replace(worker._context, response_policy_id=worker.signature[0][0], response_policy_revision=1,
         trigger_mode_epoch=worker._generation, training_run_id='original-run',
         goal_revision=events.get_goal_registry().current()['revision'],
         expires_at=int(time.time() + 60))

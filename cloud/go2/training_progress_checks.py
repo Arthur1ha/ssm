@@ -14,10 +14,10 @@ from cloud.go2.training_event_checks import bound_listener
 
 def training_facts(phase, *, observation=None, result=None):
     record = {'teaching_id': 'owner-sit', 'revision': 2, 'name': '看到主人就坐下',
-              'definition': {'trigger': {'event_id': 'vision.owner_recognized'}}}
+              'definition': {'reusable': True, 'trigger': None}}
     resolved = {'step_index': 0, 'transition_id': 'sit-from-standing'}
     return training_step_facts(record, resolved, run_id='appearance-one', phase=phase,
-                               observation=observation, result=result)
+                               observation=observation, observation_id='vision.owner_recognized', result=result)
 
 
 def test_observation_dispatch_receipt_keep_causal_identity_and_original_frame_time(monkeypatch):
@@ -94,17 +94,24 @@ async def test_actual_teaching_workflow_publishes_exact_phases_and_survives_disp
     assert adapter.last_result['result'] == 'ok'
     robot.send_command.assert_awaited_once_with('Hello')
     if display_available:
-        assert [item['fact_kind'] for item in published] == ['observation', 'call', 'result', 'result']
-        assert [item['sequence'] for item in published] == [0, 1, 2, 4]
+        selection, *behavior_facts = published
+        assert selection['result_kind'] == 'response_selection'
+        assert selection['response_policy_id'] == 'person-greeting'
+        assert [item['fact_kind'] for item in behavior_facts] == ['observation', 'call', 'result', 'result']
+        assert [item['sequence'] for item in behavior_facts] == [0, 1, 2, 4]
         assert published[-1]['public_result']['training_run_finished'] is True
         assert published[-1]['public_result']['step_count'] == published[-1]['public_result']['total_steps'] == 1
-        assert {item['observation_event_id'] for item in published} == {'fresh-appearance'}
-        assert {item['frame_id'] for item in published} == {17}
-        assert len({item['transition_id'] for item in published}) == 1
-        assert len({item['run_id'] for item in published}) == 1
+        assert {item['observation_event_id'] for item in behavior_facts} == {'fresh-appearance'}
+        assert {item['frame_id'] for item in behavior_facts} == {17}
+        assert len({item['transition_id'] for item in behavior_facts}) == 1
+        assert len({item['run_id'] for item in behavior_facts}) == 1
     await adapter.handle_event(event, context)
     assert robot.send_command.await_count == 1
-    assert len(published) == (4 if display_available else 0)
+    if display_available:
+        assert len([item for item in published if item['result_kind'] == 'training']) == 4
+        assert published[-1]['event_id'] == published[0]['event_id']
+    else:
+        assert published == []
 
 
 @pytest.mark.asyncio

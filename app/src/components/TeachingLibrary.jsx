@@ -19,7 +19,7 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
   },[menu]);
   const removeEntry=async(entry,navigation)=>{
     if(!canEdit || pending.current)return;
-    const key=entry.teaching_id || navigation.id || 'draft';
+    const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft';
     pending.current=true;setRemoving(key);setRemoveError('');
     try{
       const result=entry.teaching_id?await (onRemove || training.remove)(entry):await onRemoveDraft?.(navigation);
@@ -28,13 +28,15 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
     }catch(error){setRemoveError(error.message || '删除失败，请重试');}
     finally{pending.current=false;setRemoving(null);}
   };
-  const records=(training.records || []).filter(record=>record.desired_status!=='removed' && !record.board_parent_id)
+  const records=(training.records || []).filter(record=>record.desired_status!=='removed')
     .sort((a,b)=>(b.updated_at || b.created_at || 0)-(a.updated_at || a.created_at || 0)
       || a.teaching_id.localeCompare(b.teaching_id));
-  const proposal=(training.proposals || []).find(item=>item.proposal_id===target?.proposal_id && trainingProposalOpen(item));
-  const newProposal=proposal && !records.some(record=>record.teaching_id===proposal.teaching_id);
+  const bundle=(training.proposals || []).find(item=>item.proposal_id===target?.proposal_id && trainingProposalOpen(item));
+  const proposals=(bundle?.behaviors || []).filter(item=>item.operation!=='remove')
+    .map(item=>trainingProposalBehavior(bundle,(item.after || item.before).teaching_id));
+  const newProposals=proposals.filter(item=>!records.some(record=>record.teaching_id===item.teaching_id));
   const renderEntry=(entry,navigation,{selected=false,draft=false}={})=>{
-    const key=entry.teaching_id || navigation.id || 'draft',label=entry.name || '新的教导';
+    const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft',label=entry.name || '新的行为';
     const finishRename=()=>{
       if(renameActive.current!==key)return;
       renameActive.current=null;const next=name.trim();
@@ -77,16 +79,15 @@ function TeachingLibrary({training,canEdit=false,target,draftName,onNavigate,onR
       <button type="button" className={'teaching-library__entry teaching-library__base'+(!target?' is-selected':'')}
         aria-pressed={!target} onClick={()=>onNavigate({kind:'base'})}>基础状态机</button>
       <div className="teaching-library__list">
-        {[{label:'行为',records:records.filter(record=>record.definition?.reusable)},
-          {label:'已有教导',records:records.filter(record=>!record.definition?.reusable)}].filter(group=>group.records.length).map(group=><React.Fragment key={group.label}>
-        <span className="teaching-library__group-label">{group.label}</span>
-        {group.records.map(record=>{
-          const pending=proposal?.teaching_id===record.teaching_id,selected=target?.teaching_id===record.teaching_id || pending;
-          const navigation=pending?{kind:'proposal',id:proposal.proposal_id}:{kind:'record',id:record.teaching_id};
+        {!!records.length && <span className="teaching-library__group-label">行为</span>}
+        {records.map(record=>{
+          const proposal=proposals.find(item=>item.teaching_id===record.teaching_id);
+          const pending=!!proposal,selected=target?.teaching_id===record.teaching_id || pending && target?.behavior_id===record.teaching_id;
+          const navigation=pending?{kind:'proposal',id:proposal.proposal_id,behaviorId:record.teaching_id}:{kind:'record',id:record.teaching_id};
           return renderEntry({...record,name:selected && draftName?draftName:pending?proposal.after?.name:record.name},navigation,{selected});
-        })}</React.Fragment>)}
-        {newProposal && renderEntry({name:draftName || proposal.after?.name},
-          {kind:'proposal',id:proposal.proposal_id},{selected:true})}
+        })}
+        {newProposals.map(proposal=>renderEntry({name:target?.behavior_id===proposal.teaching_id?draftName || proposal.after?.name:proposal.after?.name},
+          {kind:'proposal',id:proposal.proposal_id,behaviorId:proposal.teaching_id},{selected:target?.behavior_id===proposal.teaching_id}))}
         {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:true,draft:true})}
       </div>
       {removeError && <p className="teaching-library__error" role="alert">{removeError}</p>}

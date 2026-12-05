@@ -58,25 +58,27 @@ def role_messages(instructions: str, user_input: str, *, context: dict | None = 
 
 def observed_tool_messages(steps: Iterable[dict], *, for_reply: bool = False) -> list[AnyMessage]:
     """Replay actual calls and receipts without turning them into user requests."""
-    messages: list[AnyMessage] = []
+    from cloud.agents.common.model_context import fit_tool_pairs
+    pairs = []
     for index, step in enumerate(steps):
         name = step.get("tool")
         if not name:
             continue
         call_id = step.get("tool_call_id") or step.get("step_id") or f"observed_{index}"
-        messages.append(AIMessage(content="", tool_calls=[{
+        call = AIMessage(content="", tool_calls=[{
             "id": call_id, "name": name,
             "args": {**(step.get("params") or {}),
                      **({"final": step["final"]} if "final" in step else {})},
-        }]))
+        }])
         result = step.get("result") or {"result": "unknown"}
         if for_reply and name == "list_training":
             # Capability declarations help author tools, not describe a result.
             # Keep the actual query records/status without replaying the catalog.
             result = {key: value for key, value in result.items() if key != "catalog"}
-        messages.append(ToolMessage(tool_call_id=call_id, name=name, content=json.dumps(
-            result, ensure_ascii=False, default=str)))
-    return messages
+        receipt = ToolMessage(tool_call_id=call_id, name=name, content=json.dumps(
+            result, ensure_ascii=False, default=str))
+        pairs.append((step, call, receipt))
+    return fit_tool_pairs(pairs)
 
 
 def reply_messages(instructions: str, run, *, context: dict | None = None) -> list[AnyMessage]:
@@ -93,4 +95,5 @@ def reply_messages(instructions: str, run, *, context: dict | None = None) -> li
     messages = with_dialogue(messages, messages_from_dict(
         getattr(run, "dialogue_history", [])), run.run_id)
     messages.extend(observed_tool_messages(run.steps, for_reply=True))
-    return messages
+    from cloud.agents.common.model_context import prepare_messages
+    return prepare_messages(messages, run_id=run.run_id)

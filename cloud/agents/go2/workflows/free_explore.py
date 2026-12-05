@@ -11,6 +11,8 @@ import time
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from cloud.agents.common.model_context import compact_data, prepare_messages
 from pydantic import BaseModel, ConfigDict, Field
 
 from langgraph.graph import END, START, StateGraph
@@ -172,7 +174,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                         and activity.get("activity_id") == event.get("activity_id")):
                     try:
                         raw = await model.with_structured_output(
-                            ActivityDecision, method="function_calling").ainvoke([
+                            ActivityDecision, method="function_calling").ainvoke(prepare_messages([
                             SystemMessage(content=(
                                 "你是 Go2 的自主任务仲裁器。依据可信活动原话、当前事实和人格，"
                                 "选择此刻需要的下一步：observe 只观察当前位置、不转身或移动；"
@@ -189,10 +191,10 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                                 "activity_request": state.get("activity_request") or {},
                                 "event": event,
                                 "space": state.get("space_summary"),
-                                "last_result": state.get("last_tool_result"),
+                                "last_result": compact_data(state.get("last_tool_result")),
                                 "profile": profile,
                             }, ensure_ascii=False, default=str)),
-                        ])
+                        ], tools=[convert_to_openai_tool(ActivityDecision)]))
                         decision = ActivityDecision.model_validate(raw)
                         action, reason = decision.action, decision.reason
                     except Exception as exc:
@@ -206,46 +208,10 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                         "decision_reason": reason, "next_action": action,
                         "profile_revision": profile["revision"]}
             if event.get("kind") == "training_event":
-                candidates = event.get('candidates') or [event]
-                selected_id = candidates[0].get('teaching_id') if len(candidates) == 1 else None
-                choice, reason = 'accept', 'enabled_teaching'
-                if len(candidates) > 1 or candidates[0].get('situation'):
-                    choice, reason = 'defer', 'situation_unconfirmed'
-                    if model is not None:
-                        try:
-                            raw = await model.with_structured_output(
-                                EventDecision, method='function_calling').ainvoke([
-                                    SystemMessage(content=(
-                                        '从已保存的教导候选中选择当前适用的一条。'
-                                        '情境由用户自由描述，按语义理解，不要求预定义场景或特定句式。'
-                                        '用户明确表达的当前情境即可作为事实，不要求另有传感器识别。'
-                                        '已有事实支持时选择 accept，不符时 decline，缺少事实时 defer。'
-                                        '有多个候选时必须返回其中一个 teaching_id；无法唯一选择时 defer。'
-                                        '教导原话描述未来要求，不证明条件现在已经发生。'
-                                        '只判断适用性，不改动绑定动作或参数。')),
-                                    HumanMessage(content=json.dumps({
-                                        'teachings': candidates,
-                                        'observation': event.get('observation'),
-                                        'space': state.get('space_summary'),
-                                        'device': state.get('device_state'),
-                                    }, ensure_ascii=False, default=str)),
-                                ])
-                            decision = EventDecision.model_validate(raw)
-                            if decision.choice in {'accept', 'decline', 'defer'}:
-                                choice, reason = decision.choice, decision.reason[:200]
-                                selected_id = decision.teaching_id or selected_id
-                                if choice == 'accept' and selected_id not in {
-                                        candidate.get('teaching_id') for candidate in candidates}:
-                                    choice, reason = 'defer', 'teaching_selection_unconfirmed'
-                        except Exception:
-                            reason = 'situation_judgment_unavailable'
+                # An old event cannot resurrect the retired event-bound teaching path.
                 return {"should_explore": False, "should_social": False,
-                        "event_decision": choice, "decision_reason": reason,
-                        "selected_teaching_id": selected_id if choice == 'accept' else None,
-                        "current_goal": {"kind": "teaching", "event_id": event.get("event_id"),
-                                         "deadline": event.get("deadline")},
-                        "task_stage": "accepted" if choice == 'accept' else 'blocked',
-                        "next_action": "execute_teaching" if choice == 'accept' else 'none'}
+                        "event_decision": "decline", "selected_teaching_id": None,
+                        "decision_reason": "response_policy_required", "next_action": "none"}
             if event.get("kind") == "peer_message":
                 if model is None:
                     return {"should_explore": False, "event_decision": "defer",
@@ -254,7 +220,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                 decision_error = ""
                 try:
                     raw = await model.with_structured_output(
-                        EventDecision, method="function_calling").ainvoke([
+                        EventDecision, method="function_calling").ainvoke(prepare_messages([
                         SystemMessage(content=f"你是 {role_name} 的自主任务仲裁器。判断是否接受当前协作提议，"
                                       "可拒绝或延后。玩法邀请只包含提议，接受不证明已完成。"
                                       "游戏规则与策略从本次 game 元数据读取，结合自己的 traits 与当前上下文判断。"
@@ -275,10 +241,10 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                             "game": event.get("game"),
                             "space": state.get("space_summary", "")[:1500],
                             "goal": state.get("current_goal"),
-                            "last_result": state.get("last_tool_result"),
+                            "last_result": compact_data(state.get("last_tool_result")),
                             "profile": profile,
                         })),
-                    ])
+                    ], tools=[convert_to_openai_tool(EventDecision)]))
                     decision = EventDecision.model_validate(raw)
                     choice = decision.choice
                 except Exception as exc:

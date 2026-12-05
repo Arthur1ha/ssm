@@ -304,7 +304,7 @@ def public_process_facts(value: dict) -> dict:
 
 def training_step_facts(record: dict, resolved: dict, *, run_id: str,
                         phase: str, result: dict | None = None,
-                        observation: dict | None = None) -> dict:
+                        observation: dict | None = None, observation_id: str | None = None) -> dict:
     """Link a saved behavior's observation, dispatch and receipt without inferring posture.
 
     The observation is attached by the trusted listener, never by a model or
@@ -345,10 +345,11 @@ def training_step_facts(record: dict, resolved: dict, *, run_id: str,
             facts['source_event_id'] = 'evt_' + uuid.uuid5(uuid.NAMESPACE_URL, identity).hex
             facts['step_id'] = f'{run_id}:{graph_transition}:{visit}:{index}'
             facts['sequence'] = visit * 1000 + sequence
-    trigger = (record.get("definition") or {}).get("trigger") or {}
     observed = observation if isinstance(observation, dict) else {}
     ts = observed.get("ts")
-    observation_kind = trigger.get('event_id') or (observed.get('id') if graph_run and graph_transition else None)
+    # A pure behavior has no external trigger; its trusted execution context
+    # supplies the expected type. Internal graph events retain their own type.
+    observation_kind = observation_id or (observed.get('id') if graph_run and graph_transition else None)
     if (observation_kind and observed.get("id") == observation_kind
             and isinstance(observed.get("event_id"), str) and observed["event_id"]
             and type(ts) in (int, float) and math.isfinite(ts) and ts >= 0):

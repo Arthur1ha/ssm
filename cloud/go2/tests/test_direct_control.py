@@ -38,7 +38,7 @@ async def test_native_action_and_life_controls_never_build_or_read_teachings(dev
 
 
 @pytest.mark.asyncio
-async def test_language_action_keeps_teaching_guard_while_native_action_is_explicit(device, monkeypatch):
+async def test_explicit_behavior_keeps_conditions_without_a_global_action_guard(device, monkeypatch):
     from cloud.agents.common.training import service, store
     from cloud.agents.common.training.check_fixtures import person_greeting_fixture
     from cloud.go2.router import CommandRequest, go2_command
@@ -56,11 +56,17 @@ async def test_language_action_keeps_teaching_guard_while_native_action_is_expli
     direct = await go2_command(CommandRequest(cmd='Hello'), user)
     assert direct['result'] == 'accepted'
     load.assert_not_called()
-    language = await execute_tool('go2_sport', {'cmd': 'Hello'}, context=user)
+    selected = replace(user, training_ref=record['teaching_id'], training_revision=record['revision'],
+                       training_step_index=0)
+    language = await execute_tool('go2_sport', {'cmd': 'Hello'}, context=selected)
     assert language['result'] == 'blocked'
     assert {'code': 'condition_unknown', 'field': 'requester_is_owner'} in language['reasons']
     load.assert_called_once()
     device[0].send_command.assert_awaited_once()
+    from cloud.go2.card import _build_go2_card
+    unselected = service.evaluate_execution(_build_go2_card(), device[0].state_snapshot(), 'Hello', {},
+        user, [record], lambda *_a: (True, None))
+    assert unselected['allowed'] is True and unselected['training_refs'] == []
 
 
 @pytest.mark.asyncio

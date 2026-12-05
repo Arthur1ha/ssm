@@ -69,7 +69,8 @@ async def test_native_tools_carry_usage_and_parameters(role, tmp_path, monkeypat
     proposal = tools["propose_training"]
     assert "list_training" in proposal["description"]
     assert "situation" in proposal["description"]
-    assert "definition" in proposal["parameters"]["properties"]
+    assert {"behaviors", "policies"} <= proposal["parameters"]["properties"].keys()
+    assert "definition" not in proposal["parameters"]["properties"]
     if role == "go2":
         move = tools["go2_move"]
         assert "distance_m" in move["parameters"]["properties"]

@@ -1,5 +1,7 @@
 """Go2 autonomous arbitration and social workflow contracts."""
 
+import time
+
 import pytest
 
 from cloud.agents.common.effects import FileEffectLedger
@@ -28,11 +30,20 @@ class StructuredModel:
 
 
 @pytest.mark.asyncio
-async def test_enabled_teaching_preempts_exploration_without_model():
+async def test_fixed_response_preempts_exploration_without_model(monkeypatch, tmp_path):
+    for key in ('SSM_EFFECT_LEDGER_DIR', 'SSM_USER_GOALS_DIR', 'SPACE_DATA_DIR'):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    monkeypatch.setattr('cloud.api.intents.publish_agent_event', lambda *_a, **_k: {})
+    now = time.time()
+    occurrence = {'id': 'vision.person_presence', 'event_id': 'owner-1',
+                  'ts': now, 'deadline': now + 5, 'values': {'detected': True}, 'goal_revision': 0}
+    response = {'matched': True, 'policy': {'policy_id': 'greeting', 'revision': 1,
+                 'definition': {'mode': 'fixed'}},
+                'candidates': [{'teaching_id': 'teach-current', 'revision': 1}]}
     graph = build_motivation_graph(profile_loader=lambda: PROFILE)
     result = await graph.ainvoke({"connected": True, "curiosity": 100,
-        "pending_event": {"kind": "training_event", "event_id": "owner-1",
-                          "candidates": [{"teaching_id": "teach-current"}]}})
+        "pending_event": {"kind": "response_policy_event", "event_id": "owner-1",
+                          "response": response, "observation": occurrence}})
     assert result["event_decision"] == "accept"
     assert result["should_explore"] is False
     assert result["selected_teaching_id"] == "teach-current"

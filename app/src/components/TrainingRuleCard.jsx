@@ -3,11 +3,11 @@ function TrainingParameterInput({field,value,onChange}) {
   const schema=field.schema;
   const numeric=['integer','number'].includes(schema.type);
   const choices=schema.enum?.map(choice=>trainingValueText(choice,schema));
-  const placeholder=field.path==='cooldown_s' ? '清空为无间隔' : choices ? `例如：${choices.slice(0,3).join('、')}` : schema.type==='boolean' ? '是 / 否'
+  const placeholder=choices ? `例如：${choices.slice(0,3).join('、')}` : schema.type==='boolean' ? '是 / 否'
     : numeric && (schema.minimum!=null || schema.maximum!=null) ? `${schema.minimum ?? '不限'}–${schema.maximum ?? '不限'}` : undefined;
   return <input {...ssmInputAttributes[numeric ? schema.type==='integer' ? 'numeric' : 'decimal' : 'text']}
     aria-label={field.label.endsWith('参数') ? field.label : `${field.label}参数`} value={value} onChange={event=>onChange(event.target.value)}
-    type="text" required={field.path!=='cooldown_s'}
+    type="text" required
     minLength={schema.type==='string' && !schema.enum ? schema.minLength : undefined}
     maxLength={schema.type==='string' && !schema.enum ? schema.maxLength : undefined} placeholder={placeholder}/>;
 }
@@ -50,7 +50,7 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
   const stale=base && (unconfirmed || live.revision!==base.revision || live.capability_hash!==base.capability_hash
     || catalog?.hash && base.capability_hash && catalog.hash!==base.capability_hash);
   const fields=trainingRuleView(live,catalog).flatMap(group=>group.fields);
-  const editable=onSave && !unconfirmed && fields.some(field=>field.editable);
+  const editable=onSave && !live.definition?.graph && !unconfirmed && fields.some(field=>field.editable);
   const begin=()=>{
     editCatalog.current=catalog;
     setBase(live);setError('');setSuccess('');
@@ -58,7 +58,7 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
   };
   let dirty=false;
   if (base) {
-    try {const p=trainingParameterPatch(base,editCatalog.current,values);dirty=!!(p.steps.length || Object.keys(p.event_params).length || 'emotion' in p || 'cooldown_s' in p || 'event_target' in p);}
+    try {const p=trainingParameterPatch(base,editCatalog.current,values);dirty=!!p.steps.length;}
     catch (_) {dirty=true;}
   }
   const execute=async (callback,action='save')=>{
@@ -99,7 +99,7 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
         <TrainingRuleContent record={base || live} catalog={base ? editCatalog.current : catalog}
           values={base ? values : undefined} onChange={(path,value)=>setValues(old=>({...old,[path]:value}))}/></fieldset>
       {unconfirmed && <p className="training-inspector__notice">设备能力已变化，需要重新确认事件。</p>}
-      {(error || stale) && <p className="training-error" role="alert">{stale ? '事件已更新，请重新载入后再修改' : error}</p>}
+      {(error || stale) && <p className="training-error" role="alert">{stale ? '行为已更新，请重新载入后再修改' : error}</p>}
       {base && <div className="training-parameter-actions">
         <button type="button" className="btn" disabled={busy} onClick={()=>{setBase(null);setError('');}}>{stale ? '重新载入' : '取消'}</button>
         <button type="submit" className={`btn${dirty ? ' btn--accent' : ''}`} aria-busy={busy} disabled={busy || stale || !dirty || !editable}>{pendingAction==='save' && <span className="training-save-spinner" aria-hidden="true"/>}{pendingAction==='save' ? '保存中…' : '保存'}</button>

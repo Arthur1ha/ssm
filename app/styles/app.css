@@ -846,6 +846,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .training-event-locate { position: absolute; top: 9px; right: 8px; display: grid; place-items: center; width: 32px; height: 32px; padding: 7px; margin: 0; border: 0; border-radius: 5px; background: transparent; color: var(--color-rule); cursor: pointer; }
 .training-event-locate:hover { background: var(--color-rule-surface); }
 .training-event-locate:focus-visible { outline: 2px solid var(--color-rule); outline-offset: 2px; }
+.training-bundle-object + .training-bundle-object { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-border); }
+.training-bundle-object .training-event-locate { position: static; display: inline-flex; width: auto; height: auto; margin-top: 6px; padding: 4px 0; font-size: var(--text-caption); }
+.training-bundle-object .training-rule-group ul { margin: 6px 0 0; padding-left: 18px; }
 @media (pointer: coarse) {
   .training-event-locate { top: 3px; right: 4px; width: 44px; height: 44px; padding: 13px; }
 }

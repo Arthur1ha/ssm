@@ -76,15 +76,15 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const behaviorDraftRef = useRef(null);
   const openWorkspace = navigation => {
     const selected=navigation.kind==='record' ? training.records.find(item=>item.teaching_id===navigation.id)
-      : navigation.kind==='proposal' ? training.proposals.find(item=>item.proposal_id===navigation.id) : null;
+      : navigation.kind==='proposal' ? trainingProposalBehavior(training.proposals.find(item=>item.proposal_id===navigation.id),navigation.behaviorId) : null;
     const transitionId=trainingTransitionIds(selected)[0];
     setWorkspaceTarget(navigation.kind==='record' ? {teaching_id:navigation.id}
-      : navigation.kind==='proposal' ? {proposal_id:navigation.id} : navigation.kind==='new' ? {draft:true} : null);
+      : navigation.kind==='proposal' && selected ? {proposal_id:navigation.id,behavior_id:selected.teaching_id} : navigation.kind==='new' ? {draft:true} : null);
     setWorkspaceRequest({kind:navigation.kind,...(navigation.discard?{discard:true}:{}),
       ...(navigation.reusable?{reusable:true}:{}),
       ...(navigation.name?{name:navigation.name}:{}),request:++navigationSequence.current});
     setTrainingSelection(transitionId ? {unit_id:unitId,transition_id:transitionId,
-      ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id}),
+      ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id,teaching_id:selected.teaching_id}),
       summaryText:selected.name || selected.after?.name || '请直接输入新的要求。'} : null);
     setCurrentDraftName(navigation.name || selected?.name || selected?.after?.name || '新的教导');
     setPendingNavigation(null);
@@ -100,12 +100,13 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     behaviorDraftRef.current=null;
   }, [training.resetVersion,unitId]);
   useEffect(() => {
-    if (training.proposal?.proposal_id) setWorkspaceTarget({proposal_id:training.proposal.proposal_id});
+    const behavior=trainingProposalBehavior(training.proposal);
+    if(behavior)setWorkspaceTarget({proposal_id:behavior.proposal_id,behavior_id:behavior.teaching_id});
   }, [training.proposal?.proposal_id]);
   const locateTrainingTransition = location => {
     if (!location?.id || location.unit_id && location.unit_id!==unitId) return;
     if (location.proposal_id || location.teaching_id) navigateWorkspace({
-      kind:location.proposal_id?'proposal':'record',id:location.proposal_id || location.teaching_id});
+      kind:location.proposal_id?'proposal':'record',id:location.proposal_id || location.teaching_id,behaviorId:location.teaching_id});
   };
   useEffect(() => {
     locateTrainingTransition(trainingLocation);
@@ -503,7 +504,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const renameTeaching=(navigation,name)=>{
     const current=navigation.kind==='new'?workspaceTarget?.draft
       :navigation.kind==='record'?workspaceTarget?.teaching_id===navigation.id
-      :workspaceTarget?.proposal_id===navigation.id;
+      :workspaceTarget?.proposal_id===navigation.id && (!navigation.behaviorId || workspaceTarget.behavior_id===navigation.behaviorId);
     if(current)setWorkspaceRequest({kind:'rename',name,request:++navigationSequence.current});
     else navigateWorkspace({...navigation,name});
   };
@@ -543,7 +544,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     const selection = selectedRule && Object.fromEntries(Object.entries(selectedRule).filter(([key]) => key !== 'summaryText'));
     const params = { message: answerText, ...(selection ? {selection} : {}), ...(unitId === 'go2' ? { task_id: runId } : { run_id: runId }) };
     if (editingDraft) {
-      params.behavior_draft={definition:draft.definition,capability_hash:training.catalog.hash,
+      params.behavior_draft={definition:BehaviorDraft.authorDefinition(draft.definition),capability_hash:training.catalog.hash,
         ...(draft.layout ? {layout:draft.layout} : {}),
         ...(draft.name ? {name:draft.name} : {})};
     }
@@ -621,7 +622,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const isGo2 = unitId === 'go2' || card?.device_id === 'go2'; // dedicated asset settings only
   const isLamp = (card?.skills || []).some(skill => skill.id === 'adjust_lighting');
   const targetedProposal=workspaceTarget?.proposal_id
-    ? training.proposals.find(item=>item.proposal_id===workspaceTarget.proposal_id && item.unit_id===unitId) || null : null;
+    ? trainingProposalBehavior(training.proposals.find(item=>item.proposal_id===workspaceTarget.proposal_id && item.unit_id===unitId),workspaceTarget.behavior_id) : null;
   const confirmedTargetId=targetedProposal?.confirmed ? targetedProposal.teaching_id : null;
   const workspaceProposal=targetedProposal?.confirmed ? null : targetedProposal;
   const workspaceRecord=training.records.find(item=>item.teaching_id===(workspaceTarget?.teaching_id || confirmedTargetId)
@@ -726,7 +727,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             onSelection={selection=>setTrainingSelection(previous=>{
               const next=selection?.id ? {
               unit_id:unitId,transition_id:selection.id,
-              ...(selection.teaching_id && !selection.proposal_id ? {teaching_id:selection.teaching_id} : {}),
+              ...(selection.teaching_id ? {teaching_id:selection.teaching_id} : {}),
               ...(selection.proposal_id ? {proposal_id:selection.proposal_id} : {}),
               } : null;
               return ['unit_id','transition_id','teaching_id','proposal_id'].every(key=>previous?.[key]===next?.[key])
