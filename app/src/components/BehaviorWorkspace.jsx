@@ -521,7 +521,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           const id=uid('edge');
           const destination=endNodeFor(previous,first.state_field,B.endState(first),source),via=[];
           previous.edges.push({id,source:source.id,target:destination.id,via,name:action.label,base:false,dirty:true,
-            definition:B.definitionFor([B.compatibleStep(action,{field:first.state_field,value:first.src},action.params)],{event_id:event.id,where:B.copy(event.params || B.eventDefaults(event))})});
+            definition:B.definitionFor([B.compatibleStep(action,null,action.params)],{event_id:event.id,where:B.copy(event.params || B.eventDefaults(event))})});
           previous.materials=previous.materials.filter(row=>row.id!==loose.id && row.id!==material.material_id);
           setSelected(id);return previous;
         });
