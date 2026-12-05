@@ -73,6 +73,47 @@ const graphDefinition={...definition,steps:[],graph:{entry:'one',terminals:['two
 assert.deepEqual(JSON.parse(JSON.stringify(context.BehaviorDraft.authorDefinition(graphDefinition))).graph.transitions[0].trigger,
   policy.definition.trigger,'Internal graph events remain part of the behavior');
 
+// Follow executable references rather than names, list order or explanatory prose.
+const relationMarkup=render(bundle([behavior,waving],[intelligent]));
+assert(relationMarkup.indexOf('data-training-policy="smart"')<relationMarkup.indexOf('data-training-behavior="dance"'),
+  'A response contains its behavior choices rather than following a disconnected behavior list');
+assert.equal((relationMarkup.match(/data-training-behavior="dance"/g) || []).length,1,
+  'A linked behavior is not repeated as a second standalone object');
+assert(relationMarkup.includes('新建')&&cMarkup.includes('引用已有'),'Creation and reuse have distinct meanings');
+const sameName={...waving,name:'跳舞',effect_text:'这段说明不能作为执行事实'};
+const missingVersion={...policy,definition:{...policy.definition,candidates:[{teaching_id:'dance',revision:9,conditions:[],situation:''}]}};
+const missingMarkup=render(bundle([],[missingVersion]),[behavior,sameName]);
+assert(missingMarkup.includes('行为详情待同步')&&!missingMarkup.includes('舞蹈1'),
+  'An unavailable exact revision must not borrow a differently versioned or similarly named definition');
+assert(!render(bundle([sameName],[])).includes(sameName.effect_text),'Model-authored effect text cannot replace executable details');
+catalog.state_fields={requester_is_owner:{type:'boolean'},body_state:{label:'身体',labels:{standing:'站立',sitting:'坐下'}}};
+catalog.transitions[0].state_field='body_state';
+catalog.presentation.parameters={Dance1:{count:'次数'}};
+catalog.transitions[0].params_schema={type:'object',properties:{count:{type:'integer',title:'次数'}}};
+const guarded={...behavior,definition:{...definition,steps:[{...definition.steps[0],defaults:{count:2},
+  conditions:[{field:'requester_is_owner',op:'eq',value:true}],goal_state:'standing'}]}};
+const conditional={...policy,definition:{...policy.definition,mode:'conditions',candidates:[{
+  teaching_id:'dance',revision:1,conditions:[{field:'body_state',op:'eq',value:'sitting'}],situation:''}]}};
+const guardedMarkup=render(bundle([guarded],[conditional]));
+for(const text of ['按条件选择','身体为坐下','请求者是主人','次数 2','已经站立时跳过'])
+  assert(guardedMarkup.includes(text),'Confirmation preserves branch and action semantics: '+text);
+const graph={...behavior,teaching_id:'routine',name:'阶段互动',definition:{...definition,steps:[],graph:{
+  entry:'ready',terminals:[],nodes:[{id:'ready',field:'body_state',value:'standing'},{id:'seated',field:'body_state',value:'sitting'}],
+  transitions:[{id:'wait',source:'ready',target:'seated',trigger:policy.definition.trigger,
+    conditions:[{field:'requester_is_owner',op:'eq',value:true}],steps:guarded.definition.steps},
+  {id:'continue',source:'seated',target:'ready',trigger:null,conditions:[],steps:definition.steps}]}}};
+const graphMarkup=render(bundle([graph],[]));
+for(const text of ['从站立开始','持续等待内部事件','查看内部流程','等待：灯照明变为闪烁','条件：请求者是主人','到达后继续','次数 2'])
+  assert(graphMarkup.includes(text),'Internal graph semantics remain inside their parent behavior: '+text);
+assert(!graphMarkup.includes('响应策略：'),'An internal event is not presented as another external subscription');
+const removed=bundle([behavior],[policy]);
+removed.behaviors[0].operation='remove';removed.policies[0].operation='remove';
+const removedMarkup=render(removed);
+assert(removedMarkup.includes('删除行为：跳舞')&&removedMarkup.includes('删除响应策略：灯闪烁时跳舞'),
+  'Response grouping cannot hide separately removed objects');
+assert(render(bundle([],[{...policy,desired_status:'disabled'}]),[behavior]).includes('保存后保持停用'),
+  'A disabled response must not look active in its confirmation');
+
 async function hookCheck(){
   const cells=[];let cursor=0,writes=[],live=b,stored=[behavior],receiptOverride=null;
   const hooks={useState(initial){const at=cursor++;if(!(at in cells))cells[at]=typeof initial==='function'?initial():initial;

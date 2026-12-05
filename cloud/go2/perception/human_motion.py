@@ -13,6 +13,7 @@ GESTURES = ('Closed_Fist', 'Open_Palm', 'Pointing_Up', 'Thumb_Down',
 POSTURES = ('standing', 'crouching', 'one_hand_raised', 'both_hands_raised', 'arms_extended')
 BODY_ACTIONS = (*POSTURES, 'crouch_to_stand')
 MOTION_EVENTS = ('vision.hand_gesture', 'vision.body_posture')
+MIN_MOTION_CONFIDENCE = .5
 
 
 def _point(landmarks, index, aspect):
@@ -24,7 +25,8 @@ def _point(landmarks, index, aspect):
     visibility, presence = get('visibility', 1.), get('presence', 1.)
     if (any(type(v) not in (int, float) or not math.isfinite(v)
             for v in (x, y, visibility, presence))
-            or visibility < .65 or presence < .5 or not 0 <= x <= 1 or not 0 <= y <= 1):
+            or visibility < MIN_MOTION_CONFIDENCE or presence < MIN_MOTION_CONFIDENCE
+            or not 0 <= x <= 1 or not 0 <= y <= 1):
         return None
     return x * aspect, y
 
@@ -49,12 +51,12 @@ def _world_point(landmarks, index):
     point = tuple(get(axis) for axis in ('x', 'y', 'z'))
     confidence = (get('visibility', 1.), get('presence', 1.))
     if (any(type(v) not in (int, float) or not math.isfinite(v) for v in (*point, *confidence))
-            or confidence[0] < .65 or confidence[1] < .5):
+            or any(value < MIN_MOTION_CONFIDENCE for value in confidence)):
         return None
     return point
 
 
-def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None):
+def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None, diagnostics=None):
     """Independent body/arm dimensions; missing evidence remains unknown.
 
     Prefer model-space knee angles: frontal knee flexion can disappear in the
@@ -62,10 +64,14 @@ def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None):
     supplied but incomplete world pose is unknown, never a straight-leg fallback.
     """
     result = {'body': None, 'arms': None, 'postures': [], 'anchor': None}
+    quality = diagnostics if diagnostics is not None else {}
+    quality.update(body_reason='invalid_geometry', arms_reason='invalid_geometry')
     if type(aspect_ratio) not in (int, float) or not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         return result
     p = {i: _point(landmarks, i, aspect_ratio) for i in (11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)}
+    quality['unusable_image_joints'] = [i for i, point in p.items() if point is None]
     if not all(p[i] is not None for i in (11, 12)):
+        quality.update(body_reason='shoulders_unobservable', arms_reason='shoulders_unobservable')
         return result
     shoulders = tuple((p[11][j] + p[12][j]) / 2 for j in (0, 1))
     hips = (tuple((p[23][j] + p[24][j]) / 2 for j in (0, 1))
@@ -75,6 +81,7 @@ def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None):
     if torso < .04 or hips and hips[1] <= shoulders[1] + .2 * torso:
         return result
     result['anchor'] = (shoulders[0] / aspect_ratio, shoulders[1], torso)
+    quality.update(body_reason='leg_joints_unobservable', arms_reason='arm_joints_unobservable')
     if all(p[i] is not None for i in (13, 14, 15, 16)):
         raised = [p[w][1] < p[s][1] - .25 * torso and p[e][1] < p[s][1] + .3 * torso
                   for s, e, w in ((11, 13, 15), (12, 14, 16))]
@@ -90,18 +97,28 @@ def classify_posture(landmarks, *, aspect_ratio=1., world_landmarks=None):
                            and (_angle(p[s], p[e], p[w]) or 0) >= 150
                            for s, e, w in ((11, 13, 15), (12, 14, 16)))
             result['arms'] = 'arms_extended' if extended else 'neutral' if all(lowered) else None
+        quality['arms_reason'] = 'classified' if result['arms'] else 'arm_geometry_unclassified'
     if hips is not None and all(p[i] is not None for i in (25, 26, 27, 28)):
         legs = p if world_landmarks is None else {i: _world_point(world_landmarks, i)
                                                   for i in (23, 24, 25, 26, 27, 28)}
+        quality['unusable_world_joints'] = ([i for i, point in legs.items() if point is None]
+                                             if world_landmarks is not None else [])
+        quality['body_reason'] = 'world_joints_unobservable'
         angles = ([_angle(legs[h], legs[k], legs[a]) for h, k, a in ((23, 25, 27), (24, 26, 28))]
                   if all(legs[i] is not None for i in (23, 24, 25, 26, 27, 28)) else [])
         if angles and all(angle is not None for angle in angles):
+            quality['knee_angles_deg'] = [round(angle, 1) for angle in angles]
+            quality['body_reason'] = 'leg_geometry_unclassified'
             if (all(angle >= 155 for angle in angles)
                     and all(p[h][1] < p[k][1] < p[a][1] for h, k, a in ((23, 25, 27), (24, 26, 28)))):
                 result['body'] = 'standing'
-            elif (all(45 <= angle <= 135 for angle in angles)
+            # Deep crouches can have knee angles below 45 degrees. Keep
+            # degenerate geometry unknown, without discarding deeper flexion.
+            elif (all(0 < angle <= 135 for angle in angles)
                   and all(p[k][1] < p[a][1] for k, a in ((25, 27), (26, 28)))):
                 result['body'] = 'crouching'
+            if result['body']:
+                quality['body_reason'] = 'classified'
     result['postures'] = [value for value in (result['body'], result['arms']) if value in POSTURES]
     return result
 

@@ -304,6 +304,10 @@
 .behavior-notice--error { color: var(--color-danger); }
 .behavior-notice button, .behavior-incoming button { padding: 3px 6px; border: 0; background: transparent; color: var(--behavior-action); font-size: var(--text-caption, 12px); white-space: nowrap; }
 .behavior-incoming { border-bottom: 1px solid var(--color-rule-border); background: var(--color-rule-surface); flex-wrap: wrap; }
+.behavior-reference-usage { flex: 0 0 auto; max-height: 112px; overflow-y: auto; padding: 8px var(--page-content-padding,16px); border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); font: var(--text-caption,12px)/1.6 var(--font-sans); }
+.behavior-reference-usage > div { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 3px; }
+.behavior-reference-usage button { border: 0; padding: 1px 0; background: transparent; color: var(--behavior-action); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.behavior-reference-usage button:focus-visible { outline: 2px solid var(--behavior-action); outline-offset: 2px; }
 .behavior-board__footer { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 34px; padding: 4px var(--device-content-padding, 16px) 7px; border-bottom: 1px solid var(--color-border); }
 .behavior-name { flex: 1 1 120px; min-width: 100px; max-width: 280px; padding: 5px 7px; border: 1px solid var(--color-border-strong); border-radius: 5px; background: var(--color-surface-1); color: var(--color-text); font-size: var(--text-body); }
 .behavior-text-button { padding: 4px 0; border: 0; background: transparent; color: var(--color-text-dim); font-size: var(--text-caption, 12px) !important; white-space: nowrap; }

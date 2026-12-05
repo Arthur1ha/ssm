@@ -849,6 +849,23 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .training-bundle-object + .training-bundle-object { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-border); }
 .training-bundle-object .training-event-locate { position: static; display: inline-flex; width: auto; height: auto; margin-top: 6px; padding: 4px 0; font-size: var(--text-caption); }
 .training-bundle-object .training-rule-group ul { margin: 6px 0 0; padding-left: 18px; }
+.training-policy-flow { margin-top: 8px; min-width: 0; }
+.training-policy-flow__event { display: flex; align-items: baseline; gap: 7px; margin: 0; overflow-wrap: anywhere; }
+.training-policy-flow__event > span { flex-shrink: 0; color: var(--color-text-muted); font-size: var(--text-caption); }
+.training-policy-flow__event > strong { min-width: 0; font: inherit; color: var(--color-text); }
+.training-policy-flow__selection { display: flex; align-items: center; gap: 8px; margin: 5px 0; color: var(--color-text-muted); font-size: var(--text-caption); }
+.training-policy-flow__selection > span { color: var(--color-rule); }
+.training-policy-flow__candidates { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
+.training-policy-flow__candidate { min-width: 0; padding: 8px 10px; border-left: 2px solid var(--color-rule-border); background: var(--color-surface-0); overflow-wrap: anywhere; }
+.training-behavior-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 8px; }
+.training-behavior-heading > span { color: var(--color-text-muted); font-size: var(--text-caption); }
+.training-bundle-object .training-rule-group__description { margin: 5px 0 0; color: var(--color-text-dim); font-size: var(--text-caption); overflow-wrap: anywhere; }
+.training-behavior-graph { margin-top: 7px; color: var(--color-text-dim); font-size: var(--text-caption); }
+.training-behavior-graph > summary { cursor: pointer; color: var(--color-rule); }
+.training-behavior-graph > summary:focus-visible { outline: 2px solid var(--color-rule); outline-offset: 3px; }
+.training-behavior-graph > ul { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.training-behavior-graph > ul > li { padding-top: 7px; border-top: 1px solid var(--color-border); }
+.training-behavior-graph > ul > li > p { margin: 0 0 3px; }
 @media (pointer: coarse) {
   .training-event-locate { top: 3px; right: 4px; width: 44px; height: 44px; padding: 13px; }
 }

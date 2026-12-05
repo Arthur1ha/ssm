@@ -13,7 +13,11 @@ const ResponsePolicies = (() => {
     desired_status:policy.desired_status,definition:policy.definition});
   const actionText = (record,catalog) => {
     const definition=record?.definition;
-    if(definition?.graph)return `完整行为 · ${definition.graph.nodes.length} 个状态 · ${definition.graph.transitions.length} 条转换`;
+    if(definition?.graph) {
+      const graph=definition.graph;
+      return `完整行为 · ${graph.nodes.length} 个状态 · ${graph.transitions.length} 条转换 · ${graph.terminals?.length?'到结束状态后完成':'持续运行直到停止'}`;
+    }
+    if(typeof trainingRuleSentence==='function')return trainingRuleSentence(record,catalog).replace(/^调用此行为时，/,'').replace(/。$/,'');
     return (definition?.steps || []).map(step => {
     const edge=catalog?.transitions?.find(item=>step.transition_ids.includes(item.id));
     return edge ? catalog?.presentation?.actions?.[edge.action] || edge.destination_label || edge.action : '能力待同步';

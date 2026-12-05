@@ -58,6 +58,26 @@ def test_policy_only_bundle_reuses_existing_behaviors_without_copying(bundle_env
     assert len(saved['policies'][0]['definition']['candidates']) == 2
 
 
+def test_independent_responses_share_one_complete_chain_without_splitting_or_copying(bundle_env):
+    env = bundle_env
+    env.behavior['name'] = '先招呼再表演'
+    env.behavior['definition']['steps'] = [
+        deepcopy(row['definition']['steps'][0]) for row in env.records]
+    second = deepcopy(env.rule)
+    second['name'] = '另一个独立信号'
+    second['definition']['trigger']['where']['detected'] = False
+    env.payload['policies'].append(second)
+    draft = service.propose(env.payload, env.session)
+    assert len(draft['behaviors']) == 1 and len(draft['policies']) == 2
+    saved = service.confirm(draft['proposal_id'], 0, env.session)
+    behavior, = saved['behaviors']
+    assert [step['transition_ids'] for step in behavior['definition']['steps']] == [
+        step['transition_ids'] for step in env.behavior['definition']['steps']]
+    assert all(rule['definition']['candidates'][0]['teaching_id'] == behavior['teaching_id']
+               for rule in saved['policies'])
+    assert len(store.list_records(env.card['unit_id'], space_id='main')) == len(env.records) + 1
+
+
 def test_candidate_update_before_confirmation_follows_latest_behavior(bundle_env):
     env = bundle_env
     env.rule['definition']['candidates'] = [{

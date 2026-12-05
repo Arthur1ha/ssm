@@ -670,6 +670,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       && targetedProposal.after?.teaching_id===confirmedTargetId && Number.isInteger(targetedProposal.after?.revision)
       && targetedProposal.after.revision>0 && targetedProposal.after.definition ? targetedProposal.after : null);
   openedTeaching.current=workspaceRecord?.teaching_id || workspaceProposal?.teaching_id || workspaceProposal?.after?.teaching_id || null;
+  const editingBehaviorId=openedTeaching.current;
+  const behaviorUsers=editingBehaviorId ? (responsePolicies.policies || []).filter(policy=>policy.desired_status!=='removed'
+    && policy.definition?.candidates?.some(candidate=>candidate.teaching_id===editingBehaviorId)) : [];
   const removeTeaching=async record=>{
     const scope=controlScope.current;
     const removed=await training.remove(record);
@@ -751,6 +754,12 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
               ← {responsePolicies.policies.find(item=>item.policy_id===responseReturn.policy_id)?.name || '返回事件响应'}</button>
             <span aria-hidden="true">/</span><span>{currentDraftName} · 行为状态机</span>
           </nav>}
+          {behaviorUsers.length>0 && <aside className="behavior-reference-usage" aria-label="使用此行为的事件响应">
+            <span>{actor==='admin'?'保存此行为后，以下事件响应会跟随更新：':'以下事件响应引用此行为：'}</span>
+            <div>{behaviorUsers.map(policy=><button type="button" key={policy.policy_id} data-behavior-response={policy.policy_id}
+              onClick={()=>navigateWorkspace({kind:'response',id:policy.policy_id})}>
+              {policy.name}{policy.desired_status==='disabled'?'（已停用）':''}</button>)}</div>
+          </aside>}
           <BehaviorWorkspace key={unitId} card={card} catalog={training.catalog}
             active={workspaceView==='behavior'}
             record={workspaceRecord} proposal={workspaceProposal} liveState={runtimeState}

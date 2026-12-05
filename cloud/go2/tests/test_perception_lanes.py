@@ -299,6 +299,23 @@ async def test_diagnostics_keeps_expired_hand_stale_when_posture_is_fresh(monkey
     assert result['motion']['observation_frames'][HAND]['ts'] == now - 10
 
 
+def test_branch_diagnostics_keep_their_original_observation_evidence():
+    loop = vision.VisionLoop()
+    hand = {**motion_result(HAND, {'ts': 10., 'camera_session_id': 'a', 'goal_revision': 7}),
+            'diagnostics': {HAND: {'status': 'gesture_below_threshold', 'score': .4}}}
+    body = {**motion_result(POSTURE, {'ts': 12., 'camera_session_id': 'a', 'goal_revision': 7}),
+            'diagnostics': {POSTURE: {'status': 'no_pose_detected'}}}
+    loop._merge_motion(hand)
+    loop._merge_motion(body)
+    assert loop.latest_motion['diagnostics'] == {**hand['diagnostics'], **body['diagnostics']}
+    assert loop.latest_motion['observation_frames'][HAND]['ts'] == 10.
+    # Missing diagnostics on a newer result must not retain an older reason.
+    loop._merge_motion({**hand, 'ts': 13., 'diagnostics': {}})
+    assert HAND not in loop.latest_motion['diagnostics']
+    loop._merge_motion({**body, 'camera_session_id': 'b'})
+    assert HAND not in loop.latest_motion['diagnostics']
+
+
 async def test_person_observation_cannot_migrate_to_a_new_user_goal(lanes, monkeypatch):
     f = lanes
     f.loop.remove_motion_callback(f.motions.append)

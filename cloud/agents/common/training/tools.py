@@ -21,7 +21,8 @@ from cloud.space.execution import ExecutionContext
 class ListTraining(BaseModel):
     """只读分页查询 Card 能力、行为、响应策略和组合草案；默认只返回索引。
 
-    教导前先查询，已有行为优先引用确切 teaching_id/revision，不复制动作。
+    教导前先查询；复用前读取完整定义，核对顺序、参数、条件、来源、等待和结束方式，
+    一致时引用确切 teaching_id/revision，不按相同名称或单个动作判断可复用。
     disabled 不生效，查询不保存也不执行；空结果不表示存在待清理旧教导。
     查看/修改定义或动作参数时用 details=true，并提供确切 teaching_id、policy_id、
     proposal_id、transition_ids 或 event_ids。所有列表按 offset/limit 分页，
@@ -42,20 +43,28 @@ class ListTraining(BaseModel):
 class ProposeTraining(BaseModel):
     """提出一次教导组合草案，用户确认后原子保存；本工具不保存或执行。
 
-    先 list_training，忠实区分“做什么”和“何时选哪个行为”。
-    A 学会跳舞：behaviors 中创建完整动作链或 graph，policies=[]，无需触发事件。
-    B 灯闪时跳舞：创建或引用已有跳舞行为，policies 中创建 fixed 策略。
-    C 灯闪时智能回应：behaviors=[]，agent 策略候选引用已有跳舞/挥手，允许不行动。
+    先 list_training，按完整目的区分“启动后做什么”和“何时选哪个行为”。
+    只学行为：保存完整 steps 或 graph，policies=[]；不按每个工具或动作拆分。
+    独立事件响应：创建或引用完整行为，policies 中保存外部启动和选择方式。
+    依赖前一阶段或此前事件的连续互动：等待、分支和结束保留在同一 graph。
+    智能响应：候选可引用已有行为，允许不行动；不为策略重复创建行为。
+    复用先读取完整定义并核对动作顺序、参数、条件、来源、等待及结束方式，
+    不以同名或相同基础动作判断等价，不按对象数量决定怎样拆分。
     同一草案新行为用 key 标识，策略候选通过 behavior_key 引用；已有行为引用
     teaching_id 和 revision，不能复制现有行为的动作重新保存。
     行为 definition 只包含 steps 或 graph（二选一）及 origins；系统推导可复用属性。
+    行为名称概括完整动作或互动，effect_text 说明实际流程与结束方式；
+    外部触发条件由策略表达，不复制进纯行为名称或说明。内部等待可正常说明。
     外部启动事件放 policy.definition.trigger；选择模式为 fixed/conditions/agent，
     智能偏好放 policy.definition.instructions，候选适用情境放 candidate.situation。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
     非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
     节点与转换必须来自目录；动作参数放每步 defaults，观察条件放 trigger.where。
     普通步骤仅同动作，明确姿态 goal 才可按实际源姿态选择不同动作；不自行追加准备动作。
-    不添加用户没要求的冷却、重复次数、持续在场条件或动作，不以改事件绕过能力校验。
+    不添加用户没要求的额外触发事件、冷却、重复次数、持续在场条件或动作，不以改事件绕过能力校验。
+    不用相近动作或事件静默替代缺失能力；替代改变实际行为时先说明差异并等待用户接受。
+    提案前核对所有对象均对应用户要求，保留顺序、参数、等待、结束与智能偏好；
+    缺项会改变实际响应时才追问，不为命名或系统可确定的配置反复确认。
     origins 在 definition 顶层；同时供用户与策略调用的行为保留两种来源。
     update/remove 引用确切 ID 和 expected_revision，独立新要求用 create。
     修订待确认组合草案显式 supersedes_proposal_id，保留未要求修改的行为和策略。
@@ -212,6 +221,10 @@ def _preserve_event_request(arguments, attempts, catalog):
                 raise ValueError('event_trigger_changed_on_retry')
             if 'mode' in prior and prior['mode'] != current.get('mode'):
                 raise ValueError('response_mode_changed_on_retry')
+            if 'desired_status' in before and before['desired_status'] != policy.get('desired_status', 'enabled'):
+                raise ValueError('response_status_changed_on_retry')
+            if 'instructions' in prior and prior['instructions'] != current.get('instructions', ''):
+                raise ValueError('response_preferences_changed_on_retry')
             for candidate in prior.get('candidates', []):
                 if not isinstance(candidate, dict):
                     continue
@@ -221,6 +234,8 @@ def _preserve_event_request(arguments, attempts, catalog):
                                 if _preserves_fragment(reference, row)), None)
                 if updated is None or not _preserves_conditions(candidate.get('conditions', []), updated.get('conditions', [])):
                     raise ValueError('response_candidate_changed_on_retry')
+                if 'situation' in candidate and candidate['situation'] != updated.get('situation', ''):
+                    raise ValueError('response_preferences_changed_on_retry')
         return
 
 

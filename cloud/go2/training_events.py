@@ -364,7 +364,10 @@ class _ObservationTeachingListener:
             self._trace_trigger('no_matching_response_policy', body_state=snapshot.get('body_state'))
             return
         candidates = response['candidates']
-        self._trace_trigger('matched', candidate_ids=[row['teaching_id'] for row in candidates])
+        self._trace_trigger('matched', candidate_ids=[row['teaching_id'] for row in candidates],
+                            body_state=snapshot.get('body_state'),
+                            body_telemetry_fresh=snapshot.get('body_telemetry_fresh'),
+                            unavailable=response.get('unavailable', []), decision=response.get('decision'))
         observation = {'event': self._observation_id, **values,
                        **event.get('source_evidence', {})}
         if self._recognized_person:
@@ -400,6 +403,10 @@ class _ObservationTeachingListener:
                                     or response.get('decision') or {
                                         'choice': 'insufficient_information',
                                         'reason': state.get('decision_reason')}}
+                self._trace_trigger('not_selected', decision=self.last_result['response_decision'],
+                                    body_state=snapshot.get('body_state'),
+                                    body_telemetry_fresh=snapshot.get('body_telemetry_fresh'),
+                                    unavailable=response.get('unavailable', []))
                 return
             if state.get('event_decision') != 'accept' or intent is None or not self.allows(context):
                 self._trace_trigger('blocked', reason=state.get('decision_reason') or 'event_interrupted')

@@ -35,22 +35,59 @@ function TrainingEventChain({view}) {
   </div>;
 }
 
-function TrainingPolicySummary({policy,behaviors,catalog}) {
+// A preview follows the same references as execution. Names and effect_text
+// never supply missing definitions or imply a relationship between objects.
+function TrainingBehaviorDefinition({behavior,catalog}) {
+  const definition=behavior.definition || {},graph=definition.graph;
+  const stepContent=(steps,key)=>{
+    const record={...behavior,definition:{...definition,graph:null,steps},stepSummaries:undefined};
+    return <div key={key} className="training-behavior-definition">
+      <p className="training-rule-group__description">{trainingRuleSentence(record,catalog)}</p>
+    </div>;
+  };
+  if(!graph)return stepContent(definition.steps || [],'steps');
+  const nodeText=id=>{
+    const node=graph.nodes.find(item=>item.id===id),spec=catalog?.state_fields?.[node?.field];
+    return node?(spec?.labels?.[node.value] || node.value):'状态待同步';
+  };
+  return <div className="training-behavior-definition">
+    <p className="training-rule-group__description">从{nodeText(graph.entry)}开始；{graph.terminals.length
+      ? `到达${graph.terminals.map(nodeText).join('或')}后结束。`:'持续等待内部事件，直到停止。'}</p>
+    <details className="training-behavior-graph"><summary>查看内部流程 · {graph.transitions.length} 条转换</summary>
+      <ul>{graph.transitions.map(edge=><li key={edge.id}>
+        <p>{nodeText(edge.source)} → {nodeText(edge.target)}</p>
+        <p>{edge.trigger?`等待：${trainingSharedEventText(edge.trigger,catalog) || '事件待同步'}`:'到达后继续'}
+          {edge.conditions?.length?`；条件：${trainingConditionsText(edge.conditions,catalog)}`:''}</p>
+        {stepContent(edge.steps,edge.id)}
+      </li>)}</ul>
+    </details>
+  </div>;
+}
+function TrainingPolicySummary({policy,behaviors,catalog,changes=[],onLocate}) {
   const definition=policy.definition || {},trigger=definition.trigger;
-  const event=catalog?.events?.find(item=>item.id===trigger?.event_id);
-  const eventText=trainingSharedEventText(trigger,catalog) || event?.name || '事件待同步';
+  const eventText=trainingSharedEventText(trigger,catalog) || '事件待同步';
   const modes={fixed:'固定响应',conditions:'按条件选择',agent:'智能选择'};
-  return <div className="training-rule-content">
-    <section className="training-rule-group"><div className="training-rule-group__heading"><span>发生什么</span><strong>{eventText}</strong></div></section>
-    <section className="training-rule-group"><div className="training-rule-group__heading"><span>怎样选择</span><strong>{modes[definition.mode] || '选择方式待同步'}</strong></div>
-      {definition.instructions && <p className="training-rule-group__description">{definition.instructions}</p>}
-      <ul>{(definition.candidates || []).map(candidate=>{
-        const behavior=behaviors.find(item=>item.teaching_id===candidate.teaching_id);
-        return <li key={candidate.teaching_id}>{behavior?.name || candidate.teaching_id}
-          {candidate.situation && <span> · {candidate.situation}</span>}</li>;
-      })}</ul>
-      {definition.mode==='agent' && <p className="training-rule-group__description">也可以暂不行动；信息不足时不启动行为。</p>}
-    </section>
+  return <div className="training-policy-flow">
+    <p className="training-policy-flow__event"><span>当</span><strong>{eventText}</strong></p>
+    <p className="training-policy-flow__selection"><span aria-hidden="true">↓</span>{modes[definition.mode] || '选择方式待同步'}</p>
+    {definition.instructions && <p className="training-rule-group__description">{definition.instructions}</p>}
+    <ul className="training-policy-flow__candidates">{(definition.candidates || []).map(candidate=>{
+      const behavior=behaviors.find(item=>item.teaching_id===candidate.teaching_id
+        && item.unit_id===policy.unit_id && item.revision===candidate.revision);
+      const change=changes.find(item=>item.operation!=='remove' && item.after?.teaching_id===candidate.teaching_id
+        && item.after.revision===candidate.revision);
+      return <li key={candidate.teaching_id} className="training-policy-flow__candidate"
+        data-training-reference={candidate.teaching_id} data-training-behavior={change?candidate.teaching_id:undefined}>
+        <div className="training-behavior-heading"><h4 className="training-event-sentence">行为：{behavior?.name || '行为详情待同步'}</h4>
+          <span>{change?change.operation==='update'?'更新':'新建':'引用已有'}</span></div>
+        {candidate.conditions?.length>0 && <p className="training-rule-group__description">条件：{trainingConditionsText(candidate.conditions,catalog)}</p>}
+        {candidate.situation && <p className="training-rule-group__description">适用情境：{candidate.situation}</p>}
+        {behavior && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog}/>}
+        {behavior && onLocate && <button type="button" className="training-event-locate" onClick={()=>onLocate(behavior,change)}
+          aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
+      </li>;
+    })}</ul>
+    {definition.mode==='agent' && <p className="training-rule-group__description">也可以暂不行动；信息不足时不启动行为。</p>}
   </div>;
 }
 function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[],error}) {
@@ -62,6 +99,13 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
   const behaviors=proposal.behaviors,policies=proposal.policies;
   const knownBehaviors=[...behaviors.map(change=>change.after || change.before),...records];
   const active=behaviors.filter(change=>change.operation!=='remove');
+  const linked=new Set(policies.filter(change=>change.operation!=='remove').flatMap(change=>
+    ((change.after || change.before).definition?.candidates || []).map(candidate=>`${candidate.teaching_id}:${candidate.revision}`)));
+  const standalone=behaviors.filter(change=>change.operation==='remove'
+    || !linked.has(`${(change.after || change.before).teaching_id}:${(change.after || change.before).revision}`));
+  const locateBehavior=(behavior,change)=>onLocate?.({unit_id:proposal.unit_id,
+    proposal_id:change && !proposal.confirmed?proposal.proposal_id:undefined,
+    teaching_id:behavior.teaching_id,id:trainingTransitionIds(behavior)[0]});
   const loaded=proposal.confirmed && active.length>0 && active.every(change=>{
     const saved=change.after,current=records.find(item=>item.teaching_id===saved.teaching_id);
     return current?.revision===saved.revision && current.desired_status==='enabled'
@@ -81,24 +125,24 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
     data-training-bundle={proposal.proposal_id} aria-label={editable?'待确认教导':'教导确认结果'} aria-busy={!!pending}>
     <div className="training-change__meta"><span className="training-change__kind">{proposal.confirmed && <Icon name="check" size={14}/>}教导</span>
       <span className="training-change__status" role="status">{status}</span></div>
-    {behaviors.map(change=>{
-      const behavior=change.after || change.before,removed=change.operation==='remove';
-      const locate=()=>onLocate?.({unit_id:proposal.unit_id,proposal_id:proposal.confirmed?undefined:proposal.proposal_id,
-        teaching_id:behavior.teaching_id,id:trainingTransitionIds(behavior)[0]});
-      return <section key={behavior.teaching_id} className="training-bundle-object" data-training-behavior={behavior.teaching_id}>
-        <h3 className="training-event-sentence">{removed?'删除行为':change.operation==='update'?'更新行为':'行为'}：{behavior.name}</h3>
-        {!removed && (behavior.definition?.graph
-          ? <p className="training-rule-group__description">{trainingRuleSentence(behavior,catalog)}</p>
-          : <TrainingEventChain view={trainingTransitionView(behavior,catalog)}/>)}
-        {!removed && <p className="training-rule-group__description">可以直接执行，也可以由响应策略调用。</p>}
-        {!removed && onLocate && <button type="button" className="training-event-locate" onClick={locate} aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
-      </section>;
-    })}
     {policies.map(change=>{
       const policy=change.after || change.before;
       return <section key={policy.policy_id} className="training-bundle-object" data-training-policy={policy.policy_id}>
         <h3 className="training-event-sentence">{change.operation==='remove'?'删除响应策略':change.operation==='update'?'更新响应策略':'响应策略'}：{policy.name}</h3>
-        {change.operation!=='remove' && <TrainingPolicySummary policy={policy} behaviors={knownBehaviors} catalog={catalog}/>}
+        {change.operation!=='remove' && <>
+          {policy.desired_status==='disabled' && <p className="training-rule-group__description">保存后保持停用。</p>}
+          <TrainingPolicySummary policy={policy} behaviors={knownBehaviors} catalog={catalog} changes={behaviors}
+            onLocate={onLocate?locateBehavior:undefined}/>
+        </>}
+      </section>;
+    })}
+    {standalone.map(change=>{
+      const behavior=change.after || change.before,removed=change.operation==='remove';
+      return <section key={behavior.teaching_id} className="training-bundle-object" data-training-behavior={behavior.teaching_id}>
+        <h3 className="training-event-sentence">{removed?'删除行为':change.operation==='update'?'更新行为':'行为'}：{behavior.name}</h3>
+        {!removed && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog}/>}
+        {!removed && <p className="training-rule-group__description">可以直接执行，也可以由响应策略调用。</p>}
+        {!removed && onLocate && <button type="button" className="training-event-locate" onClick={()=>locateBehavior(behavior,change)} aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
       </section>;
     })}
     {editable && <p className="training-event-notice">确认后一起保存以上行为与响应策略，不执行动作。</p>}

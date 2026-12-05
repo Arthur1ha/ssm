@@ -62,6 +62,19 @@ async def test_motion_uses_original_graph_and_exact_predicate(motion):
     assert not other.allows(context)
 
 
+async def test_no_candidate_trace_explains_body_state_gate(motion):
+    adapter, calls, _, snapshot = motion
+    snapshot['body_state'] = 'sitting'
+    adapter.on_motion_frame(sample())
+    await drain(adapter)
+    worker = next(item for item in adapter._motion_listeners if item.values == {'gesture': 'Thumb_Up'})
+    assert calls == []
+    assert worker.last_trigger['status'] == 'not_selected'
+    assert worker.last_trigger['decision']['reason'] == 'response_no_available_behavior'
+    assert worker.last_trigger['body_state'] == 'sitting'
+    assert worker.last_trigger['unavailable'][0]['reasons'] == [{'code': 'source_state_unavailable'}]
+
+
 def test_sibling_coordination_cannot_reuse_a_revoked_predicates_epoch(motion, monkeypatch):
     adapter, _, _, _ = motion
     standing, raised = [next(worker for worker in adapter._motion_listeners
@@ -367,5 +380,6 @@ async def test_unmatched_motion_keeps_diagnostic_instead_of_silently_disappearin
     await drain(adapter)
     worker = next(worker for worker in adapter._motion_listeners if worker.values == {'gesture': 'Thumb_Up'})
     assert not calls
-    assert worker.last_trigger['status'] == 'matched'
+    assert worker.last_trigger['status'] == 'not_selected'
     assert worker.last_result['response_decision']['reason'] == 'candidate_unavailable'
+    assert worker.last_trigger['decision']['reason'] == 'candidate_unavailable'

@@ -263,6 +263,45 @@ def test_schema_repair_can_fix_invalid_guard_field_without_dropping_valid_identi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('changed', ['instructions', 'situation', 'status'])
+async def test_proposal_repair_cannot_erase_preferences_or_enable_a_disabled_response(teaching_api, changed):
+    env = teaching_api
+    original = {**env.request(), 'policies': [policy({
+        'behavior_key': 'purple', 'situation': '只有适合阅读时才选择'}, mode='agent')]}
+    original['policies'][0]['desired_status'] = 'disabled'
+    original['policies'][0]['definition']['instructions'] = '有人休息时暂不行动'
+    malformed = {**deepcopy(original), 'unrecognized_field': True}
+    with pytest.raises(ValidationError) as error:
+        tools.ProposeTraining.model_validate(malformed)
+    attempts = [{'tool': 'propose_training', 'params': malformed, 'result': {
+        'execution_phase': 'validation', 'validation_errors': error.value.errors()}}]
+    repaired = deepcopy(original)
+    rule = repaired['policies'][0]
+    if changed == 'instructions':
+        rule['definition']['instructions'] = ''
+    elif changed == 'situation':
+        rule['definition']['candidates'][0]['situation'] = ''
+    else:
+        rule['desired_status'] = 'enabled'
+    with pytest.raises(ValueError, match='response_(preferences|status)_changed_on_retry'):
+        await tools.propose_training(repaired, {'proposal_attempts': attempts}, env.api)
+    assert all(method == 'GET' for method, _, _ in env.requests)
+    assert service.snapshot(env.unit_id, env.session)['proposals'] == []
+
+    # Correcting the reported schema error retains the entire original intent.
+    proposal = await tools.propose_training(original, {'proposal_attempts': attempts}, env.api)
+    rule = proposal['policies'][0]['after']
+    assert rule['desired_status'] == 'disabled'
+    assert rule['definition']['instructions'] == original['policies'][0]['definition']['instructions']
+    assert rule['definition']['candidates'][0]['situation'] == '只有适合阅读时才选择'
+    assert store.list_records(env.unit_id, space_id='main') == []
+
+    # A new user request may legitimately change the preference and activation.
+    fresh = await tools.propose_training(repaired, {}, env.api)
+    assert fresh['status'] == 'pending'
+
+
+@pytest.mark.asyncio
 async def test_query_failures_do_not_fabricate_empty_objects(teaching_api):
     async def unavailable(*_a, **_k):
         raise tools.TrainingAPIError('training_storage_unavailable', status_code=503)

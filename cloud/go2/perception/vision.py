@@ -510,19 +510,29 @@ class VisionLoop:
             previous = {}
         observations = dict(previous.get('observations') or {})
         evidence = dict(previous.get('observation_frames') or {})
+        diagnostics = dict(previous.get('diagnostics') or {})
         metadata = {key: result[key] for key in CameraFrame.__annotations__ if key in result}
         for event_id, value in result['observations'].items():
             observations[event_id] = value
             evidence[event_id] = dict(metadata)
+            diagnostics.pop(event_id, None)
+            if event_id in (result.get('diagnostics') or {}):
+                diagnostics[event_id] = result['diagnostics'][event_id]
         self.latest_motion = {**result, 'observations': observations,
-                              'observation_frames': evidence}
+                              'observation_frames': evidence, 'diagnostics': diagnostics}
 
     def _log_motion(self, result):
         from cloud.observability import emit_agent_event
         observations = result.get('observations') or {}
         hand = observations.get('vision.hand_gesture') or {}
+        diagnostics = result.get('diagnostics') or {}
+        # Scores and angles vary every frame. Log diagnostic category changes
+        # immediately, keeping numeric details on the existing heartbeat.
+        quality = {event: {key: value for key, value in row.items()
+                           if key not in ('score', 'knee_angles_deg')}
+                   for event, row in diagnostics.items()}
         signature = (result.get('camera_session_id'), result.get('goal_revision'),
-                     hand.get('gesture'), observations.get('vision.body_posture'), result.get('availability'))
+                     hand.get('gesture'), observations.get('vision.body_posture'), result.get('availability'), quality)
         branch = tuple(observations)
         now = time.monotonic()
         if (signature != self._motion_log_states.get(branch) or result.get('events')
@@ -533,7 +543,8 @@ class VisionLoop:
                 camera_session_id=result.get('camera_session_id'), frame_id=result.get('frame_id'),
                 observed_at=result.get('ts'), goal_revision=result.get('goal_revision'),
                 observations=result.get('observations'), events=result.get('events'),
-                availability=result.get('availability'), timings=result.get('timings'))
+                availability=result.get('availability'), timings=result.get('timings'),
+                diagnostics=diagnostics)
 
     @staticmethod
     async def _broadcast(callbacks, result, *, is_current=None) -> None:

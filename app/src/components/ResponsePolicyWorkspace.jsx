@@ -12,6 +12,20 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,policies,select
   const [focusAnchor,setFocusAnchor]=useState(null),[focusSize,setFocusSize]=useState({width:0,height:0});
   const [contextText,setContextText]=useState(''),[preview,setPreview]=useState(null),[testing,setTesting]=useState(false);
   const previewRequest=useRef(0),previewAbort=useRef(null),mounted=useRef(true),dialog=useRef(null),opened=useRef(null);
+  const focusOrigin=useRef(null);
+  // The canvas may mount its inspector after the selection render. Own focus
+  // at the actual mount, rather than an effect that can run before the node exists.
+  const attachDialog=React.useCallback(element=>{
+    dialog.current=element;
+    if(!element){
+      const previous=focusOrigin.current;focusOrigin.current=null;
+      if(previous?.isConnected && !previous.closest('[hidden]'))previous.focus({preventScroll:true});
+      return;
+    }
+    focusOrigin.current=document.activeElement;
+    (element.querySelector('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')
+      || element.closest('[role="dialog"]'))?.focus({preventScroll:true});
+  },[]);
   const signature=value=>JSON.stringify(value && {...value,definition:{...value.definition,
     candidates:value.definition.candidates.map(({revision,...candidate})=>candidate)}});
   const dirty=!!draft && signature(draft)!==baseline;
@@ -42,14 +56,10 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,policies,select
   useEffect(()=>{
     previewRequest.current++;previewAbort.current?.abort();setTesting(false);setPreview(null);
   },[draft,contextText,records]);
-  useEffect(()=>{
-    if(!selected || !active)return;
-    const previous=document.activeElement;
-    dialog.current?.querySelector('input,select,textarea,button')?.focus({preventScroll:true});
-    return()=>{if(previous?.isConnected)previous.focus({preventScroll:true});};
-  },[selected,active]);
   useLayoutEffect(()=>{
     const element=dialog.current;if(!selected || !active || !element)return;
+    (element.querySelector('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')
+      || element.closest('[role="dialog"]'))?.focus({preventScroll:true});
     const measure=()=>setFocusSize(previous=>{
       const width=element.offsetWidth,height=element.offsetHeight;
       return previous.width===width && previous.height===height?previous:{width,height};
@@ -158,7 +168,7 @@ function ResponsePolicyWorkspace({unitId,sessionId,card,training,policies,select
     }
   }}>
     <div className="behavior-board__focus-backdrop" onClick={close} aria-hidden="true"/>
-    <div ref={dialog} className="behavior-board__focus-content response-node-editor" style={position}>
+    <div ref={attachDialog} className="behavior-board__focus-content response-node-editor" style={position}>
     <section className="behavior-transition behavior-transition--focused response-node-card">
       <header><strong>{selected==='event'?'触发事件':selected==='decision'?'如何选择':selected==='test'?'模拟测试':candidate?'候选行为':'添加候选行为'}</strong>
         <button type="button" aria-label="关闭配置" onClick={close}>×</button></header>

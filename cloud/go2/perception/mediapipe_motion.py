@@ -10,7 +10,9 @@ import time
 
 import cv2
 
-from cloud.go2.perception.human_motion import GESTURES, MOTION_EVENTS, MotionStabilizer, classify_posture
+from cloud.go2.perception.human_motion import (
+    GESTURES, MIN_MOTION_CONFIDENCE, MOTION_EVENTS, MotionStabilizer, classify_posture,
+)
 
 logger = logging.getLogger(__name__)
 _ROOT = Path(__file__).resolve().parents[3]
@@ -82,11 +84,13 @@ class MediaPipeMotion:
                     if attribute == '_gesture':
                         task = vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
                             base_options=base, running_mode=vision.RunningMode.IMAGE, num_hands=1,
-                            min_hand_detection_confidence=.65, min_hand_presence_confidence=.65))
+                            min_hand_detection_confidence=MIN_MOTION_CONFIDENCE,
+                            min_hand_presence_confidence=MIN_MOTION_CONFIDENCE))
                     else:
                         task = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
                             base_options=base, running_mode=vision.RunningMode.IMAGE, num_poses=1,
-                            min_pose_detection_confidence=.65, min_pose_presence_confidence=.65,
+                            min_pose_detection_confidence=MIN_MOTION_CONFIDENCE,
+                            min_pose_presence_confidence=MIN_MOTION_CONFIDENCE,
                             output_segmentation_masks=False))
                     setattr(self, attribute, task)
                     for event in events:
@@ -133,6 +137,7 @@ class MediaPipeMotion:
             gesture = pose = None
             timings = {}
             task = self._gesture if event == MOTION_EVENTS[0] else self._pose
+            diagnostics = {'status': 'model_unavailable'}
             if self._mp is not None and task is not None:
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
                 mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
@@ -141,22 +146,38 @@ class MediaPipeMotion:
                     try:
                         result = task.recognize(mp_image)
                         categories = result.gestures
+                        hand_count = len(getattr(result, 'hand_landmarks', categories))
+                        diagnostics = {'status': 'no_gesture_category' if hand_count else 'no_hand_detected',
+                                       'hand_count': hand_count}
                         if categories and categories[0]:
                             top = max(categories[0], key=lambda value: value.score)
-                            if top.score >= .7 and top.category_name in (*GESTURES, 'None'):
+                            diagnostics.update(status='gesture_below_threshold',
+                                               category=top.category_name, score=float(top.score))
+                            if top.category_name not in (*GESTURES, 'None'):
+                                diagnostics['status'] = 'unsupported_gesture'
+                            if top.score >= MIN_MOTION_CONFIDENCE and top.category_name in (*GESTURES, 'None'):
                                 gesture = {'gesture': top.category_name, 'score': float(top.score)}
+                                diagnostics['status'] = 'awaiting_confirmation'
                     except Exception as exc:
+                        diagnostics = {'status': 'inference_failed', 'error_type': type(exc).__name__}
                         logger.warning('[Go2/Motion] 手势推理失败: %s', type(exc).__name__)
                     timings['gesture_ms'] = (time.monotonic() - before) * 1000
                 else:
                     try:
                         result = task.detect(mp_image)
+                        diagnostics = {'status': 'no_pose_detected', 'pose_count': len(result.pose_landmarks)}
                         if len(result.pose_landmarks) == 1:
+                            diagnostics['status'] = 'pose_unclassified'
                             world = getattr(result, 'pose_world_landmarks', None)
                             pose = classify_posture(result.pose_landmarks[0],
                                 aspect_ratio=image.shape[1] / image.shape[0],
-                                world_landmarks=world[0] if world and len(world) == 1 else [])
+                                world_landmarks=world[0] if world and len(world) == 1 else [],
+                                diagnostics=diagnostics)
+                            diagnostics.update(body=pose['body'], arms=pose['arms'])
+                            if pose['body'] is not None or pose['arms'] is not None:
+                                diagnostics['status'] = 'awaiting_confirmation'
                     except Exception as exc:
+                        diagnostics = {'status': 'inference_failed', 'error_type': type(exc).__name__}
                         logger.warning('[Go2/Motion] 人体推理失败: %s', type(exc).__name__)
                     timings['pose_ms'] = (time.monotonic() - before) * 1000
             if generation != self._generation:
@@ -165,8 +186,13 @@ class MediaPipeMotion:
             # Absence of the other branch is not negative or unknown evidence.
             result['observations'] = {key: value for key, value in result['observations'].items() if key == event}
             result['events'] = [value for value in result['events'] if value['event_id'] == event]
+            observed = result['observations'].get(event)
+            if observed and (observed.get('gesture') is not None
+                             or observed.get('body') is not None or observed.get('arms') is not None):
+                diagnostics['status'] = 'confirmed'
             timings['motion_ms'] = (time.monotonic() - started) * 1000
-            return {**frame, **result, 'availability': self.availability(), 'timings': timings}
+            return {**frame, **result, 'availability': self.availability(), 'timings': timings,
+                    'diagnostics': {event: diagnostics}}
 
     def analyze_gesture(self, image, frame):
         """Analyze only the hand model, independent of posture completion."""
@@ -190,7 +216,8 @@ class MediaPipeMotion:
         timings['motion_ms'] = (time.monotonic() - started) * 1000
         return {**frame, 'observations': {**hand['observations'], **body['observations']},
                 'events': [*hand['events'], *body['events']],
-                'availability': self.availability(), 'timings': timings}
+                'availability': self.availability(), 'timings': timings,
+                'diagnostics': {**hand.get('diagnostics', {}), **body.get('diagnostics', {})}}
 
 
 motion_detector = MediaPipeMotion()

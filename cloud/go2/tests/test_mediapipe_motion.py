@@ -6,6 +6,7 @@ import threading
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
+import pytest
 
 from cloud.go2.perception.mediapipe_motion import MediaPipeMotion
 
@@ -95,8 +96,54 @@ def test_low_confidence_and_missing_hand_are_unknown():
         gestures=[[SimpleNamespace(category_name='Thumb_Up', score=.4)]]))
     result = value.analyze(np.zeros((50, 80, 3), dtype=np.uint8), frame(1))
     assert result['observations']['vision.hand_gesture'] is None
+    assert result['diagnostics']['vision.hand_gesture'] == {
+        'status': 'gesture_below_threshold', 'hand_count': 1, 'category': 'Thumb_Up', 'score': .4}
     value._gesture.recognize = lambda _: SimpleNamespace(gestures=[])
-    assert value.analyze(np.zeros((50, 80, 3), dtype=np.uint8), frame(2))['events'] == []
+    missing = value.analyze(np.zeros((50, 80, 3), dtype=np.uint8), frame(2))
+    assert missing['events'] == []
+    assert missing['diagnostics']['vision.hand_gesture']['status'] == 'no_hand_detected'
+
+
+def test_diagnostics_distinguish_model_output_from_temporal_confirmation():
+    value = detector()
+    value._gesture = SimpleNamespace(recognize=lambda _: SimpleNamespace(
+        gestures=[[SimpleNamespace(category_name='Thumb_Up', score=.95)]]))
+    image = np.zeros((50, 80, 3), dtype=np.uint8)
+    first = value.analyze_gesture(image, frame(1))
+    assert first['diagnostics']['vision.hand_gesture']['status'] == 'awaiting_confirmation'
+    assert first['observations']['vision.hand_gesture'] is None
+    second = value.analyze_gesture(image, frame(2))
+    assert second['diagnostics']['vision.hand_gesture']['status'] == 'confirmed'
+
+
+@pytest.mark.parametrize('score,accepted', [(.49, False), (.5, True), (.55, True), (.61, True)])
+def test_gesture_score_boundary_still_requires_distinct_consecutive_captures(score, accepted):
+    value = detector()
+    value._gesture = SimpleNamespace(recognize=lambda _: SimpleNamespace(
+        gestures=[[SimpleNamespace(category_name='Thumb_Up', score=score)]]))
+    image = np.zeros((50, 80, 3), dtype=np.uint8)
+    assert value.analyze_gesture(image, frame(1))['events'] == []
+    assert value.analyze_gesture(image, frame(1))['events'] == []
+    second = value.analyze_gesture(image, frame(2))
+    assert second['events'] == ([{'event_id': 'vision.hand_gesture',
+                                 'values': {'gesture': 'Thumb_Up'}}] if accepted else [])
+    assert (second['observations']['vision.hand_gesture'] is not None) == accepted
+    assert value.analyze_gesture(image, frame(3))['events'] == []
+
+
+def test_posture_diagnostics_explain_cropped_legs_without_publishing_landmarks():
+    from cloud.go2.tests.test_human_motion import landmarks
+    points = landmarks()
+    points[27]['visibility'] = .1
+    value = detector()
+    value._pose = SimpleNamespace(detect=lambda _: SimpleNamespace(pose_landmarks=[points]))
+    result = value.analyze_posture(np.zeros((50, 80, 3), dtype=np.uint8), frame(1))
+    quality = result['diagnostics']['vision.body_posture']
+    assert quality['pose_count'] == 1
+    assert quality['body_reason'] == 'leg_joints_unobservable'
+    assert quality['unusable_image_joints'] == [27]
+    assert result['observations']['vision.body_posture']['body'] is None
+    assert 'landmarks' not in quality
 
 
 def test_disabled_configuration_is_unavailable_and_closes_models(monkeypatch):
@@ -153,6 +200,10 @@ def test_prepare_retries_missing_assets_and_reuses_loaded_tasks(tmp_path, monkey
     assert all(item['available'] for item in value.prepare().values())
     value.prepare()
     assert len(loaded) == 2
+    assert loaded[0].values['min_hand_detection_confidence'] == .5
+    assert loaded[0].values['min_hand_presence_confidence'] == .5
+    assert loaded[1].values['min_pose_detection_confidence'] == .5
+    assert loaded[1].values['min_pose_presence_confidence'] == .5
     value.close()
 
 

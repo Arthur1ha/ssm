@@ -1,6 +1,7 @@
 """Geometry and causal stability checks without models, hardware or storage."""
 
 from copy import deepcopy
+import math
 
 import pytest
 
@@ -80,6 +81,35 @@ def test_frontal_knee_flexion_uses_depth_instead_of_straight_screen_projection()
     assert classify_posture(points, world_landmarks=world)['body'] is None
 
 
+@pytest.mark.parametrize('angles', [(45.1, 37.4), (42., 36.), (43.9, 44.5)])
+def test_live_deep_crouch_angles_remain_observable_and_keep_the_pending_event(angles):
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    for side, angle in zip(((23, 25, 27), (24, 26, 28)), angles):
+        hip, knee, ankle = side
+        world[hip].update(y=0.)
+        world[knee].update(y=.3)
+        world[ankle].update(y=.3 - .3 * math.cos(math.radians(angle)),
+                            z=.3 * math.sin(math.radians(angle)))
+    quality = {}
+    classified = classify_posture(points, world_landmarks=world, diagnostics=quality)
+    assert classified['body'] == 'crouching'
+    assert quality['knee_angles_deg'] == list(angles)
+    tracker = MotionStabilizer()
+    assert tracker.observe(sample(1), None, classified)['events'] == []
+    confirmed = tracker.observe(sample(2), None, classified)
+    assert confirmed['events'] == [{'event_id': 'vision.body_posture',
+                                    'values': {'posture': 'crouching'}}]
+    held = tracker.observe(sample(3), None, classified)
+    assert held['observations']['vision.body_posture']['body'] == 'crouching'
+    assert held['events'] == []
+    # Joint visibility remains mandatory even for a deep crouch.
+    points[27]['visibility'] = .1
+    assert classify_posture(points, world_landmarks=world)['body'] is None
+
+
 def test_invalid_world_pose_cannot_fall_back_to_false_standing():
     points = landmarks()
     world = deepcopy(points)
@@ -89,6 +119,21 @@ def test_invalid_world_pose_cannot_fall_back_to_false_standing():
     world[25]['z'] = float('nan')
     assert classify_posture(points, world_landmarks=world)['body'] is None
     assert classify_posture(points, world_landmarks=[])['body'] is None
+
+
+@pytest.mark.parametrize('score,expected', [(.49, None), (.5, 'standing'), (.6, 'standing')])
+def test_joint_confidence_boundary_keeps_geometry_and_visibility_requirements(score, expected):
+    points = landmarks()
+    world = deepcopy(points)
+    for point in world:
+        point['z'] = 0.
+    for representation in (points, world):
+        for point in representation:
+            point.update(visibility=score, presence=score)
+    assert classify_posture(points, world_landmarks=world)['body'] == expected
+    # Lower confidence requirements do not make an offscreen ankle observable.
+    points[27]['y'] = 1.2
+    assert classify_posture(points, world_landmarks=world)['body'] is None
 
 
 @pytest.mark.parametrize('value', [float('nan'), float('inf'), -1, 0])

@@ -96,12 +96,7 @@ function trainingRecordProjection(record, catalog) {
     step_index:index,label:[...new Set((step.transition_ids || []).map(id => {
       const edge = catalog?.transitions?.find(item => item.id === id);
       return edge ? `${edge.source_label || edge.src} → ${edge.destination_label || edge.dst}` : '能力已变化';
-    }))].join('、'),conditionText:(step.conditions || []).map(condition => {
-      const spec = catalog?.state_fields?.[condition.field] || {};
-      if (condition.field === 'requester_is_owner' && condition.op === 'eq') return condition.value ? '请求者是主人' : '请求者不是主人';
-      const values = condition.op === 'in' ? condition.value : [condition.value];
-      return `${spec.label || condition.field}为${values.map(value => spec.labels?.[value] || String(value)).join('或')}`;
-    }).join('，且'),goalText:step.goal_state
+    }))].join('、'),conditionText:trainingConditionsText(step.conditions,catalog),goalText:step.goal_state
       ? `已经${catalog?.state_fields?.[catalog?.transitions?.find(edge => step.transition_ids.includes(edge.id))?.state_field]?.labels?.[step.goal_state] || step.goal_state}时跳过` : null,
   }))};
 }
@@ -109,7 +104,8 @@ function trainingNeedsConfirmation(record, catalog) {
   return !!(record.execution_reasons?.some(reason => reason.code === 'capability_changed')
     || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash);
 }
-const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度'};
+const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度',
+  target:'目标',detected:'检测到',recognized:'识别到',situation:'适用情境'};
 function trainingValueText(value, schema = {}) {
   return schema['x-enum-labels']?.[value] || (typeof value === 'boolean' ? value ? '是' : '否'
     : value != null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
@@ -117,29 +113,71 @@ function trainingValueText(value, schema = {}) {
 function trainingFieldInputValue(field) {
   return trainingValueText(field.value,field.schema);
 }
+function trainingConditionsText(conditions,catalog) {
+  return (conditions || []).map(condition=>{
+    if(condition.field==='requester_is_owner' && condition.op==='eq')return condition.value?'请求者是主人':'请求者不是主人';
+    const spec=catalog?.state_fields?.[condition.field] || {};
+    const values=condition.op==='in' && Array.isArray(condition.value)?condition.value:[condition.value];
+    return `${spec.label || condition.field}为${values.map(value=>spec.labels?.[value] ?? trainingValueText(value,spec)).join('或')}`;
+  }).join('且');
+}
+// Every surface reads the same saved predicate. Supplemental parameters must
+// remain visible even when a short sentence describes the event's main field.
+function trainingEventFields(trigger,catalog,omit=[]) {
+  const event=catalog?.events?.find(item=>item.id===trigger?.event_id);
+  let spec=event?.params_schema || {properties:Object.fromEntries(Object.entries(event?.fields || {}).map(([key,type])=>[key,{type}]))};
+  let values=trigger?.where || {};
+  if(typeof BehaviorDraft!=='undefined' && event) {
+    const projected=BehaviorDraft.eventSpec({...event,schema:spec,sources:catalog?.event_sources || [],colorMatching:catalog?.color_matching},values);
+    spec=projected?.schema || spec;
+    values=BehaviorDraft.eventValues(projected,values);
+  }
+  const omitted=new Set(omit);
+  const fields=(input,schema,prefix='')=>Object.entries(input || {}).flatMap(([key,value])=>{
+    const path=prefix+key;
+    if(omitted.has(path) || value===undefined || value===null)return [];
+    const field=schema?.properties?.[key] || spec.properties?.[path] || {};
+    if(value && typeof value==='object' && !Array.isArray(value))return fields(value,field,path+'.');
+    const label=field.title || event?.parameter_labels?.[path] || event?.parameter_labels?.[key] || trainingParameterLabels[key] || key;
+    const text=Array.isArray(value)?value.map(item=>trainingValueText(item,field.items || field)).join('、'):trainingValueText(value,field);
+    return [`${label}：${text}`];
+  });
+  return fields(values,spec).join(' · ');
+}
 function trainingSharedEventText(trigger,catalog) {
+  if(!trigger)return null;
+  const detail=(text,omit=[])=>{
+    const rest=trainingEventFields(trigger,catalog,omit);
+    return rest?`${text}（${rest}）`:text;
+  };
   if(trigger?.event_id==='system.timer') {
     const rule=trigger.where || {};
-    if(rule.kind==='daily')return `每天 ${rule.time || '待选择时间'}`;
-    if(rule.kind==='once')return (rule.at || '待选择日期时间').replace('T',' ');
-    if(rule.kind==='delay')return `确认此版本后 ${rule.minutes ?? '待填写'} 分钟`;
+    const zone=rule.timezone?` · ${rule.timezone}`:'';
+    if(rule.kind==='daily')return `每天 ${rule.time || '待选择时间'}${zone}`;
+    if(rule.kind==='once')return (rule.at || '待选择日期时间').replace('T',' ')+zone;
+    if(rule.kind==='delay')return `确认此版本后 ${rule.minutes ?? '待填写'} 分钟${zone}`;
     return '定时触发';
   }
-  if(!trigger || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(trigger.event_id))return null;
+  if(!['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(trigger.event_id)) {
+    const event=catalog?.events?.find(item=>item.id===trigger.event_id);
+    return detail(event?.name || event?.label || '事件待同步');
+  }
   const where=trigger.where || {},source=catalog?.event_sources?.find(item=>item.unit_id===where.source_unit_id);
   const name=source?(typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:source.unit_id,name:source.name}):source.name):'原设备';
-  if(trigger.event_id==='peer.message')return `收到${name}的消息`;
+  if(trigger.event_id==='peer.message')return detail(`收到${name}的消息`,['source_unit_id']);
   if(trigger.event_id==='device.state_changed') {
     const field=source?.state_fields?.[where.state_field];
-    return `${name}${field?.label || '状态'}变为${field?.labels?.[where.value] || '所选状态'}`;
+    return detail(`${name}${field?.label || '状态'}变为${field?.labels?.[where.value] || '所选状态'}`,['source_unit_id','state_field','value']);
   }
   const params=trigger.event_id==='device.parameter_changed'?where:where.params || {};
   const category=catalog?.color_matching?.colors?.find(item=>item.id===where.color);
   const colors=category?category.label:['r','g','b'].every(key=>params[key]!==undefined)?'原精确颜色':'';
-  if(trigger.event_id==='device.parameter_changed')return `${name}${where.parameter==='color'?`颜色变为${colors || '所选颜色'}`:`亮度变为${where.brightness}`}`;
+  if(trigger.event_id==='device.parameter_changed')return detail(`${name}${where.parameter==='color'?`颜色变为${colors || '所选颜色'}`:`亮度变为${where.brightness}`}`,
+    ['source_unit_id','parameter','color',...(where.parameter==='brightness'?['brightness']:[])]);
   const action=source?.actions?.find(item=>item.action===where.action);
   const values=[colors,params.count!==undefined?(params.count===0?'持续':`${params.count}次`):''].filter(Boolean).join('、');
-  return `${name}${trigger.event_id==='device.action_started'?'开始执行':'完成'}${action?.label || '所选动作'}${values?`（${values}）`:''}`;
+  return detail(`${name}${trigger.event_id==='device.action_started'?'开始执行':'完成'}${action?.label || '所选动作'}${values?`（${values}）`:''}`,
+    ['source_unit_id','action','color','params.count']);
 }
 function trainingTransitionView(record,catalog) {
   const definition=record?.definition || record?.after?.definition || {};
@@ -223,27 +261,19 @@ function trainingRuleSentence(record,catalog) {
         ? '持续闪烁'
         : `闪烁 ${trainingValueText(defaults.count)} 次` : '闪烁';
       used.add('count');
-    }else if(destinations.length && (step.goal_state || edges.every(edge=>edge.src!==edge.dst) && !Object.keys(defaults).length)){
+    }else if(destinations.length && step.goal_state){
       action=`切换到${destinations.join('或')}`;
     }else action=edges.length
-      ? [...new Set(edges.map(edge=>catalog?.presentation?.actions?.[edge.action]).filter(Boolean))].join('或') || fallback
+      ? [...new Set(edges.map(edge=>catalog?.presentation?.actions?.[edge.action] || edge.label || edge.action).filter(Boolean))].join('或') || fallback
       : fallback;
     const params=Object.entries(defaults).filter(([key])=>!used.has(key)).map(([key,value])=>{
       const field=group?.fields?.find(item=>item.key===key);
       return `${field?.label || trainingParameterLabels[key] || key} ${trainingValueText(value,field?.schema)}`;
     });
     if(params.length)action+=`（${params.join('、')}）`;
-    const conditions=(step.conditions || []).filter(condition=>{
-      // The visible state pair already states the exact source posture.
-      return !edges.length || !edges.every(edge=>condition.field===edge.state_field
-        && (condition.op==='eq' ? condition.value===edge.src : condition.op==='in' && condition.value.includes(edge.src)));
-    }).map(condition=>{
-      const spec=catalog?.state_fields?.[condition.field] || {};
-      if(condition.field==='requester_is_owner' && condition.op==='eq')return condition.value ? '请求者是主人' : '请求者不是主人';
-      const values=condition.op==='in' ? condition.value : [condition.value];
-      return `${spec.label || condition.field}为${values.map(value=>spec.labels?.[value] || trainingValueText(value)).join('或')}`;
-    });
-    if(conditions.length)action=`满足${conditions.join('且')}时，${action}`;
+    const conditionText=trainingConditionsText(step.conditions,catalog);
+    if(conditionText)action=`满足${conditionText}时，${action}`;
+    if(group?.goal)action+=`（${group.goal}）`;
     return action;
   });
   return `${cause}，${steps.join('，然后') || '状态转移待同步'}。`;
@@ -728,4 +758,5 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
 Object.assign(window, {useTraining,useSessionTranscript,trainingRuleText,trainingSteps,trainingTransitionIds,
   trainingRuleView,trainingValueText,trainingFieldInputValue,trainingParameterPatch,trainingRuleHeading,trainingRuleSentence,trainingRuleChanges,trainingTransitionView,
   trainingPreviousRecord,trainingRecordProjection,trainingNeedsConfirmation,
+  trainingSharedEventText,trainingConditionsText,
   trainingProposalBehavior,trainingBundleReceipt,trainingProposalOpen,trainingTimeline});

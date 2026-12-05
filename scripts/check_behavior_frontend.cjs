@@ -350,6 +350,10 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.$$eval(`${response} [data-response-behavior-frame] button`,nodes=>nodes.find(node=>node.textContent.includes('编辑行为')).click());
       await page.waitForSelector(`${behavior}:not([hidden]) [data-behavior-edge="main"]`);
       assert(await page.$(`${behavior} .workbench-breadcrumb`),'Editing a shared behavior preserves a return path');
+      assert(await page.$(`${behavior} [data-behavior-response="greeting"]`),
+        'Editing a shared behavior names the exact response that follows its updates');
+      assert((await page.$eval(`${behavior} [aria-label="使用此行为的事件响应"]`,node=>node.textContent)).includes('跟随更新'),
+        'The save impact is visible before editing the behavior');
       await page.$eval(`${behavior} [data-behavior-edge="main"]`,node=>node.click());
       await page.select(`${behavior} [aria-label="执行方式"]`,'wait');
       await page.select(`${behavior} [aria-label="内部触发事件"]`,'vision.hand_gesture');
@@ -734,7 +738,8 @@ const html = fs.readFileSync('app/index.html','utf8');
         'Expanding navigation does not change the current graph');
       assert.equal(await page.$('.teaching-library input,.teaching-library select,.teaching-library__scrim'),null);
       const railText=await page.$eval('.teaching-library',node=>node.textContent);
-      assert.doesNotMatch(railText,/等待加载|已加载|停用|启用|筛选|搜索|自动应用|v1/);
+      assert.doesNotMatch(railText,/等待加载|已加载|筛选|搜索|自动应用|v1/);
+      assert.match(railText,/已停用/,'Disabled behavior status remains visible beside its action summary');
       await page.click('[aria-label="打开行为：夜间见面教导"]');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       assert.ok(await page.$('.teaching-library'),'Navigation stays visible beside every teaching');
