@@ -355,7 +355,8 @@ for(const choice of lampChoices) {
 const blink=B.capabilities(lamp.card,lamp.catalog).actions.find(item=>item.action==='BLINK');
 const blinkDef=B.definitionFor([B.compatibleStep(blink,{field:'ism',value:'OFF'},{count:3})]);
 assert.deepEqual(B.definitionIssues(blinkDef,lamp.catalog),[]);
-assert.throws(()=>B.setTrigger(blinkDef,items.events[0],{},lamp.catalog),/不支持/);
+assert.doesNotThrow(()=>B.setTrigger(blinkDef,items.events.find(event=>event.id==='sensor.light_changed'),{},lamp.catalog),
+  'A declared event can start a behavior even when the selected transition does not list it.');
 const unavailable=items.events.filter(event=>event.available===false);
 assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
 assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');
