@@ -237,19 +237,18 @@ async def test_motion_respects_remote_control_and_new_goal(motion):
     assert calls == []  # No replay of the event dropped while blocked.
 
 
-def test_motion_card_schema_and_legacy_catalog_are_exact():
+def test_motion_card_schema_requires_current_capabilities():
     from cloud.go2.card import _build_go2_card
     card = _build_go2_card()
     current = catalog_for(card)
     old_card = deepcopy(card)
     old_ids = {'vision.hand_gesture', 'vision.body_posture'}
     old_card['observations'] = [event for event in old_card['observations'] if event['id'] not in old_ids]
-    old_card.pop('training_observations_legacy', None)
     for region in old_card['state_machine']['regions']:
         for edge in region['transitions']:
             edge['training_events'] = [key for key in edge.get('training_events', []) if key not in old_ids]
     previous = catalog_for(old_card)
-    assert previous['hash'] in current['compatible_hashes']
+    assert previous['hash'] != current['hash']
     edge = next(edge for edge in current['transitions'] if edge['action'] == 'Hello' and edge['src'] == 'standing')
     definition = {'steps': [{'transition_ids': [edge['id']], 'conditions': [], 'defaults': {}}],
                   'origins': ['agent_autonomous'], 'cooldown_s': None,
@@ -258,6 +257,8 @@ def test_motion_card_schema_and_legacy_catalog_are_exact():
     record = {'capability_hash': previous['hash'], 'definition': definition}
     assert not capability_matches(record, current)
     record['definition']['trigger'] = {'event_id': 'vision.person_presence', 'where': {'detected': True}}
+    assert not capability_matches(record, current)
+    record['capability_hash'] = current['hash']
     assert capability_matches(record, current)
     for values in ({}, {'gesture': 'wave'}, {'gesture': 'Thumb_Up', 'extra': True}):
         definition['trigger'] = {'event_id': 'vision.hand_gesture', 'where': values}

@@ -18,23 +18,18 @@ DEVICE_EVENT_IDS = frozenset({
 SHARED_EVENT_IDS = DEVICE_EVENT_IDS | {'system.timer'}
 COLOR_EVENT_IDS = frozenset({'device.parameter_changed', 'device.action_started', 'device.action_completed'})
 
-LEGACY_SHARED_EVENTS = [
+SHARED_EVENTS = [
     {'id': 'device.state_changed', 'name': '状态变化',
      'fields': {'source_unit_id': 'string', 'state_field': 'string', 'value': 'string'}},
     {'id': 'device.parameter_changed', 'name': '参数变化',
      'fields': {'source_unit_id': 'string', 'parameter': 'string',
-                'r': 'integer', 'g': 'integer', 'b': 'integer', 'brightness': 'integer'}},
+                'r': 'integer', 'g': 'integer', 'b': 'integer', 'brightness': 'integer', 'color': 'string'}},
     {'id': 'device.action_started', 'name': '动作开始',
-     'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object'}},
+     'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object', 'color': 'string'}},
     {'id': 'device.action_completed', 'name': '动作完成',
-     'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object'}},
+     'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object', 'color': 'string'}},
     {'id': 'peer.message', 'name': '收到消息', 'fields': {'source_unit_id': 'string'}},
 ]
-
-SHARED_EVENTS = deepcopy(LEGACY_SHARED_EVENTS)
-for _declaration in SHARED_EVENTS:
-    if _declaration['id'] in COLOR_EVENT_IDS:
-        _declaration['fields']['color'] = 'string'
 
 _cause = ContextVar('ssm_training_event_cause', default=None)
 _OCCURRENCE_KEYS = ('id', 'event_id', 'source_unit_id', 'ts', 'deadline', 'values',

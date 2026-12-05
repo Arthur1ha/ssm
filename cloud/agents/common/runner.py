@@ -21,7 +21,7 @@ from typing import Annotated, Any, Callable, Literal, TypedDict
 from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import PydanticOutputParser, StrOutputParser
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, messages_to_dict
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
 from langgraph.types import Command, interrupt
@@ -31,7 +31,7 @@ from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.context import thread_id_for
 from cloud.agents.common.effects import FileEffectLedger, use_effect
 from cloud.agents.common.emotions import EmotionModel, EMOTION_INSTRUCTIONS
-from cloud.agents.common.conversation import dialogue_turn, legacy_dialogue, trim_dialogue
+from cloud.agents.common.conversation import dialogue_turn, legacy_dialogue, trim_dialogue, with_dialogue
 from cloud.agents.common.messages import context_message, observed_tool_messages
 from cloud.agents.common.outcomes import completed_status, outcome_summary
 from cloud.agents.common.tool_results import SUCCESS, UNCERTAIN, prior_tool_step, task_result
@@ -63,6 +63,7 @@ class GraphRun:
     emotion: str = "neutral"
     emotion_step_id: str = ""
     model_turn: int = 0
+    dialogue_history: list[dict] = field(default_factory=list)
 
 
 class _State(TypedDict):
@@ -268,26 +269,9 @@ async def run_role_graph(
             on_progress("considering" if current.steps else "planning", None)
         messages = await _await(build_messages(current))
         history = trim_dialogue(state.get("messages", []), include_pending=True)
-        # Clarifications belong to this run's live dialogue, not completed
-        # historical requests. The role builder's goal/latest supplement are
-        # already present in this checkpoint transcript.
         active = [message for message in history
                   if (message.id or "").startswith(current.run_id + ":")]
-        if active:
-            history = [message for message in history if message not in active]
-            messages = [message for message in messages
-                        if not (isinstance(message, HumanMessage) and message.name is None)]
-            messages.extend(active)
-        if history:
-            # Keep role policy first and the current request last. History is
-            # conversational context, never a receipt or permission to act.
-            prefix = 0
-            while prefix < len(messages) and isinstance(messages[prefix], SystemMessage):
-                prefix += 1
-            messages[prefix:prefix] = [SystemMessage(content=(
-                "以下是同一智能体、同一会话的历史对话，用于理解偏好和承接语。"
-                "历史回复不是当前设备状态、执行回执或新的动作授权；以本轮真实观测为准。"
-            )), *history]
+        messages = with_dialogue(messages, history, current.run_id)
         outcomes = outcome_summary(current.steps)
         if outcomes["recovered_attempts"]:
             messages.append(context_message({"outcomes": outcomes}))
@@ -484,8 +468,29 @@ async def run_role_graph(
         if inspect.isclass(declaration) and issubclass(declaration, BaseModel):
             try:
                 args = declaration.model_validate(args).model_dump(exclude_none=True)
-            except ValidationError:
-                return stop("rejected", "工具参数未通过校验，未执行新动作。")
+            except ValidationError as exc:
+                # This call never reached an executor or reserved an effect.
+                # Feed the schema error back through the original Graph so the
+                # model can repair it without repeating any completed action.
+                result = {"result": "rejected", "error": "tool_arguments_invalid",
+                          "result_kind": "validation", "execution_phase": "validation",
+                          "dispatched": False, "final": False,
+                          "message": "工具参数未通过校验，本次调用未执行。保留原目标和全部条件，按字段错误修正；不要重复已成功的动作。",
+                          "validation_errors": exc.errors(include_input=False, include_url=False,
+                                                          include_context=False)}
+                step = {"step_id": call["id"], "tool_call_id": call["id"], "tool": name,
+                        "params": args, "effectful": effectful(name), "final": final,
+                        "dispatch_status": "observed", "result": result,
+                        "model_turn": current.model_turn, "ts": time.time()}
+                current.steps.append(step)
+                current.status, current.response = "executing", ""
+                sync_outer(current)
+                if record:
+                    record(current, step)
+                emit("tool.validation_failed", step_id=call["id"], tool=name,
+                     status="rejected", result=result)
+                return {"run": asdict(current), "decision": {"kind": "model"},
+                        "pending_calls": []}
         execute_params = args
         params = {key: value for key, value in args.items()
                   if key not in {"decision_reason", "evidence_refs"}}
@@ -629,6 +634,8 @@ async def run_role_graph(
     async def finalize_node(state: _State) -> dict:
         check_goal()
         current = GraphRun(**state["run"])
+        current.dialogue_history = messages_to_dict(
+            trim_dialogue(state.get("messages", []), include_pending=True))
         sync_outer(current)
         emit("graph.node", node="finalize", phase="entered", status=current.status)
         if finalize is not None:

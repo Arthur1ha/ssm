@@ -112,7 +112,8 @@ async def test_graph_observes_result_before_next_tool(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_pydantic_tool_arguments_rejected_before_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
-    model = ScriptedModel([call("move", "bad-args", {"duration": -1})])
+    model = ScriptedModel([call("move", "bad-args", {"duration": -1}),
+                           AIMessage(content="参数没有设置成功。")])
     executed = []
     result = await run_role_graph(
         run("invalid", FileCheckpointSaver(tmp_path)), model=model,
@@ -122,9 +123,39 @@ async def test_pydantic_tool_arguments_rejected_before_dispatch(tmp_path, monkey
         checkpointer=FileCheckpointSaver(tmp_path),
         effect_ledger=FileEffectLedger(tmp_path / "effects"),
     )
-    assert result.status == "rejected"
-    assert result.steps == []
+    assert result.status == "partial"
+    receipt = result.steps[0]['result']
+    assert receipt['execution_phase'] == 'validation' and receipt['dispatched'] is False
+    assert receipt['validation_errors'][0]['loc'] == ('duration',)
+    assert isinstance(model.inputs[1][-1], ToolMessage)
     assert executed == []
+
+
+@pytest.mark.asyncio
+async def test_schema_repair_keeps_completed_action_and_discards_the_failed_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
+    model = ScriptedModel([
+        call('move', 'completed', {'duration': 1, 'final': False}),
+        AIMessage(content='', tool_calls=[
+            {'name': 'move', 'id': 'invalid', 'args': {'duration': -1}},
+            {'name': 'move', 'id': 'discarded', 'args': {'duration': 3}}]),
+        call('move', 'repaired', {'duration': 2}),
+    ])
+    executed = []
+    async def execute(name, args, identifier):
+        executed.append((identifier, args['duration']))
+        return {'result': 'ok', 'task_id': identifier}
+    current = await run_role_graph(run('repair-after-success', None), model=model,
+        tool_schemas={'move': MoveArgs}, max_effects=2,
+        build_messages=lambda state: [HumanMessage(content=state.goal)], execute=execute,
+        checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
+        effect_ledger=FileEffectLedger(tmp_path / 'effects'))
+    assert executed == [('completed', 1), ('repaired', 2)]
+    assert current.status == 'ok' and len(current.steps) == 3
+    assert current.steps[0]['result']['task_id'] == 'completed'
+    assert current.steps[1]['result']['dispatched'] is False
+    assert [message.tool_call_id for message in model.inputs[2]
+            if isinstance(message, ToolMessage)] == ['completed', 'invalid']
 
 
 @pytest.mark.asyncio

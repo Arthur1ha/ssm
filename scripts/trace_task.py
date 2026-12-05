@@ -39,7 +39,7 @@ def _read(log_dir: Path) -> tuple[list[dict], int]:
 def _error(event: dict) -> bool:
     if str(event.get("level", "")).lower() in {"error", "critical"}:
         return True
-    if event.get("event") in {"model.error", "reply.fallback"}:
+    if event.get("event") in {"model.error", "tool.validation_failed", "reply.fallback"}:
         return True
     if event.get("event") == "vision.gate" and event.get("passed") is False:
         return True

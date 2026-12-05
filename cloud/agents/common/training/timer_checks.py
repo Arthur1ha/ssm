@@ -1,13 +1,11 @@
 """Pure timer contracts and exact confirmed-version occurrence admission."""
 from copy import deepcopy
 from datetime import datetime
-import hashlib
-import json
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from cloud.agents.common.training.catalog import catalog_for, capability_matches
+from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.events import event_cause, validate_trigger_event
 from cloud.agents.common.training.policy import training_event_candidates, validate_definition
 from cloud.agents.common.training.timers import normalize_timer, timer_due, timer_event
@@ -132,23 +130,3 @@ def test_occurrence_binds_one_target_teaching_version_and_due():
     other = {**saved, 'teaching_id': 'other'}
     candidates = training_event_candidates(event, [saved, other], catalog, facts, now=due + 1)
     assert [item['teaching_id'] for item in candidates] == [saved['teaching_id']]
-
-
-def test_previous_shared_contract_hash_remains_compatible_without_timer_permission():
-    from cloud.agents.common.training.events import LEGACY_SHARED_EVENTS
-    saved, catalog = record({'kind': 'daily', 'time': '20:30'})
-    previous = {key: deepcopy(catalog[key]) for key in ('unit_id', 'transitions', 'state_fields', 'events', 'limits')}
-    # Reconstruct the actual pre-timer RGB contract, before category fields.
-    old_events = {event['id']: event for event in LEGACY_SHARED_EVENTS}
-    previous['events'] = [deepcopy(old_events.get(event['id'], event)) for event in previous['events']
-                          if event['id'] != 'system.timer']
-    for edge in previous['transitions']:
-        edge['events'] = [event for event in edge['events'] if event != 'system.timer']
-    old_hash = hashlib.sha256(json.dumps(previous, sort_keys=True, ensure_ascii=False,
-                                        separators=(',', ':')).encode()).hexdigest()
-    assert old_hash in catalog['compatible_hashes']
-    old = deepcopy(saved)
-    old['capability_hash'] = old_hash
-    assert not capability_matches(old, catalog)
-    old['definition']['trigger'] = {'event_id': 'sensor.sound_detected', 'where': {'detected': True}}
-    assert capability_matches(old, catalog)

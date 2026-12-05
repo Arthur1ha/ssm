@@ -104,17 +104,18 @@ async def finalize_reply(run: Run, *, model, instructions,
                   trace_id=run.trace_id or run.run_id, session_id=run.session_id)
     expression_emotion = normalize_emotion(run.emotion) if run.emotion_step_id else None
     try:
-        if run.decision_draft:
-            answer, source = run.decision_draft, "decision_model"
-            run.emotion = normalize_emotion(run.emotion)
-        elif run.status == "error" and run.steps and all(
-                step_kind(step) == "query" for step in effective_steps(run.steps)):
-            # A failed decision after reading data has no new action or saved
-            # proposal to explain. Do not turn that failure into another model
-            # request that can invent pending work from a management snapshot.
+        unexecuted_failure = (run.status not in SUCCESS and run.steps and all(
+            step_kind(step) in {"query", "validation"} for step in effective_steps(run.steps)))
+        if unexecuted_failure:
+            # A management snapshot never proves a new proposal or save. This
+            # includes rejected schema calls, even if the model then claimed
+            # success in prose; report the actual outcome directly.
             run.response, run.reply_source = public_reply_text(fallback(run)), "runtime"
             run.emotion = "neutral"
             return run
+        if run.decision_draft:
+            answer, source = run.decision_draft, "decision_model"
+            run.emotion = normalize_emotion(run.emotion)
         elif run.steps and time.time() < run.deadline:
             prompt = instructions(run) if callable(instructions) else instructions
             messages = reply_messages(prompt + "\n" + REPLY_INSTRUCTIONS, run,
@@ -158,6 +159,12 @@ def valid_reply_format(value: object, run: Run | None = None) -> bool:
 
 def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
     """Report observed results when a role's reply model is unavailable."""
+    if run is not None:
+        effective = effective_steps(run.steps)
+        if (any(step_kind(step) == "validation" for step in effective)
+                and all(step_kind(step) in {"query", "validation"} for step in effective)
+                and any(step.get("tool") in {"list_training", "propose_training"} for step in effective)):
+            return "这次教导还没有设置成功，没有生成可确认的新草案，也没有新增或修改教导。"
     if status in UNCERTAIN:
         return "请求已提交，实际完成尚未确认。"
     if run is None or not run.steps:

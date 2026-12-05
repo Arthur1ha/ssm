@@ -22,7 +22,7 @@ TEACHING_GUIDANCE = (
     "新教导未要求重复执行间隔时 cooldown_s=null，修改其他内容保留原间隔；"
     "同一观察事件去重由运行层负责，不能为避免重复擅自添加60秒等间隔。"
     "旧单链的观察事件只负责启动一次完整动作链，后续步骤不要求原观察持续成立。"
-    "完整行为也可以保存为reusable=true的definition.graph：整图共享一个ID和版本，"
+    "完整行为使用definition.graph，reusable由系统确定为true；origins与graph同级。整图共享一个ID和版本，"
     "外部规则只启动行为，内部每条转换按自己的trigger和conditions响应。"
     "图内非空trigger等待新事件，null在到达源节点后继续；不能把多事件互动缩成连续steps。"
     "节点引用Card真实状态，但节点身份与真实姿态不同；起点和结束点可以引用同一姿态。"

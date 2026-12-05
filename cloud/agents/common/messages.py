@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
 
 
 EXPRESSION_GUIDANCE = (
@@ -56,7 +56,7 @@ def role_messages(instructions: str, user_input: str, *, context: dict | None = 
     return messages
 
 
-def observed_tool_messages(steps: Iterable[dict]) -> list[AnyMessage]:
+def observed_tool_messages(steps: Iterable[dict], *, for_reply: bool = False) -> list[AnyMessage]:
     """Replay actual calls and receipts without turning them into user requests."""
     messages: list[AnyMessage] = []
     for index, step in enumerate(steps):
@@ -69,12 +69,18 @@ def observed_tool_messages(steps: Iterable[dict]) -> list[AnyMessage]:
             "args": {**(step.get("params") or {}),
                      **({"final": step["final"]} if "final" in step else {})},
         }]))
+        result = step.get("result") or {"result": "unknown"}
+        if for_reply and name == "list_training":
+            # Capability declarations help author tools, not describe a result.
+            # Keep the actual query records/status without replaying the catalog.
+            result = {key: value for key, value in result.items() if key != "catalog"}
         messages.append(ToolMessage(tool_call_id=call_id, name=name, content=json.dumps(
-            step.get("result") or {"result": "unknown"}, ensure_ascii=False, default=str)))
+            result, ensure_ascii=False, default=str)))
     return messages
 
 
 def reply_messages(instructions: str, run, *, context: dict | None = None) -> list[AnyMessage]:
+    from cloud.agents.common.conversation import with_dialogue
     from cloud.agents.common.replies import reply_facts
 
     facts = reply_facts(run)
@@ -84,5 +90,7 @@ def reply_messages(instructions: str, run, *, context: dict | None = None) -> li
                             "effectful": step["effectful"]} for step in step_facts]
     messages = role_messages(instructions, run.goal, context={**(context or {}), **facts},
                              supplement=getattr(run, "supplement", ""))
-    messages.extend(observed_tool_messages(run.steps))
+    messages = with_dialogue(messages, messages_from_dict(
+        getattr(run, "dialogue_history", [])), run.run_id)
+    messages.extend(observed_tool_messages(run.steps, for_reply=True))
     return messages

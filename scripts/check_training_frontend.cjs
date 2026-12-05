@@ -70,12 +70,8 @@ const projected = context.window.trainingRecordProjection(old,catalog);
 assert.equal(projected.stepSummaries[0].conditionText,'身体为站立');
 assert.equal(projected.stepSummaries[0].goalText,'已经坐下时跳过');
 assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},catalog),true);
-assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},
-  {...catalog,compatible_hashes:['old'],added_transition_ids:['new-skill']}),false,
-  'A proven additive capability rollout must keep unchanged saved behaviors available');
-assert.equal(context.window.trainingNeedsConfirmation({...old,capability_hash:'old'},
-  {...catalog,compatible_hashes:['old'],added_transition_ids:['sit']}),true,
-  'An old hash must never authorize a newly introduced transition');
+assert.equal(context.window.trainingNeedsConfirmation(old,catalog),false,
+  'Only the current capability fingerprint keeps a confirmed teaching available');
 const visualRows = context.window.trainingTimeline([], [{proposal_id:'board-edit',unit_id:'go2',
   source_kind:'visual_edit',source_text:'白板编辑',created_at:1}]);
 assert.equal(visualRows.length,1);
@@ -104,7 +100,7 @@ const createProposal = renderToStaticMarkup(React.createElement(context.window.T
 assert.doesNotMatch(createProposal,/修改前|修改后|规则草案|未添加|模型生成|当我自己|不论原本|training-rule-changes/);
 assert.match(createProposal,/开心/);
 assert.match(createProposal,/3/);
-console.log('PASS: saved teaching parameters, capability compatibility, and conversation confirmation cards.');
+console.log('PASS: saved teaching parameters, current capability checks, and conversation confirmation cards.');
 const view=context.window.trainingTransitionView(old,catalog);
 assert.equal(view.chain,'站立 → 看到（主人） → 坐下');
 assert.equal(view.eventParams,'主人');

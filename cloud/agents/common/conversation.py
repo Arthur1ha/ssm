@@ -1,6 +1,6 @@
 """Bounded dialogue in the existing LangGraph agent/session thread."""
 
-from langchain_core.messages import AIMessage, HumanMessage, trim_messages
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, trim_messages
 from langchain_core.messages.utils import count_tokens_approximately
 
 
@@ -12,6 +12,28 @@ def trim_dialogue(messages, *, include_pending=False):
     return trim_messages(recent, max_tokens=3000,
                          token_counter=count_tokens_approximately,
                          strategy="last", start_on="human", end_on=end_on)
+
+
+def with_dialogue(messages, history, run_id):
+    """Use the same bounded conversation for decisions and tool-only closing."""
+    messages = list(messages)
+    history = trim_dialogue(history, include_pending=True)
+    active = [message for message in history
+              if (message.id or "").startswith(run_id + ":")]
+    if active:
+        history = [message for message in history if message not in active]
+        messages = [message for message in messages
+                    if not (isinstance(message, HumanMessage) and message.name is None)]
+        messages.extend(active)
+    if history:
+        prefix = 0
+        while prefix < len(messages) and isinstance(messages[prefix], SystemMessage):
+            prefix += 1
+        messages[prefix:prefix] = [SystemMessage(content=(
+            "以下是同一智能体、同一会话的历史对话，用于理解偏好和承接语。"
+            "历史回复不是当前设备状态、执行回执或新的动作授权；以本轮真实观测为准。"
+        )), *history]
+    return messages
 
 
 def dialogue_turn(run):

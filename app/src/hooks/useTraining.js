@@ -55,10 +55,8 @@ function trainingRecordProjection(record, catalog) {
   }))};
 }
 function trainingNeedsConfirmation(record, catalog) {
-  const compatible = catalog?.compatible_hashes?.includes(record?.capability_hash)
-    && !trainingTransitionIds(record).some(id => catalog?.added_transition_ids?.includes(id));
   return !!(record.execution_reasons?.some(reason => reason.code === 'capability_changed')
-    || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash && !compatible);
+    || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash);
 }
 const trainingEmotionLabels = {neutral:'平常',happy:'开心',curious:'好奇',confused:'困惑',surprised:'惊讶',angry:'生气',sad:'难过',relaxed:'放松'};
 const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度',cooldown_s:'执行间隔'};

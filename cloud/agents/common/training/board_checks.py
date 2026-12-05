@@ -46,45 +46,24 @@ def test_finite_skills_have_real_moving_and_completion_declarations(board):
     assert normalize_card(card) == card
 
 
-def test_additive_catalog_preserves_exact_original_fingerprint_without_upgrading_records(board):
+@pytest.mark.parametrize('removed_flag', ['composable_skill', 'velocity_control'])
+def test_only_current_capability_fingerprint_is_accepted(board, removed_flag):
     card, catalog, _, make = board
-    old_card = deepcopy(card)
-    for region in old_card['state_machine']['regions']:
-        region['transitions'] = [edge for edge in region['transitions']
-                                if not edge.get('composable_skill') and not edge.get('velocity_control')]
-    old_catalog = catalog_for(old_card)
-    record = {'definition': make()['definition'], 'capability_hash': old_catalog['hash']}
-    assert old_catalog['hash'] in catalog['compatible_hashes']
-    assert capability_matches(record, catalog)
-    before = deepcopy(record)
-    service._check_catalog(record, catalog)
-    assert record == before
-    record['definition']['steps'][0]['transition_ids'] = catalog['added_transition_ids'][:1]
+    changed = deepcopy(card)
+    for region in changed['state_machine']['regions']:
+        region['transitions'] = [edge for edge in region['transitions'] if not edge.get(removed_flag)]
+    record = {'definition': make()['definition'], 'capability_hash': catalog_for(changed)['hash']}
     assert not capability_matches(record, catalog)
+    before = deepcopy(record)
+    with pytest.raises(ValueError):
+        service._check_catalog(record, catalog)
+    assert record == before
+    record['capability_hash'] = catalog['hash']
+    assert capability_matches(record, catalog)
 
 
-def test_native_velocity_preserves_post_composable_catalog_and_finite_definitions(board):
-    card, catalog, _, make = board
-    previous = deepcopy(card)
-    for region in previous['state_machine']['regions']:
-        region['transitions'] = [edge for edge in region['transitions'] if not edge.get('velocity_control')]
-    previous_catalog = catalog_for(previous)
-    assert previous_catalog['hash'] in catalog['compatible_hashes']
-    record = {'definition': make(('MOVE',), trigger=False)['definition'],
-              'capability_hash': previous_catalog['hash']}
-    before = deepcopy(record)
-    assert capability_matches(record, catalog)
-    service._check_catalog(record, catalog)
-    assert record == before
-    native = next(edge for edge in catalog['transitions'] if edge['action'] == 'Move')
-    assert not native['trainable'] and not native.get('skill_id')
-    record['definition']['steps'][0]['transition_ids'] = [native['id']]
-    assert not capability_matches(record, catalog)
-    changed = deepcopy(previous)
-    next(edge for edge in changed['state_machine']['regions'][-1]['transitions']
-         if edge.get('action') == 'MOVE')['training_disabled'] = True
-    record['capability_hash'] = catalog_for(changed)['hash']
-    assert not capability_matches(record, catalog), 'Compatibility cannot hide changed existing capabilities.'
+
+
 
 
 @pytest.mark.parametrize('change', [

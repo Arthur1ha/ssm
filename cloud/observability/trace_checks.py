@@ -65,6 +65,19 @@ def test_trace_id_and_login_scope_still_select_explicit_events(tmp_path):
     assert [event["session_id"] for event in events] == [LOGIN]
 
 
+def test_errors_include_unexecuted_schema_failures_with_field_feedback(tmp_path):
+    write_log(tmp_path, CHAT, [
+        {'ts': '2026-12-05T09:20:35Z', 'event': 'tool.validation_failed',
+         'tool': 'propose_training', 'result': {'result': 'rejected', 'dispatched': False,
+             'validation_errors': [{'loc': ['definition', 'origins'], 'type': 'missing'}]}},
+        {'ts': '2026-12-05T09:20:36Z', 'event': 'tool.result', 'status': 'ok'},
+    ])
+    result, events = run_trace(tmp_path, CHAT, '--errors')
+    assert result.returncode == 0 and len(events) == 1
+    assert events[0]['result']['dispatched'] is False
+    assert events[0]['result']['validation_errors'][0]['loc'] == ['definition', 'origins']
+
+
 def test_follow_uses_current_page_scope_and_ignores_fixture_updates(tmp_path, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location("trace_task_check", SCRIPT)
     module = importlib.util.module_from_spec(spec)

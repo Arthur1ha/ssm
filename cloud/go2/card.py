@@ -307,7 +307,6 @@ def _build_go2_card() -> dict:
         ],
     }
     from cloud.agents.common.training.catalog import declare_transition_ids
-    card["training_observations_legacy"] = deepcopy(card["observations"])
     card["observations"].extend(_motion_observations())
     return declare_transition_ids(normalize_card(card))
 

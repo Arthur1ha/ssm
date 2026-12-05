@@ -32,6 +32,19 @@ def recovered_attempts(steps: list[dict]) -> dict[int, int]:
     failures remain unresolved. The adapter, never the model, marks preflight.
     """
     recovered: dict[int, int] = {}
+    invalid: dict[str, list[int]] = {}
+    for index, step in enumerate(steps):
+        result = step.get("result") or {}
+        if (result.get("execution_phase") == "validation"
+                and result.get("dispatched") is False):
+            invalid.setdefault(step.get("tool"), []).append(index)
+        else:
+            if result.get("result") in SUCCESS:
+                recovered.update((failed, index) for failed in invalid.get(step.get("tool"), []))
+                invalid.pop(step.get("tool"), None)
+            # A different dispatched effect cannot repair an earlier intent.
+            if step.get("effectful") is not False:
+                invalid.clear()
     pending: list[int] = []
     request = None
     for index, step in enumerate(steps):

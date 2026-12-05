@@ -65,7 +65,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 - 新目标撤销旧等待和排队意图；模型返回、动作派发及发言发布前复核代次。旧任务真实回执仍按原 ID 保存，不能恢复旧目标。明确续接仅接受当前代次的原运行。
 - `task_id/request_id/run_id/trace_id` 沿原请求传递；超时查询，不换 ID 重发。停止请求、传输成功与物理停稳分别判定。
 - `POST /api/intents` 可携带 `request_id`，标识本次提交；续接仍归属原运行的目标代次。`POST /api/intents/stop` 接收 `request_id` 或服务端先前签发的 `goal_revision`，两者同时提供时必须对应同一目标。停止仅作用于当前会话拥有的指定目标及其子任务；重复请求复用原停止结果，过期目标返回 `result=superseded`，不影响新目标。提前到达的停止撤销指定请求的执行资格。停止成功返回 `result=cancelled`，`physical_stop` 独立表示 `confirmed/unknown/not_required`，设备细项在 `devices`；取消不撤销已完成动作，不丢弃原任务回执，也不能恢复旧追问。
-- Graph 按返回顺序串行执行工具；失败使本批余下调用失效，`executing/timeout/unknown` 暂停后续动作。
+- Graph 按返回顺序串行执行工具；失败使本批余下调用失效，`executing/timeout/unknown` 暂停后续动作。参数校验失败表示该调用尚未派发，字段级错误反馈给原运行修正，不占用动作账本或动作次数；已成功动作不重发。
 
 | 工具字段 | 语义 |
 | --- | --- |

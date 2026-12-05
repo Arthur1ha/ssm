@@ -82,7 +82,6 @@ def test_graph_save_retry_and_update_are_one_record_one_revision(behavior_graph)
 
 
 @pytest.mark.parametrize('mutation', [
-    lambda d: d.update(reusable=False),
     lambda d: d.update(steps=[d['graph']['transitions'][0]['steps'][0]]),
     lambda d: d['graph'].update(entry='done'),
     lambda d: d['graph']['nodes'][0].update(value='invented'),
@@ -128,12 +127,21 @@ def test_graph_cooldown_is_not_silently_applied_to_each_internal_transition(beha
         validate_definition(definition, catalog)
 
 
-def test_graph_cannot_be_authorized_by_legacy_transition_fingerprint(behavior_graph):
+def test_graph_requires_current_capability_fingerprint(behavior_graph):
     _, catalog, definition, _ = behavior_graph
     old_hash = '0' * 64
-    old_catalog = {**catalog, 'compatible_hashes': [old_hash]}
-    assert not capability_matches({'capability_hash': old_hash, 'definition': definition}, old_catalog)
+    assert not capability_matches({'capability_hash': old_hash, 'definition': definition}, catalog)
     assert capability_matches({'capability_hash': catalog['hash'], 'definition': definition}, catalog)
+
+
+@pytest.mark.parametrize('supplied', [None, False, True])
+def test_graph_derives_callable_behavior_without_a_separate_flag(behavior_graph, supplied):
+    _, catalog, definition, _ = behavior_graph
+    if supplied is None:
+        definition.pop('reusable')
+    else:
+        definition['reusable'] = supplied
+    assert validate_definition(definition, catalog)['reusable'] is True
 
 
 def test_legacy_sequence_contract_remains_valid(behavior_graph):

@@ -54,10 +54,12 @@ class BehaviorGraph(StrictModel):
 
 class Definition(StrictModel):
     reusable: StrictBool = Field(default=False,
-        description='可复用完整行为仅在显式应用或响应策略选中时执行，不作为全局动作条件或默认参数；为true时trigger/situation/emotion必须为空')
+        description='单链为true时仅在显式应用或响应策略选中时执行，不作为全局动作条件或默认参数；完整graph由系统确定为true，无需填写。为true时顶层trigger/situation/emotion必须为空')
     steps: list[Step] = Field(default_factory=list, max_length=12, description='有序的已有转换步骤；与graph二选一')
-    graph: BehaviorGraph | None = None
-    origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1)
+    graph: BehaviorGraph | None = Field(default=None,
+        description='完整行为图，与steps二选一；系统自动确定reusable=true。origins放在definition顶层，不放在graph内')
+    origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1,
+        description='教导适用的请求来源，位于definition顶层，与graph/steps同级')
     cooldown_s: StrictInt | StrictFloat | None = Field(default=None,
         description='仅用户明确要求重复执行间隔时填写秒数；未要求的新规则为null，修改其他内容保留原值。不得为避免重复自行补入冷却时间')
     trigger: Trigger | None = Field(default=None,
@@ -72,8 +74,10 @@ class Definition(StrictModel):
     def one_execution_definition(self):
         if bool(self.steps) == (self.graph is not None):
             raise ValueError('definition_requires_steps_or_graph')
-        if self.graph is not None and (not self.reusable or self.trigger or self.situation or self.emotion is not None):
-            raise ValueError('graph_requires_pure_behavior')
+        if self.graph is not None:
+            if self.trigger or self.situation or self.emotion is not None:
+                raise ValueError('graph_requires_pure_behavior')
+            self.reusable = True
         return self
 
 

@@ -139,7 +139,8 @@ async def test_each_queued_call_is_validated_before_dispatch(invalid, runtime):
         return {"result": "ok"}
 
     await run_role_graph(run, model=Model(batch), execute=execute, **runtime)
-    assert executed == ["wave"] and run.status == "rejected"
+    assert executed == ["wave"]
+    assert run.status == ("rejected" if invalid == "unknown_tool" else "partial")
     assert run.steps[0]["result"] == {"result": "ok", "final": False}
 
 

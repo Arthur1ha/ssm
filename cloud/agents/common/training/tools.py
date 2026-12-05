@@ -34,7 +34,8 @@ class ProposeTraining(BaseModel):
 
     先用 list_training 查询目录和已有记录，只引用真实支持的转换。
     单链行为使用 definition.steps，单动作也只有一步。完整事件驱动行为使用
-    reusable=true、steps=[] 和 definition.graph，顶层 trigger/situation/emotion 为空。
+    steps=[] 和 definition.graph，系统自动确定 reusable=true，顶层 trigger/situation/emotion 为空。
+    origins 在 definition 顶层，与 graph 同级，不放进 graph。
     graph 包含 entry、terminals、nodes 和 transitions；节点引用目录的状态字段与值，
     每条转换有 id/source/target/trigger/conditions/steps。trigger=null 表示到达源节点后继续，
     非空 trigger 表示等待新鲜事件；conditions 是当前转换的准入条件，不代替等待事件。
@@ -177,6 +178,8 @@ def _preserve_event_request(arguments, attempts, catalog):
     from cloud.agents.common.training.graph_definition import iter_steps
     new_steps = iter_steps(definition)
     for attempt in attempts:
+        if (attempt.get('result') or {}).get('execution_phase') == 'validation':
+            continue  # A malformed, never-dispatched definition is not a saved semantic baseline.
         old = attempt.get('params') or {}
         if (attempt.get('tool') != 'propose_training' or old.get('unit_id') != arguments.get('unit_id')
                 or old.get('operation') != arguments.get('operation')

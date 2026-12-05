@@ -1,13 +1,11 @@
 """Source-bound teaching contracts; declarations only, no network or devices."""
 from copy import deepcopy
-import hashlib
-import json
 import time
 
 import pytest
 
 from cloud.agents.common.training.catalog import catalog_for, capability_matches
-from cloud.agents.common.training.colors import COLOR_MATCHING, color_category
+from cloud.agents.common.training.colors import color_category
 from cloud.agents.common.training.events import (
     SHARED_EVENT_IDS, current_training_event, effective_action_params,
     event_cause, event_matches, repeated_event_effect, training_event_scope,
@@ -204,22 +202,6 @@ def test_category_filters_reject_ambiguous_or_unsupported_conditions(contract, e
         validate_definition(definition, catalog)
 
 
-def test_exact_rgb_predecessor_keeps_semantics_but_cannot_grant_category_filters(contract):
-    from cloud.agents.common.training.events import LEGACY_SHARED_EVENTS
-    _, _, catalog, definition = contract
-    predecessor = {key: deepcopy(catalog[key]) for key in ('unit_id', 'transitions', 'state_fields', 'events', 'limits')}
-    old_events = {item['id']: item for item in LEGACY_SHARED_EVENTS}
-    predecessor['events'] = [deepcopy(old_events.get(item['id'], item)) for item in predecessor['events']]
-    old_hash = hashlib.sha256(json.dumps(predecessor, sort_keys=True, ensure_ascii=False,
-                                        separators=(',', ':')).encode()).hexdigest()
-    record = {'capability_hash': old_hash, 'definition': deepcopy(definition)}
-    assert old_hash in catalog['compatible_hashes']
-    assert capability_matches(record, catalog)
-    record['definition']['trigger']['where'] = {'source_unit_id': 'other_lamp', 'action': 'BLINK', 'color': 'blue'}
-    assert not capability_matches(record, catalog)
-    record['capability_hash'] = catalog['hash']
-    assert capability_matches(record, catalog)
-    assert catalog['color_matching'] == COLOR_MATCHING
 
 
 @pytest.mark.parametrize('event_id', ['device.parameter_changed', 'device.action_started'])
@@ -261,24 +243,6 @@ def test_local_light_enum_is_checked(contract):
         validate_definition(definition, catalog)
 
 
-def test_proven_legacy_hash_cannot_authorize_new_event_permissions(contract):
-    target, _, catalog, definition = contract
-    # Reconstruct the exact predecessor independently of compatibility output.
-    legacy = {key: deepcopy(catalog[key]) for key in ('unit_id', 'transitions', 'state_fields', 'events', 'limits')}
-    legacy['events'] = deepcopy(target['training_observations_legacy'])
-    originals = {edge['id']: edge for region in target['state_machine']['regions']
-                 for edge in region['transitions']}
-    for edge in legacy['transitions']:
-        edge['events'] = deepcopy(originals[edge['id']].get('training_events_legacy', []))
-    old_hash = hashlib.sha256(json.dumps(legacy, sort_keys=True, ensure_ascii=False,
-                                        separators=(',', ':')).encode()).hexdigest()
-    assert old_hash in catalog['compatible_hashes']
-    record = {'capability_hash': old_hash, 'definition': deepcopy(definition)}
-    assert not capability_matches(record, catalog)
-    record['definition']['trigger'] = {'event_id': 'sensor.sound_detected', 'where': {'detected': True}}
-    assert capability_matches(record, catalog)
-    record['definition']['trigger'] = {'event_id': 'sensor.light_changed', 'where': {'level': 'DIM'}}
-    assert not capability_matches(record, catalog)
 
 
 def test_causal_effects_are_parameter_sensitive_and_context_local(contract):

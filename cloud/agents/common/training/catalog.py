@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from cloud.agents.common.training.events import (
-    SHARED_EVENTS, LEGACY_SHARED_EVENTS, DEVICE_EVENT_IDS, COLOR_EVENT_IDS, event_sources_for,
+    SHARED_EVENTS, DEVICE_EVENT_IDS, event_sources_for,
 )
 from cloud.agents.common.training.colors import COLOR_MATCHING
 from cloud.agents.common.training.timers import TIMER_EVENT
@@ -22,12 +22,10 @@ def transition_id(region, edge):
 
 
 def catalog_for(card: dict, *, source_cards=None) -> dict:
-    # Compatibility fingerprints are pure declaration work. Rebuilding all
-    # rollout predecessors on every camera/timer tick blocks the shared event
-    # loop. Include every declaration in the key; state and peer sources are
-    # projected afresh below and never cached as authorization or observation.
+    # Cache only current declarations. Live state and peer sources are projected
+    # afresh and never cached as authorization or observation.
     declaration = {key: card[key] for key in (
-        'unit_id', 'state_machine', 'skills', 'observations', 'training_observations_legacy') if key in card}
+        'unit_id', 'state_machine', 'skills', 'observations') if key in card}
     key = json.dumps(declaration, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     result = deepcopy(_declared_catalog(key))
     state = card.get('state') or {}
@@ -56,8 +54,6 @@ def _build_catalog(card: dict) -> dict:
     fields['requester_is_owner'] = {'type': 'boolean'}
     events = deepcopy(card.get('observations', []))
     transitions = []
-    added_ids = set()
-    native_control_ids = set()
     for region in regions:
         for edge in region.get('transitions', []):
             action = edge.get('action') or ''
@@ -83,101 +79,28 @@ def _build_catalog(card: dict) -> dict:
                 'events': [event_id for event_id in edge.get('training_events', []) if event_id in {e['id'] for e in events}]}
             if edge.get('composable_skill'):
                 item.update(skill_id=edge['skill_id'], completion=edge['completion'])
-                added_ids.add(item['id'])
-            if edge.get('velocity_control'):
-                native_control_ids.add(item['id'])
             transitions.append(item)
     transitions.sort(key=lambda e: e['id'])
     if len({e['id'] for e in transitions}) != len(transitions):
         raise ValueError('duplicate transition identity')
     result = {'unit_id': card['unit_id'], 'transitions': transitions, 'state_fields': fields,
               'events': events, 'limits': {'cooldown_s': {'minimum': 1, 'maximum': 3600}}}
-    predecessors = [deepcopy(result)]
-    if 'training_observations_legacy' in card:
-        legacy = deepcopy(result)
-        legacy['events'] = deepcopy(card['training_observations_legacy'])
-        original = {edge['id']: edge for region in regions for edge in region.get('transitions', [])}
-        for edge in legacy['transitions']:
-            raw = original.get(edge['id'], {})
-            if 'training_events_legacy' in raw:
-                edge['events'] = deepcopy(raw['training_events_legacy'])
-        predecessors.append(legacy)
     if any(edge['trainable'] for edge in transitions):
-        result['events'].extend(deepcopy(LEGACY_SHARED_EVENTS))
+        result['events'].extend(deepcopy(SHARED_EVENTS))
         for edge in result['transitions']:
             if edge['trainable']:
                 edge['events'].extend(sorted(DEVICE_EVENT_IDS))
-    predecessors.append(deepcopy(result))
-    if any(edge['trainable'] for edge in transitions):
         result['events'].append(deepcopy(TIMER_EVENT))
         for edge in result['transitions']:
             if edge['trainable']:
                 edge['events'].append('system.timer')
-    predecessors.append(deepcopy(result))
-    if 'training_observations_legacy' in card:
-        # Preserve deployed catalogs at every shared-event/timer rollout stage.
-        # Their fingerprints authorize only the observation IDs they contained.
-        current_ids = {event['id'] for event in card.get('observations', [])}
-        old_events = card['training_observations_legacy']
-        removed_events = current_ids - {event['id'] for event in old_events}
-        for predecessor in list(predecessors):
-            legacy = deepcopy(predecessor)
-            legacy['events'] = deepcopy(old_events) + [event for event in legacy['events']
-                                                        if event['id'] not in current_ids]
-            for edge in legacy['transitions']:
-                edge['events'] = [key for key in edge['events'] if key not in removed_events]
-            predecessors.append(legacy)
-    if any(edge['trainable'] for edge in transitions):
-        # Range semantics belong to the execution fingerprint. Old hashes keep
-        # exact RGB rules but cannot authorize the newly added category filter.
-        current_shared = {event['id']: event for event in SHARED_EVENTS}
-        result['events'] = [deepcopy(current_shared.get(event['id'], event)) for event in result['events']]
         result['color_matching'] = deepcopy(COLOR_MATCHING)
-        # Preserve additive Card rollouts built with the current color contract
-        # as well as the deployed exact-RGB predecessors above.
-        for predecessor in list(predecessors):
-            if not any(event['id'] == 'device.parameter_changed' for event in predecessor['events']):
-                continue
-            current = deepcopy(predecessor)
-            current['events'] = [deepcopy(current_shared.get(event['id'], event)) for event in current['events']]
-            current['color_matching'] = deepcopy(COLOR_MATCHING)
-            predecessors.append(current)
     # Provider health controls runtime admission, not execution capability.
-    # Keep raw predecessors below for already confirmed deployed fingerprints.
     capability = deepcopy(result)
     for event in capability['events']:
         event.pop('available', None)
         event.pop('unavailable_reason', None)
     result['hash'] = _fingerprint(capability)
-    for predecessor in list(predecessors):
-        stable = deepcopy(predecessor)
-        for event in stable['events']:
-            event.pop('available', None)
-            event.pop('unavailable_reason', None)
-        predecessors.append(stable)
-    if predecessors:
-        # A strictly additive rollout preserves the exact old fingerprint.
-        # It grants compatibility only to definitions using the unchanged
-        # original transitions; records and their saved versions stay intact.
-        exclusions, contracts = {}, {}
-        # Native controls arrived after composable skills. Preserve both exact
-        # deployed catalogs, and restrict each fingerprint to its own old IDs.
-        for predecessor in predecessors:
-            for removed in (set(), native_control_ids, native_control_ids | added_ids):
-                legacy = deepcopy(predecessor)
-                legacy['transitions'] = [edge for edge in legacy['transitions'] if edge['id'] not in removed]
-                fingerprint = _fingerprint(legacy)
-                if fingerprint != result['hash']:
-                    exclusions[fingerprint] = sorted(removed)
-                    contracts[fingerprint] = {
-                        'color_matching': legacy.get('color_matching') == result.get('color_matching'),
-                        'event_ids': [event['id'] for event in legacy['events']],
-                        'transition_events': {edge['id']: edge['events'] for edge in legacy['transitions']
-                                              if edge['trainable']}}
-        result['compatible_hashes'] = list(exclusions)
-        result['compatible_hash_exclusions'] = exclusions
-        result['compatible_hash_contracts'] = contracts
-        result['added_transition_ids'] = sorted(added_ids | native_control_ids)
     # Display names do not change execution capabilities or invalidate saved rules.
     result['presentation'] = {'actions': {
         edge.get('action'): edge.get('label') or edge.get('action')
@@ -188,38 +111,8 @@ def _build_catalog(card: dict) -> dict:
 
 
 def capability_matches(record: dict, catalog: dict) -> bool:
-    """Accept only current or provably unchanged pre-extension definitions."""
-    if record.get('capability_hash') == catalog['hash']:
-        return True
-    if (record.get('definition') or {}).get('graph') is not None:
-        # Graphs are new executable definitions. Old per-transition event
-        # fingerprints cannot authorize internal graph events or edges.
-        return False
-    if record.get('capability_hash') not in catalog.get('compatible_hashes', []):
-        return False
-    contract = catalog.get('compatible_hash_contracts', {}).get(record.get('capability_hash'))
-    trigger = (record.get('definition') or {}).get('trigger') or {}
-    if (trigger.get('event_id') in COLOR_EVENT_IDS and 'color' in trigger.get('where', {})
-            and not (contract or {}).get('color_matching')):
-        return False
-    if contract is not None:
-        definition = record.get('definition') or {}
-        edges = contract['transition_events']
-        if any(edge_id not in edges for step in definition.get('steps', [])
-               for edge_id in step.get('transition_ids', [])):
-            return False
-        trigger = definition.get('trigger')
-        if trigger:
-            if trigger.get('event_id') not in contract['event_ids']:
-                return False
-            first = (definition.get('steps') or [{}])[0]
-            if any(trigger['event_id'] not in edges[edge_id]
-                   for edge_id in first.get('transition_ids', [])):
-                return False
-    added = set(catalog.get('compatible_hash_exclusions', {}).get(record.get('capability_hash'),
-                                                               catalog.get('added_transition_ids', [])))
-    return not any(added.intersection(step.get('transition_ids', []))
-                   for step in record.get('definition', {}).get('steps', []))
+    """Only the current capability fingerprint authorizes a saved definition."""
+    return record.get('capability_hash') == catalog['hash']
 
 
 def declare_transition_ids(card: dict) -> dict:
