@@ -112,8 +112,9 @@
       entries = all.filter(item => !navigation.includes(item));
       entries.push({...navigation[0], id: 'group:navigation', label: '导航', variants: navigation.map(item=>({...item,variantLabel:'x' in (item.schema?.properties || {})?'坐标':'地点'}))});
     }
-    const events = (catalog?.events || []).filter(event => (catalog?.transitions || []).some(edge => edge.trainable && edge.events?.includes(event.id)))
-      .map(event => {
+    // Events are independent observations. A behavior's state-machine steps
+    // validate what can execute; they do not whitelist which observation may start it.
+    const events = (catalog?.events || []).map(event => {
         const schema=copy(event.params_schema || {type:'object',properties:Object.fromEntries(Object.entries(event.fields || {}).map(([key,type])=>[key,{type}])),required:Object.keys(event.fields || {})});
         for(const [key,field] of Object.entries(schema.properties || {}))if(field.type==='boolean' && ['detected','recognized'].includes(key))field.readOnly=true;
         const visualLabels={'vision.person_presence':'看到人','vision.owner_recognized':'看到主人',
@@ -444,8 +445,8 @@
   }
   function setTrigger(definition, event, where, catalog) {
     if(event?.manual || event?.id==='manual')event=null;
-    const first = stepEdges(definition.steps[0], catalog);
-    if (event && first.some(edge => !edge.events?.includes(event.id))) throw new Error('当前动作不支持这个触发事件。');
+    // A trigger starts a behavior; it neither selects nor authorizes a device
+    // transition. Event schema/source and transition legality are validated separately.
     const result = copy(definition);
     if(event)result.reusable=false;
     result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
