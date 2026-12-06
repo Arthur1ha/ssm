@@ -53,8 +53,8 @@ function trainingSnapshotRecords(snapshot,update) {
 }
 function trainingBundleReceipt(proposal,receipt) {
   if(receipt?.saved!==true || receipt.executed!==false || receipt.proposal_id!==proposal.proposal_id)return false;
-  return [['behaviors','teaching_id'],['policies','policy_id']].every(([kind,identity])=>{
-    const changes=proposal[kind] || [],saved=receipt[kind];
+  return [['behaviors','teaching_id'],['policies','policy_id'],['boards','board_id']].every(([kind,identity])=>{
+    const changes=proposal[kind] || [],saved=receipt[kind] || (kind==='boards'?[]:null);
     return Array.isArray(saved) && saved.length===changes.length && changes.every(change=>{
       const expected=change.after || change.before;
       const found=saved.find(item=>item[identity]===expected?.[identity]);
@@ -502,7 +502,9 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         ...item,...(action==='confirm' ? {confirmed:true,behaviors:(item.behaviors || []).map(change=>({...change,
           after:result.behaviors.find(record=>record.teaching_id===(change.after || change.before)?.teaching_id) || change.after})),
           policies:(item.policies || []).map(change=>({...change,
-            after:result.policies.find(policy=>policy.policy_id===(change.after || change.before)?.policy_id) || change.after}))} : {cancelled:true}),
+            after:result.policies.find(policy=>policy.policy_id===(change.after || change.before)?.policy_id) || change.after})),
+          boards:(item.boards || []).map(change=>({...change,
+            after:result.boards?.find(board=>board.board_id===(change.after || change.before)?.board_id) || change.after}))} : {cancelled:true}),
       }));
       setProposalErrors(previous=>({...previous,[target.proposal_id]:''}));
       await getProposal(target.proposal_id); await loadHistory(); await load();

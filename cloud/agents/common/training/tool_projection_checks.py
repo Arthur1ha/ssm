@@ -27,6 +27,8 @@ def teaching_api(monkeypatch, tmp_path):
     definition = {'steps': [{'transition_ids': [edge['id'] for edge in catalog['transitions']
         if edge['action'] == 'SET_STEADY'], 'defaults': {'r': 160, 'g': 50, 'b': 255, 'brightness': 20}}],
         'origins': ['user_delegated', 'agent_autonomous']}
+    definition['steps'].append({'transition_ids': [edge['id'] for edge in catalog['transitions']
+        if edge['action'] == 'TURN_OFF'], 'defaults': {}})
     requests = []
     def edit(name='紫色常亮'):
         return {'key': 'purple', 'operation': 'create', 'expected_revision': 0,

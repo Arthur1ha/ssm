@@ -52,7 +52,7 @@ def validate_conflicts(policy, data):
         raise ResponsePolicyError('response_policy_conflict', 409, details=found)
 
 
-def save_locked(args, data, catalog, *, check_conflicts=True):
+def save_locked(args, data, catalog, *, check_conflicts=True, reserved_id=None):
     """Stage normalized SavePolicy fields under the caller's partition lock.
 
     Authentication and request parsing belong to the outer service. No writes
@@ -62,7 +62,7 @@ def save_locked(args, data, catalog, *, check_conflicts=True):
         raise ResponsePolicyError('response_policy_partition_mismatch', 422)
     if args['capability_hash'] != catalog['hash']:
         raise ResponsePolicyError('capability_changed', 409)
-    policy_id = args['policy_id'] or 'rsp_' + uuid4().hex
+    policy_id = args['policy_id'] or reserved_id or 'rsp_' + uuid4().hex
     current = data['response_policies'].get(policy_id)
     _check_version(current, args['expected_revision'])
     if current is None and len(data['response_policies']) >= 500:

@@ -23,11 +23,11 @@ def authoring_flow(monkeypatch, tmp_path, app):
     dog = {'unit_id': 'go2', 'agent_type': 'robot', 'observations': [],
            'skills': [{'invoke': {'action': action}, 'params_schema': {
                'type': 'object', 'properties': {}, 'additionalProperties': False}}
-               for action in ('Dance1', 'Hello')],
+               for action in ('Dance1', 'Hello', 'Stretch')],
            'state_machine': {'regions': [{'id': 'body', 'state_field': 'body_state',
                'states': ['standing'], 'transitions': [
                    {'src': 'standing', 'dst': 'standing', 'trigger': action, 'action': action}
-                   for action in ('Dance1', 'Hello')]}]}}
+                   for action in ('Dance1', 'Hello', 'Stretch')]}]}}
     lamp = {'unit_id': 'desk_lamp', 'agent_type': 'actuator', 'skills': [],
             'state_machine': {'regions': [{'id': 'lamp', 'state_field': 'ism',
                 'states': ['OFF', 'ON', 'BLINKING'], 'transitions': []}]}}
@@ -43,9 +43,11 @@ def authoring_flow(monkeypatch, tmp_path, app):
 
     def behavior(key, action, name):
         edge = next(row for row in catalog['transitions'] if row['action'] == action)
+        following = next(row for row in catalog['transitions'] if row['action'] == 'Stretch')
         return {'key': key, 'operation': 'create', 'expected_revision': 0, 'name': name,
                 'definition': {'origins': ['user_delegated', 'agent_autonomous'],
-                               'steps': [{'transition_ids': [edge['id']], 'defaults': {}}]}}
+                               'steps': [{'transition_ids': [edge['id']], 'defaults': {}},
+                                         {'transition_ids': [following['id']], 'defaults': {}}]}}
 
     def policy(mode, candidates):
         return {'operation': 'create', 'expected_revision': 0, 'name': '灯闪烁时回应',
@@ -71,6 +73,31 @@ async def confirm(client, headers, env, proposal):
         headers=headers, json={'expected_revision': 0, 'capability_hash': env.catalog['hash']})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.mark.asyncio
+async def test_native_action_uses_board_proposal_instead_of_library(client, authoring_flow):
+    env = authoring_flow
+    headers = await login_admin(client)
+    native = env.behavior('native', 'Hello', '挥手')
+    native['definition']['steps'] = native['definition']['steps'][:1]
+    body = {'unit_id': 'go2', 'capability_hash': env.catalog['hash'], 'user_text': '记住这个编排'}
+    rejected = await client.post('/api/training/proposals', headers=headers, json={**body, 'behaviors': [native]})
+    assert rejected.status_code == 422
+    assert rejected.json()['detail']['code'] == 'single_action_requires_board'
+    body['boards'] = [{'name': '互动', 'expected_revision': 0, 'entries': [],
+        'behavior': {'name': '互动', 'expected_revision': 0, 'definition': {
+            'origins': ['user_delegated'], 'graph': {'entry': 'ready', 'terminals': [],
+                'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}],
+                'transitions': [{'id': 'act', 'source': 'ready', 'target': 'ready',
+                    'steps': native['definition']['steps'], 'completion': 'finish'}]}}}}]
+    assert (await client.post('/api/training/proposals', json=body)).status_code == 403
+    response = await client.post('/api/training/proposals', headers=headers, json=body)
+    assert response.status_code == 201, response.text
+    saved = await confirm(client, headers, env, response.json())
+    assert saved['executed'] is False
+    assert saved['boards'][0]['behavior_id'] == saved['behaviors'][0]['teaching_id']
+    assert len(saved['behaviors'][0]['definition']['graph']['nodes']) == 1
 
 
 @pytest.mark.asyncio
@@ -100,7 +127,7 @@ async def test_a_independent_behavior_is_confirmed_loaded_and_explicitly_executa
     result = await run_training_workflow(prepared, context, run_id='explicit-dance',
         snapshot=lambda: {'body_state': 'standing'},
         execute=lambda action, *_: calls.append(action) or {'result': 'ok'})
-    assert result['result'] == 'ok' and calls == ['Dance1']
+    assert result['result'] == 'ok' and calls == ['Dance1', 'Stretch']
 
 
 @pytest.mark.asyncio
@@ -147,7 +174,7 @@ async def test_b_one_confirmation_saves_distinct_behavior_and_fixed_policy_then_
             snapshot=lambda: {'body_state': 'standing'},
             execute=lambda action, *_: calls.append(action) or {'result': 'ok'})
     assert (await run())['result'] == 'ok'
-    assert (await run())['replayed'] is True and calls == ['Dance1']
+    assert (await run())['replayed'] is True and calls == ['Dance1', 'Stretch']
 
 
 @pytest.mark.asyncio

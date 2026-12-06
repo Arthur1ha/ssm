@@ -49,6 +49,7 @@ class BehaviorState(TypedDict, total=False):
     entry_node: str
     entry_event_id: str | None
     returning: bool
+    finishing: bool
     composite_exit: str | None
 
 
@@ -472,9 +473,9 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         if current.get(node['field']) != node['value']:
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked',
                 'error': 'state_unknown' if current.get(node['field']) is None else 'source_state_unavailable'}}
-        if state['node'] in graph['terminals']:
+        if state.get('finishing') or state['node'] in graph['terminals']:
             return {'done': not bool(state.get('frames')), 'returning': bool(state.get('frames')),
-                    'waiting': False, 'result': {'result': 'ok'}}
+                    'finishing': False, 'waiting': False, 'result': {'result': 'ok'}}
         event = state.get('event')
         if event is not None and not _fresh(event):
             return {'event': None, 'waiting': True, 'wait_since': time.time(),
@@ -622,7 +623,9 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             return {'done': True, 'waiting': False, 'result': {**result, **identity}, 'receipts': receipts}
         edge = next(row for row in state['prepared']['record']['definition']['graph']['transitions']
                     if row['id'] == state['transition_id'])
+        finished = edge.get('completion') == 'finish'
         return {'node': edge['target'], 'visit': state['visit'] + 1, 'event': None,
+                'finishing': finished,
                 'started': True, 'receipts': receipts, 'composite_exit': None, 'entry_event_id': None,
                 'result': {**result, **identity}}
 

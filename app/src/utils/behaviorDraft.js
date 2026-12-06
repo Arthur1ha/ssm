@@ -285,11 +285,18 @@
         id:edge.id,source:edge.source,target:edge.completionTarget || edge.target,
         trigger:copy(edge.definition.trigger || null),conditions:copy(edge.conditions || []),steps:copy(edge.definition.steps || []),
         ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
+        ...(edge.completion==='finish'?{completion:'finish'}:{}),
       })),
     }};
   }
   const allSteps = definition => definition?.graph
     ? definition.graph.transitions.flatMap(edge=>edge.steps || []) : definition?.steps || [];
+  function actionCount(definition,records=[],path=[]) {
+    return allSteps(definition).length+(definition?.graph?.transitions || []).reduce((count,edge)=>{
+      const id=edge.behavior?.teaching_id,record=records.find(row=>row.teaching_id===id);
+      return count+(record && !path.includes(id)?actionCount(record.definition,records,[...path,id]):0);
+    },0);
+  }
   function optionsBetween(catalog, source, target, {base=false,states=null} = {}) {
     if (!source || !target) return [];
     const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
@@ -414,6 +421,7 @@
         ...((record.external_entries || []).find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer')
           ?{external_trigger:copy(record.external_entries.find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer').trigger)}:{}),
         ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
+        ...(edge.completion==='finish'?{completion:'finish'}:{}),
         name,base:false,editing:true,dirty:false,...identity}));
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
@@ -563,7 +571,7 @@
       if(nodes.some(node=>!reached.has(node.id)))issues.push('还有无法从起点到达的状态。');
       const visiting=new Set(),visited=new Set();
       const autoCycle=id=>{if(visiting.has(id))return true;if(visited.has(id))return false;visiting.add(id);
-        for(const edge of edges.filter(row=>row.source===id && !row.trigger))if(autoCycle(edge.target))return true;
+        for(const edge of edges.filter(row=>row.source===id && !row.trigger && row.completion!=='finish' && row.behavior?.completion!=='finish'))if(autoCycle(edge.target))return true;
         visiting.delete(id);visited.add(id);return false;};
       if(nodes.some(node=>autoCycle(node.id)))issues.push('循环中至少需要一个等待事件，不能无限自动执行。');
       return unique(issues);
@@ -622,8 +630,9 @@
     const definition=record.definition;
     if(definition.graph){
       const graph=definition.graph,entry=graph.nodes.find(node=>node.id===graph.entry);
-      return entry?.field===source.field && entry.value===source.value && !!graph.terminals?.length
-        && graph.terminals.every(id=>{const node=graph.nodes.find(node=>node.id===id);return node?.field===target.field && node.value===target.value;});
+      const ends=[...(graph.terminals || []),...graph.transitions.filter(edge=>edge.completion==='finish').map(edge=>edge.target)];
+      return entry?.field===source.field && entry.value===source.value && !!ends.length
+        && ends.every(id=>{const node=graph.nodes.find(node=>node.id===id);return node?.field===target.field && node.value===target.value;});
     }
     const first=stepEdges(definition.steps?.[0],catalog),end=stepEnd(definition.steps?.[definition.steps.length-1],catalog);
     return first.some(edge=>edge.state_field===source.field && edge.src===source.value) && end?.field===target.field && end.value===target.value;
@@ -663,7 +672,7 @@
     isPhaseNode,admissionState,restoreLayout,
     capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,runFactsFor,callableBetween,
-    parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
+    parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

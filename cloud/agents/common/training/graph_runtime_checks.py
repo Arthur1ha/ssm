@@ -105,6 +105,35 @@ async def test_graph_wait_does_not_execute_later_edge_until_fresh_event(graph_en
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['ok', 'unknown', 'accepted_without_observation'])
+async def test_finishing_self_loop_runs_once_and_requires_observed_completion(graph_env, outcome):
+    env = graph_env
+    definition = deepcopy(env.record['definition'])
+    graph = definition['graph']
+    graph['nodes'] = [graph['nodes'][0]]
+    graph['terminals'] = []
+    graph['transitions'] = [{'id': 'once', 'source': 'start', 'target': 'start', 'trigger': None,
+        'conditions': [], 'completion': 'finish', 'steps': [
+            *graph['transitions'][0]['steps'], *graph['transitions'][1]['steps']]}]
+    definition = validate_definition(definition, env.catalog)
+    # Transient execution retains all ordinary state, goal and checkpoint checks.
+    prepared = {**env.prepared, 'record': {**env.record, 'definition': definition}, 'transient': True}
+    calls = []
+    async def execute(action, params, trusted, request_id):
+        calls.append((action, request_id))
+        if outcome == 'unknown':
+            return {'result': 'unknown'}
+        env.state['pose'] = 'active' if action == 'UP' or outcome == 'accepted_without_observation' else 'idle'
+        return {'result': 'ok'}
+    result = await run(env, prepared, execute=execute)
+    assert result['behavior_graph_finished']
+    assert result['result'] == {'ok': 'ok', 'unknown': 'unknown', 'accepted_without_observation': 'blocked'}[outcome]
+    assert [call[0] for call in calls] == (['UP'] if outcome == 'unknown' else ['UP', 'DOWN'])
+    replay = await run(env, prepared, execute=execute)
+    assert replay['replayed'] and len(calls) <= 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['old_event', 'wrong_event', 'disconnect', 'connection_epoch', 'version'])
 async def test_stale_or_invalid_graph_cannot_resume(graph_env, change):
     env = graph_env

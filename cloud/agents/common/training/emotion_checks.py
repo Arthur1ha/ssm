@@ -25,6 +25,8 @@ def teaching(monkeypatch, tmp_path):
     definition = {'steps': [{'transition_ids': [edge['id'] for edge in catalog['transitions']
         if edge['action'] == 'SET_STEADY'], 'defaults': {'r': 160, 'g': 50, 'b': 255, 'brightness': 20}}],
         'origins': ['user_delegated', 'agent_autonomous']}
+    definition['steps'].append({'transition_ids': [edge['id'] for edge in catalog['transitions']
+        if edge['action'] == 'TURN_OFF'], 'defaults': {}})
     def save(value=None):
         pending = service.propose({'unit_id': card['unit_id'], 'capability_hash': catalog['hash'],
             'behaviors': [{'key': 'purple', 'operation': 'create', 'expected_revision': 0,

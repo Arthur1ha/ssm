@@ -49,6 +49,23 @@ def peer_chain(monkeypatch, tmp_path):
     return target, source, catalog, session, api
 
 
+def native_board(catalog, source_id, action, defaults):
+    edges = [row for row in catalog['transitions'] if row['action'] == 'BLINK']
+    values = list(dict.fromkeys([row['src'] for row in edges] + [row['completion_state'] for row in edges]))
+    nodes = [{'id': 'state_' + value, 'field': 'ism', 'value': value} for value in values]
+    trigger = {'event_id': 'device.action_started', 'where': {'source_unit_id': source_id, 'action': action}}
+    return {'name': '伴奏', 'expected_revision': 0,
+        'behavior': {'name': '伴奏', 'expected_revision': 0, 'definition': {
+            'origins': ['agent_autonomous'], 'graph': {
+                'entry': nodes[0]['id'], 'entries': [node['id'] for node in nodes[1:]], 'terminals': [],
+                'nodes': nodes, 'transitions': [
+                    {'id': 'blink_' + row['src'], 'source': 'state_' + row['src'],
+                     'target': 'state_' + row['completion_state'], 'completion': 'finish',
+                     'steps': [{'transition_ids': [row['id']], 'defaults': defaults}]} for row in edges]}}},
+        'entries': [{'name': '狗动作时伴奏', 'expected_revision': 0,
+                     'entry_node': node['id'], 'trigger': deepcopy(trigger)} for node in nodes]}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["Hello", "Dance1", "Dance2"])
 async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_chain, action):
@@ -59,15 +76,8 @@ async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_
     blink_edges = [row for row in catalog["transitions"] if row["action"] == "BLINK"]
     defaults = {"r": 200, "g": 60, "b": 255, "count": 0}
     proposal = await tools.propose_training({
-        "unit_id": target["unit_id"], "behaviors": [{"key": "blink", "operation": "create",
-            "name": "持续闪紫光", "effect_text": "灯持续闪紫光",
-            "definition": {"origins": ["agent_autonomous"], "steps": [{
-                "transition_ids": [row["id"] for row in blink_edges], "defaults": defaults}]}}],
-        "policies": [{"operation": "create", "name": "狗动作时伴奏", "definition": {
-            "mode": "fixed", "candidates": [{"behavior_key": "blink"}],
-            "trigger": {"event_id": "device.action_started", "where": {
-                "source_unit_id": source["unit_id"], "action": action}}}}]},
-        {"source_text": session["training_source"].text}, api)
+        'unit_id': target['unit_id'], 'boards': [native_board(catalog, source['unit_id'], action, defaults)]},
+        {'source_text': session['training_source'].text}, api)
     assert proposal["status"] == "pending"
 
     now = time.time()
@@ -107,9 +117,11 @@ async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_
         selected, = candidates(state)
         assert (selected["teaching_id"], selected["revision"]) == (
             saved["teaching_id"], saved["revision"])
-        assert selected["params"] == defaults
-        edge = next(row for row in blink_edges if row["id"] == selected["transition_id"])
-        assert edge["src"] == state
+        graph = selected['graph']
+        transition = next(row for row in graph['transitions'] if row['source'] == selected['entry_node'])
+        assert transition['steps'][0]['defaults'] == defaults
+        edge = next(row for row in blink_edges if row['id'] in transition['steps'][0]['transition_ids'])
+        assert edge['src'] == state
     assert candidates(event={**occurrence, "source_unit_id": "other_robot"}) == []
     assert candidates(event={**occurrence, "ts": now - 6, "deadline": now - 1}) == []
     assert candidates(event={**occurrence, "values": {"action": "Sit", "params": {}}}) == []
@@ -123,13 +135,10 @@ async def test_multi_action_trigger_returns_contract_error_without_saving_a_part
         "defaults": {"r": 200, "g": 60, "b": 255, "count": 0}}]}
     original = deepcopy(definition)
     with pytest.raises(ValueError) as failure:
-        await tools.propose_training({"unit_id": target["unit_id"], "behaviors": [{
-            "key": "blink", "operation": "create", "name": "伴奏", "definition": definition}],
-            "policies": [{"operation": "create", "name": "狗跳舞时伴奏", "definition": {
-                "mode": "fixed", "candidates": [{"behavior_key": "blink"}],
-                "trigger": {"event_id": "device.action_started", "where": {
-                    "source_unit_id": source["unit_id"], "action": ["Dance1", "Dance2"]}}}}]},
-            {"source_text": session["training_source"].text}, api)
+        await tools.propose_training({'unit_id': target['unit_id'],
+            'boards': [native_board(catalog, source['unit_id'], ['Dance1', 'Dance2'],
+                                   definition['steps'][0]['defaults'])]},
+            {'source_text': session['training_source'].text}, api)
     assert "source_action_must_be_single_string" in str(getattr(failure.value, 'details', failure.value))
     assert definition == original
     with store.partition_lock(target["unit_id"], space_id="main") as data:

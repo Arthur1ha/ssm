@@ -7,17 +7,22 @@ from cloud.agents.common.training.catalog import catalog_for
 logger = logging.getLogger(__name__)
 
 TEACHING_GUIDANCE = (
-    "教导是创建或修改独立行为与响应策略的入口。training 和默认 list_training 只提供分页索引。"
+    "教导是创建或修改白板编排与多动作行为的入口。training 和默认 list_training 只提供分页索引。"
     "创建前查询确切能力；查看或修改时用 list_training(details=true) 和确切对象/转换/事件 ID 读取完整定义。"
     "context_page.has_more 表示还有内容，不能把当前页当作全部；未列出不表示不存在。"
-    "用户只要求学会一种行为时只创建 Behavior，不绑定外部事件；用户要求遇到事件响应时创建 Response Policy，"
+    "原生动作、行为库与白板各有职责：单个动作直接放在白板graph转换的steps中，不创建独立行为；"
+    "一条step的多个合法源状态候选仍只算一个动作，动作前后姿态也不算额外动作。"
+    "多动作流程才可保存为独立行为，供白板引用；临时执行原生动作直接用设备工具，不创建配置。"
+    "事件响应统一以boards提交白板编排，behavior是白板内部主图，不是新增行为库资源；entries是内部启动绑定。"
+    "白板转换可用behavior={behavior_key,completion}引用同一草案新建的多动作行为，后端在预览和确认时解析teaching_id。"
+    "修改先读取board_id、主图及全部启动绑定的确切版本；不改写设备基础状态机。"
     "先读取可能复用行为的完整定义，核对动作顺序、参数、条件、来源、内部等待及结束方式，"
     "语义一致时以 teaching_id 引用，不按相同名称或单个动作认定可以复用；候选 revision 由后端解析为最新行为版本，无需单独升级引用。"
     "按用户的完整目的划分行为：共同完成一个目的的动作链保存为一个行为，不按工具或单步动作逐个拆分。"
     "各次独立成立的外部事件响应可分别配置；后续动作依赖此前阶段或事件时，保留为同一 graph 的内部流程。"
     "先区分用户要求的动作、外部启动、内部等待、选择条件和结束方式，再提出草案；不以减少或增加对象数量代替忠实表达。"
-    "行为名称概括启动后完成的动作或完整互动，effect_text 解释实际流程和结束方式，不复述外部触发条件；"
-    "响应策略名称概括触发与响应关系。流程本身包含等待时可在行为名称和说明中表达，不强行命名为基础动作。"
+    "行为名称使用简短的描述性用途名称，优先沿用用户称呼；不罗列动作、参数、顺序或触发条件，"
+    "effect_text与definition分别说明和定义具体流程、内部等待及结束方式。白板名称概括编排目的，启动绑定不是用户单独管理的策略。"
     "固定响应 mode=fixed，条件选择 mode=conditions，智能选择 mode=agent。"
     "只要求遇到事件执行指定完整行为时用fixed，不另加智能判断；"
     "instructions和候选situation只表达agent模式的额外选择偏好，不复述trigger，其他模式留空。"
@@ -26,6 +31,8 @@ TEACHING_GUIDANCE = (
     "行为 definition 只用 steps 或 graph（二选一）及 origins；可复用属性由后端推导，无需填写。"
     "外部启动事件和启动时的选择偏好属于策略；graph 内部转换仍可各自等待事件或按条件继续，整图共享一个 ID/版本。"
     "内部 trigger=null 表示到达后继续，非空表示等新鲜事件；不能把多事件互动缩成连续动作。"
+    "原生动作完成回到相同状态时可复用同一节点画自循环，不为前后姿态相同复制节点；"
+    "转换completion=finish表示动作真实完成后结束本图，适用于一次性自循环；continue表示继续或等待后续事件，不能建立无限自动循环。"
     "graph.decisions 按精确 source+trigger 绑定同源转换组，mode=fixed/conditions/agent；"
     "分支 conditions 始终为硬条件，instructions 与分支 situation 仅用于智能选择，不能据此编造观察。"
     "graph 内每条转换在 steps 与 behavior 中二选一；behavior={teaching_id,completion} 引用同设备已有行为，不填写子版本，"
@@ -71,6 +78,8 @@ def decision_context(unit_id: str, *, space_id: str = "main",
         catalog = catalog_for(service._target(unit_id, space_id))
         records = store.list_records(unit_id, space_id=space_id)
         policies = list_policies(unit_id, space_id=space_id)
+        with store.partition_lock(unit_id, space_id=space_id) as data:
+            boards = [row for row in data['workboards'].values() if row['desired_status'] != 'removed']
     except (ValueError, OSError) as exc:
         logger.warning("Training context unavailable for %s: %s", unit_id, exc)
         return {**result, "status": "unavailable"}
@@ -85,5 +94,6 @@ def decision_context(unit_id: str, *, space_id: str = "main",
         result['behaviors'].append(record)
     result['policies'] = [row
         for row in policies if row['desired_status'] == 'enabled' and row['capability_hash'] == catalog['hash']]
+    result['boards'] = boards
     from cloud.agents.common.training.model_context import training_view
     return {**training_view(result), 'transitions': []}

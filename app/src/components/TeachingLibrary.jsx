@@ -41,7 +41,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     .sort((a,b)=>(b.updated_at || b.created_at || 0)-(a.updated_at || a.created_at || 0)
       || a.teaching_id.localeCompare(b.teaching_id));
   const bundle=(training.proposals || []).find(item=>item.proposal_id===target?.proposal_id && trainingProposalOpen(item));
-  const proposals=(bundle?.behaviors || []).filter(item=>item.operation!=='remove')
+  const proposals=(bundle?.behaviors || []).filter(item=>item.operation!=='remove' && !item.board_id)
     .map(item=>trainingProposalBehavior(bundle,(item.after || item.before).teaching_id));
   const newProposals=proposals.filter(item=>!records.some(record=>record.teaching_id===item.teaching_id));
   const navigate=navigation=>{setMenu(null);setRemoveError('');onNavigate(navigation);};

@@ -18,6 +18,7 @@ def bundle_env(policy_env):
         env.session['session_id'], '请记住我的行为和响应要求', 'authoring-run')}
     env.behavior = {'key': 'dance', 'operation': 'create', 'name': '跳舞',
         'definition': authoring.authored_definition(env.records[0]['definition'])}
+    env.behavior['definition']['steps'] = [deepcopy(row['definition']['steps'][0]) for row in env.records]
     env.rule = {'operation': 'create', 'name': '看到信号就跳舞', 'definition': {
         'trigger': {'event_id': 'sensor.signal', 'where': {'detected': True}},
         'mode': 'fixed', 'candidates': [{'behavior_key': 'dance'}]}}

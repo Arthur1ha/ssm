@@ -17,6 +17,16 @@ def iter_steps(definition):
     return list(definition.get('steps') or [])
 
 
+def action_count(definition, records, *, path=()):
+    """Count authored action invocations, not legal source-state alternatives."""
+    count = len(iter_steps(definition))
+    for edge in (definition.get('graph') or {}).get('transitions', []):
+        reference = (edge.get('behavior') or {}).get('teaching_id')
+        if reference and reference not in path and reference in records:
+            count += action_count(records[reference]['definition'], records, path=(*path, reference))
+    return count
+
+
 def graph_transition(record_or_definition, transition_id):
     definition = record_or_definition.get('definition', record_or_definition)
     graph = definition.get('graph') or {}
@@ -128,6 +138,8 @@ def validate_graph(definition, catalog):
             checked = validate_definition(probe, catalog)
             edge['steps'], edge['trigger'] = checked['steps'], checked['trigger']
         else:
+            if edge['behavior'].get('behavior_key') is not None:
+                raise ValueError('unresolved_behavior_reference')
             validate_trigger_definition(edge['trigger'], catalog)
         _conditions_valid(edge['conditions'], catalog)
         source, target = nodes[edge['source']], nodes[edge['target']]
@@ -149,7 +161,8 @@ def validate_graph(definition, catalog):
             raise ValueError('ambiguous_behavior_transition')
         signatures.add(signature)
         outgoing[edge['source']].append(edge['target'])
-        if edge['trigger'] is None:
+        if (edge['trigger'] is None and edge.get('completion') != 'finish'
+                and (edge.get('behavior') or {}).get('completion') != 'finish'):
             automatic[edge['source']].append(edge['target'])
     reachable = reachable_nodes(graph, [graph['entry'], *entries])
     if reachable != set(nodes):
@@ -198,7 +211,9 @@ def validate_behavior_references(record, records, catalog, *, path=()):
         if child_graph:
             entry = next(node for node in child_graph['nodes'] if node['id'] == child_graph['entry'])
             callable_nodes = reachable_nodes(child_graph, [child_graph['entry']])
-            ends = [node for node in child_graph['nodes'] if node['id'] in child_graph['terminals']
+            finish_targets = {edge['target'] for edge in child_graph['transitions']
+                              if edge.get('completion') == 'finish'}
+            ends = [node for node in child_graph['nodes'] if node['id'] in {*child_graph['terminals'], *finish_targets}
                     and node['id'] in callable_nodes]
             starts = {(entry['field'], entry['value'])}
             destinations = {(node['field'], node['value']) for node in ends}

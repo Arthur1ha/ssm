@@ -99,7 +99,7 @@ def _check_timer_at_commit(policy, now):
             raise _training().TrainingError('timer_time_must_be_future')
 
 
-def _plan(request, data, catalog, source, now, identities=None):
+def _plan(request, data, catalog, source, now, identities=None, *, library=True):
     training = _training()
     if request['capability_hash'] != catalog['hash']:
         raise training.TrainingError('capability_changed', 409)
@@ -135,6 +135,14 @@ def _plan(request, data, catalog, source, now, identities=None):
     for row in behavior_rows:
         if row['after']['desired_status'] == 'enabled':
             validate_behavior_references(row['after'], staged, catalog)
+            if library:
+                from cloud.agents.common.training.graph_definition import action_count
+                owned = {board.get('behavior_id') for board in data['workboards'].values()}
+                if row['after']['teaching_id'] in owned:
+                    raise training.TrainingError('board_root_requires_board_edit')
+                if action_count(row['after']['definition'], staged) < 2:
+                    raise training.TrainingError('single_action_requires_board', details=(
+                        '单个原生动作直接编排在白板转换中；行为库只保存多动作流程。'))
     staged_policies = deepcopy(data['response_policies'])
     for position, edit in enumerate(request['policies']):
         current = data['response_policies'].get(edit['policy_id']) if edit['policy_id'] else None
@@ -185,8 +193,69 @@ def _plan(request, data, catalog, source, now, identities=None):
 
 
 def _identities(proposal):
-    return {'behaviors': {row['key']: row['after']['teaching_id'] for row in proposal['behaviors']},
-            'policies': [row['after']['policy_id'] for row in proposal['policies']]}
+    return {'behaviors': {row['key']: row['after']['teaching_id'] for row in proposal['behaviors']
+                         if not row.get('board_id')},
+            'policies': [row['after']['policy_id'] for row in proposal['policies'] if not row.get('board_id')],
+            'boards': [{'board_id': row['after']['board_id'], 'behavior_id': row['after']['behavior_id'],
+                        'policies': row['after']['policy_ids']} for row in proposal.get('boards', [])]}
+
+
+def _plan_bundle(request, data, catalog, source, now, proposal_id, identities=None):
+    """Use the same board transaction for conversation previews and confirmation."""
+    training = _training()
+    behaviors, policies = _plan(request, data, catalog, source, now, identities)
+    working = deepcopy(data)
+    for index, row in enumerate(behaviors):
+        row['after'] = training._commit(working, row['after'], row['expected_revision'],
+                                        proposal_id + '_b' + str(index))
+    now = training._now()
+    for row in policies:
+        row['after']['updated_at'] = now
+        if row['before'] is None:
+            row['after']['created_at'] = now
+        _check_timer_at_commit(row['after'], now)
+        row['after'] = responses._commit(working, row['after'],
+            working['response_policies'].get(row['after']['policy_id']))
+    boards = []
+    from cloud.agents.common.training.workboards import stage_save
+    reserved = (identities or {}).get('boards', [])
+    for index, edit in enumerate(request.get('boards', [])):
+        before = deepcopy(working)
+        edit = deepcopy(edit)
+        definition = (edit.get('behavior') or {}).get('definition') or {}
+        for edge in (definition.get('graph') or {}).get('transitions', []):
+            call = edge.get('behavior') or {}
+            key = call.pop('behavior_key', None)
+            if key is not None:
+                referenced = next((row['after'] for row in behaviors if not row.get('board_id')
+                                   and row.get('key') == key and row['operation'] != 'remove'), None)
+                if referenced is None:
+                    raise training.TrainingError('candidate_behavior_key_unavailable')
+                call['teaching_id'] = referenced['teaching_id']
+        working, receipt = stage_save({**edit, 'unit_id': request['unit_id'],
+            'capability_hash': request['capability_hash']}, working, catalog,
+            identities=reserved[index] if index < len(reserved) else None)
+        board = receipt['board']
+        boards.append({'operation': 'update' if edit['board_id'] else 'create',
+            'expected_revision': edit['expected_revision'],
+            'before': before['workboards'].get(board['board_id']), 'after': board})
+        for kind, identity, records, changed in (
+            ('behaviors', 'teaching_id', before['records'], [receipt['behavior']] if receipt.get('behavior') else []),
+            ('policies', 'policy_id', before['response_policies'],
+             [*receipt.get('policies', []), *receipt.get('removed_policies', [])]),
+        ):
+            rows = behaviors if kind == 'behaviors' else policies
+            for record in changed:
+                old = records.get(record[identity])
+                if any(row['after'][identity] == record[identity] for row in rows):
+                    raise training.TrainingError('duplicate_teaching_change')
+                rows.append({'board_id': board['board_id'],
+                    **({'key': 'board_root_' + str(index)} if kind == 'behaviors' else {}),
+                    'operation': 'remove' if record['desired_status'] == 'removed' else 'update' if old else 'create',
+                    'expected_revision': old['revision'] if old else 0, 'before': old, 'after': record})
+    for row in policies:
+        _check_timer_at_commit(row['after'], training._now())
+    return working, behaviors, policies, boards
 
 
 def _revision_identities(previous, request):
@@ -208,6 +277,14 @@ def _revision_identities(previous, request):
         if any(replacement[key] != row[key] for key in ('policy_id', 'expected_revision')):
             raise training.TrainingError('proposal_base_mismatch', 409)
         if (replacement['operation'] == 'create') != (row['operation'] == 'create'):
+            raise training.TrainingError('proposal_base_mismatch', 409)
+    if len(old.get('boards', [])) != len(request['boards']):
+        raise training.TrainingError('teaching_bundle_incomplete')
+    for row, replacement in zip(old.get('boards', []), request['boards']):
+        if any(row[key] != replacement[key] for key in ('board_id', 'expected_revision')):
+            raise training.TrainingError('proposal_base_mismatch', 409)
+        if any((row.get('behavior') or {}).get(key) != (replacement.get('behavior') or {}).get(key)
+               for key in ('teaching_id', 'expected_revision')):
             raise training.TrainingError('proposal_base_mismatch', 409)
     return _identities(previous)
 
@@ -252,8 +329,8 @@ def preview(proposal, data, catalog):
                 reasons.append({'code': code})
         if not reasons:
             try:
-                _, policies = _plan(proposal['request'], data, catalog, proposal['source_text'],
-                                    training._now(), _identities(proposal))
+                _, _, policies, _ = _plan_bundle(proposal['request'], data, catalog, proposal['source_text'],
+                    training._now(), proposal['proposal_id'], _identities(proposal))
             except (training.TrainingError, ResponsePolicyError, ValueError) as exc:
                 reasons.append({'code': getattr(exc, 'code', 'invalid_training_request'),
                                 'details': getattr(exc, 'details', str(exc))})
@@ -262,13 +339,14 @@ def preview(proposal, data, catalog):
         for side in ('before', 'after'):
             if row[side]:
                 row[side].update(training._explain(row[side], catalog))
-    names = [row['after']['name'] for row in [*behaviors, *policies]]
+    boards = deepcopy(proposal.get('boards', []))
+    names = [row['after']['name'] for row in [*behaviors, *policies, *boards] if not row.get('board_id')]
     status = ('confirmed' if confirmed else 'cancelled' if cancelled else 'superseded' if superseded
               else 'expired' if expired else 'blocked' if reasons else 'pending')
     return {key: deepcopy(proposal[key]) for key in (
         'proposal_id', 'unit_id', 'capability_hash', 'source_kind', 'source_text', 'source_run_id',
         'created_at', 'expires_at', 'request')} | {
-        'expected_revision': 0, 'behaviors': behaviors, 'policies': policies,
+        'expected_revision': 0, 'behaviors': behaviors, 'policies': policies, 'boards': boards,
         'confirmation_allowed': not reasons and not confirmed, 'reasons': reasons,
         'confirmed': confirmed, 'cancelled': cancelled, 'superseded': superseded,
         'superseded_by': proposal.get('superseded_by'), 'expired': expired, 'status': status,
@@ -298,7 +376,9 @@ def propose(value, session, *, source_kind='conversation', proposal_id=None):
             raise training.TrainingError('proposal_already_confirmed', 409)
         now = training._now()
         identities = _revision_identities(previous, request) if previous else None
-        behaviors, policies = _plan(request, data, catalog, source.text, now, identities)
+        proposal_id = proposal_id or 'tpr_' + uuid4().hex
+        _, behaviors, policies, boards = _plan_bundle(request, data, catalog, source.text, now,
+                                                     proposal_id, identities)
         if len(data['teaching_proposals']) >= 51000:
             raise training.TrainingError('proposal_storage_limit')
         pending = sum(1 for old in data['teaching_proposals'].values()
@@ -306,10 +386,10 @@ def propose(value, session, *, source_kind='conversation', proposal_id=None):
             and old['proposal_id'] not in data['teaching_receipts'])
         if pending >= 500:
             raise training.TrainingError('pending_proposal_limit')
-        proposal = {'schema_version': 3, 'proposal_id': proposal_id or 'tpr_' + uuid4().hex,
+        proposal = {'schema_version': 3, 'proposal_id': proposal_id,
             'unit_id': request['unit_id'], 'capability_hash': catalog['hash'],
             'session_id': session['session_id'], 'source_text': source.text, 'source_run_id': source.run_id,
-            'source_kind': source_kind, 'request': request, 'behaviors': behaviors, 'policies': policies,
+            'source_kind': source_kind, 'request': request, 'behaviors': behaviors, 'policies': policies, 'boards': boards,
             'created_at': now, 'expires_at': now + 1800, 'cancelled_at': None, 'superseded_by': None}
         data['teaching_proposals'][proposal['proposal_id']] = proposal
         if previous:
@@ -374,25 +454,14 @@ def confirm(proposal_id, expected_revision, session, *, capability_hash=None):
         if proposal_id in data['teaching_receipts']:
             return deepcopy(data['teaching_receipts'][proposal_id])
         catalog = catalog_for(training._target(unit_id, session['space_id']))
-        behaviors, policies = _plan(proposal['request'], data, catalog, proposal['source_text'],
-                                   training._now(), _identities(proposal))
-        # Work on a copy until every commit and resulting partition validates.
-        working = deepcopy(data)
-        saved_behaviors = [training._commit(working, row['after'], row['expected_revision'],
-            proposal_id + '_b' + str(index)) for index, row in enumerate(behaviors)]
-        # Authoring validation and record staging may cross a timer boundary.
-        # Anchor policies to this confirmation commit, and reject an elapsed
-        # one-off occurrence before publishing any part of the transaction.
-        confirmed_at = training._now()
-        for row in policies:
-            row['after']['updated_at'] = confirmed_at
-            if row['before'] is None:
-                row['after']['created_at'] = confirmed_at
-            _check_timer_at_commit(row['after'], confirmed_at)
-        saved_policies = [responses._commit(working, row['after'], working['response_policies'].get(row['after']['policy_id']))
-                          for row in policies]
+        working, behaviors, policies, boards = _plan_bundle(
+            proposal['request'], data, catalog, proposal['source_text'], training._now(),
+            proposal_id, _identities(proposal))
+        saved_behaviors = [row['after'] for row in behaviors]
+        saved_policies = [row['after'] for row in policies]
         result = {'proposal_id': proposal_id, 'saved': True, 'executed': False,
-                  'behaviors': saved_behaviors, 'policies': saved_policies, 'cursor': working['cursor']}
+                  'behaviors': saved_behaviors, 'policies': saved_policies,
+                  'boards': [row['after'] for row in boards], 'cursor': working['cursor']}
         working['teaching_receipts'][proposal_id] = deepcopy(result)
         from cloud.agents.common.training.models import Partition
         validated = Partition.model_validate(working).model_dump()

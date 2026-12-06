@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 import time
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import Field, StrictInt, StrictStr, TypeAdapter, model_validator
@@ -10,17 +10,12 @@ from pydantic import Field, StrictInt, StrictStr, TypeAdapter, model_validator
 from cloud.agents.common.training import service as training, store
 from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.models import (
-    AuthorBehaviorDefinition, BoardLayout, BoardPosition, CapabilityHash, Identifier,
-    Partition, StrictModel, TeachingBehaviorEdit, Timestamp, Trigger,
+    CapabilityHash, Identifier, Partition, StrictModel, TeachingBehaviorEdit, Timestamp,
+    TeachingBoardEdit, WorkboardLayout, WorkboardBehavior, WorkboardEntry, WorkboardPolicyRemoval,
 )
 from cloud.agents.common.training.responses.models import SavePolicy
 
-InstanceKey = Annotated[StrictStr, Field(min_length=1, max_length=512)]
 _IDENTIFIER = TypeAdapter(Identifier)
-
-
-class WorkboardLayout(StrictModel):
-    positions: dict[InstanceKey, BoardPosition] = Field(default_factory=dict, max_length=2048)
 
 
 class Workboard(StrictModel):
@@ -47,69 +42,9 @@ class Workboard(StrictModel):
         return self
 
 
-class WorkboardPolicyRemoval(StrictModel):
-    policy_id: Identifier
-    expected_revision: StrictInt = Field(ge=1)
-
-
-class WorkboardBehavior(StrictModel):
-    teaching_id: Identifier | None = None
-    expected_revision: StrictInt = Field(ge=0)
-    name: StrictStr = Field(min_length=1, max_length=120)
-    effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
-    definition: AuthorBehaviorDefinition
-    layout: BoardLayout | None = None
-
-    @model_validator(mode='after')
-    def statechart_definition(self):
-        if self.definition.graph is None:
-            raise ValueError('workboard_requires_statechart')
-        return self
-
-
-class WorkboardEntry(StrictModel):
-    policy_id: Identifier | None = None
-    expected_revision: StrictInt = Field(ge=0)
-    name: StrictStr = Field(min_length=1, max_length=120)
-    trigger: Trigger
-    entry_node: Identifier | None = None
-    desired_status: Literal['enabled', 'disabled'] = 'enabled'
-
-    @model_validator(mode='after')
-    def exact_entry_version(self):
-        if (self.policy_id is None and self.expected_revision != 0
-                or self.policy_id is not None and self.expected_revision < 1):
-            raise ValueError('workboard_entry_requires_exact_version')
-        return self
-
-
-class SaveWorkboard(StrictModel):
+class SaveWorkboard(TeachingBoardEdit):
     unit_id: Identifier
-    board_id: Identifier | None = None
-    expected_revision: StrictInt = Field(ge=0)
     capability_hash: CapabilityHash
-    name: StrictStr = Field(min_length=1, max_length=120)
-    policy_ids: list[Identifier] = Field(default_factory=list, max_length=500)
-    layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
-    policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)
-    behavior: WorkboardBehavior | None = None
-    entries: list[WorkboardEntry] | None = Field(default=None, max_length=500)
-
-    @model_validator(mode='after')
-    def distinct_policies(self):
-        if not self.name.strip():
-            raise ValueError('workboard_name_required')
-        if len(set(self.policy_ids)) != len(self.policy_ids):
-            raise ValueError('duplicate_workboard_policy')
-        removed = [row.policy_id for row in self.policy_removals]
-        if len(set(removed)) != len(removed):
-            raise ValueError('duplicate_workboard_policy_removal')
-        if set(removed) & set(self.policy_ids):
-            raise ValueError('workboard_removed_policy_still_referenced')
-        if self.entries is not None:
-            if any(row.policy_id in removed for row in self.entries if row.policy_id is not None):
-                raise ValueError('workboard_policy_edit_remove_conflict')
-        return self
 
 
 class DeleteWorkboard(StrictModel):
@@ -158,7 +93,7 @@ def snapshot(unit_id, session):
                 'cursor': data['cursor']}
 
 
-def _save_behavior(args, current, working, catalog, board_id):
+def _save_behavior(args, current, working, catalog, board_id, identities):
     """The main statechart is owned by this board, not a copied library child."""
     from cloud.agents.common.training import authoring
     edit = args['behavior']
@@ -170,7 +105,9 @@ def _save_behavior(args, current, working, catalog, board_id):
         'operation': 'update' if identity is not None else 'create'}).model_dump()
     planned, _ = authoring._plan({'unit_id': args['unit_id'], 'capability_hash': args['capability_hash'],
         'behaviors': [change], 'policies': []}, working, catalog,
-        '通过智能编排白板保存：' + args['name'], time.time())
+        '通过智能编排白板保存：' + args['name'], time.time(),
+        identities={'behaviors': {'board_root': identities.get('behavior_id')}, 'policies': []},
+        library=False)
     row = planned[0]
     return training._commit(working, row['after'], row['expected_revision'],
                             'workboard_' + board_id + '_' + str(args['expected_revision'] + 1))
@@ -187,7 +124,7 @@ def _entry_targets(candidates, records):
     return result
 
 
-def _save_entries(args, current, working, catalog, behavior, baseline):
+def _save_entries(args, current, working, catalog, behavior, baseline, identities):
     """Compile entry bindings onto the original response admission contract."""
     from cloud.agents.common.training.responses.service import save_locked, validate_conflicts
     graph = behavior['definition'].get('graph')
@@ -213,13 +150,13 @@ def _save_entries(args, current, working, catalog, behavior, baseline):
     saved, used = [], set()
     shared = _other_policy_references(baseline, args['board_id'])
     allowed = set(args['policy_ids']) | set(current['policy_ids'] if current else [])
-    for group in groups.values():
-        identities = {entry['policy_id'] for entry in group if entry['policy_id'] is not None}
+    for position, group in enumerate(groups.values()):
+        requested_ids = {entry['policy_id'] for entry in group if entry['policy_id'] is not None}
         versions = {entry['expected_revision'] for entry in group if entry['policy_id'] is not None}
         statuses = {entry['desired_status'] for entry in group}
-        if len(identities) > 1 or len(versions) > 1 or len(statuses) > 1:
+        if len(requested_ids) > 1 or len(versions) > 1 or len(statuses) > 1:
             raise training.TrainingError('workboard_entry_group_conflict', 409)
-        policy_id = next(iter(identities), None)
+        policy_id = next(iter(requested_ids), None)
         if policy_id is not None:
             if policy_id not in allowed:
                 raise training.TrainingError('workboard_policy_not_referenced')
@@ -249,83 +186,95 @@ def _save_entries(args, current, working, catalog, behavior, baseline):
                 or _entry_targets(previous['definition']['candidates'], baseline['records'])
                 != _entry_targets(request['definition']['candidates'], working['records'])):
             raise training.TrainingError('workboard_shared_entry_conflict', 409, details=policy_id)
-        saved.append(save_locked(request, working, catalog, check_conflicts=False))
+        reserved = identities.get('policies', [])
+        saved.append(save_locked(request, working, catalog, check_conflicts=False,
+            reserved_id=reserved[position] if position < len(reserved) else None))
     for policy in saved:
         validate_conflicts(policy, working)
     return saved
+
+
+def stage_save(request, data, catalog, *, identities=None):
+    """Plan one board inside the caller's atomic transaction; never publish."""
+    args = SaveWorkboard.model_validate(request).model_dump()
+    if args['unit_id'] != data['unit_id'] or args['capability_hash'] != catalog['hash']:
+        raise training.TrainingError('capability_changed', 409)
+    identities = identities or {}
+    board_id = args['board_id'] or identities.get('board_id') or 'board_' + uuid4().hex
+    current = _current(data, board_id, args['expected_revision'])
+    if args['board_id'] is not None and current is None:
+        raise training.TrainingError('workboard_not_found', 404)
+    if current is None and len(data['workboards']) >= 500:
+        raise training.TrainingError('workboard_limit', 409)
+    for policy_id in args['policy_ids']:
+        policy = data['response_policies'].get(policy_id)
+        if (policy is None or policy['desired_status'] == 'removed'
+                or (policy['unit_id'], policy['space_id']) != (args['unit_id'], data['space_id'])):
+            raise training.TrainingError('workboard_policy_unavailable', 409, details=policy_id)
+    working = deepcopy(data)
+    saved_behavior = None
+    behavior_id = current.get('behavior_id') if current else None
+    if args['behavior'] is not None:
+        saved_behavior = _save_behavior(args, current, working, catalog, board_id, identities)
+        behavior_id = saved_behavior['teaching_id']
+    saved_entries = []
+    removed_policies = []
+    if args['policy_removals']:
+        from cloud.agents.common.training.responses.service import _check_version, remove_locked
+        shared = _other_policy_references(data, board_id)
+        for removal in args['policy_removals']:
+            policy_id = removal['policy_id']
+            if current is not None and policy_id not in current['policy_ids']:
+                raise training.TrainingError('workboard_policy_not_referenced')
+            policy = working['response_policies'].get(policy_id)
+            if (policy is None or (policy['unit_id'], policy['space_id'])
+                    != (args['unit_id'], data['space_id'])):
+                raise training.TrainingError('workboard_policy_unavailable', 409, details=policy_id)
+            _check_version(policy, removal['expected_revision'])
+            if policy_id not in shared:
+                removed_policies.append(remove_locked(policy_id, {
+                    'unit_id': args['unit_id'], 'expected_revision': removal['expected_revision'],
+                    'capability_hash': args['capability_hash']}, working, catalog))
+    if args['entries'] is not None:
+        behavior = working['records'].get(behavior_id)
+        if behavior is None or behavior['desired_status'] != 'enabled':
+            raise training.TrainingError('workboard_behavior_unavailable', 409)
+        saved_entries = _save_entries(args, current, working, catalog, behavior, data, identities)
+        final_ids = [policy['policy_id'] for policy in saved_entries]
+        prior_ids = current['policy_ids'] if current else args['policy_ids']
+        if any(policy_id not in final_ids and working['response_policies'][policy_id]['desired_status'] != 'removed'
+               and policy_id not in {row['policy_id'] for row in args['policy_removals']}
+               for policy_id in prior_ids if policy_id in working['response_policies']):
+            raise training.TrainingError('workboard_entry_removal_required', 409)
+        args['policy_ids'] = final_ids
+    now = time.time()
+    board = Workboard.model_validate({
+        'board_id': board_id, 'unit_id': args['unit_id'], 'space_id': data['space_id'],
+        'name': args['name'].strip(), 'revision': args['expected_revision'] + 1,
+        'policy_ids': args['policy_ids'], 'behavior_id': behavior_id,
+        'layout': args['layout'], 'desired_status': 'enabled',
+        'created_at': current['created_at'] if current else now, 'updated_at': now,
+    }).model_dump()
+    working['workboards'][board_id] = board
+    working['cursor'] += 1
+    validated = Partition.model_validate(working).model_dump()
+    receipt = {'saved': True, 'executed': False, 'board': deepcopy(board), 'cursor': working['cursor'],
+        **({'behavior': saved_behavior} if saved_behavior is not None else {}),
+        **({'policies': saved_entries} if args['entries'] is not None else {}),
+        **({'removed_policies': removed_policies} if removed_policies else {})}
+    return validated, receipt
 
 
 def save(request, session):
     training._session(session, admin=True)
     args = SaveWorkboard.model_validate(request).model_dump()
     catalog = _catalog(args['unit_id'], session, args['capability_hash'], admin=True)
-    board_id = args['board_id'] or 'board_' + uuid4().hex
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
-        current = _current(data, board_id, args['expected_revision'])
-        if args['board_id'] is not None and current is None:
-            raise training.TrainingError('workboard_not_found', 404)
-        if current is None and len(data['workboards']) >= 500:
-            raise training.TrainingError('workboard_limit', 409)
-        for policy_id in args['policy_ids']:
-            policy = data['response_policies'].get(policy_id)
-            if (policy is None or policy['desired_status'] == 'removed'
-                    or (policy['unit_id'], policy['space_id']) != (args['unit_id'], session['space_id'])):
-                raise training.TrainingError('workboard_policy_unavailable', 409, details=policy_id)
-        working = deepcopy(data)
-        saved_behavior = None
-        behavior_id = current.get('behavior_id') if current else None
-        if args['behavior'] is not None:
-            saved_behavior = _save_behavior(args, current, working, catalog, board_id)
-            behavior_id = saved_behavior['teaching_id']
-        saved_entries = []
-        removed_policies = []
-        if args['policy_removals']:
-            from cloud.agents.common.training.responses.service import _check_version, remove_locked
-            shared = _other_policy_references(data, board_id)
-            for removal in args['policy_removals']:
-                policy_id = removal['policy_id']
-                if current is not None and policy_id not in current['policy_ids']:
-                    raise training.TrainingError('workboard_policy_not_referenced')
-                policy = working['response_policies'].get(policy_id)
-                if (policy is None or (policy['unit_id'], policy['space_id'])
-                        != (args['unit_id'], session['space_id'])):
-                    raise training.TrainingError('workboard_policy_unavailable', 409, details=policy_id)
-                _check_version(policy, removal['expected_revision'])
-                if policy_id not in shared:
-                    removed_policies.append(remove_locked(policy_id, {
-                        'unit_id': args['unit_id'], 'expected_revision': removal['expected_revision'],
-                        'capability_hash': args['capability_hash']}, working, catalog))
-        if args['entries'] is not None:
-            behavior = working['records'].get(behavior_id)
-            if behavior is None or behavior['desired_status'] != 'enabled':
-                raise training.TrainingError('workboard_behavior_unavailable', 409)
-            saved_entries = _save_entries(args, current, working, catalog, behavior, data)
-            final_ids = [policy['policy_id'] for policy in saved_entries]
-            prior_ids = current['policy_ids'] if current else args['policy_ids']
-            if any(policy_id not in final_ids and working['response_policies'][policy_id]['desired_status'] != 'removed'
-                   and policy_id not in {row['policy_id'] for row in args['policy_removals']}
-                   for policy_id in prior_ids if policy_id in working['response_policies']):
-                raise training.TrainingError('workboard_entry_removal_required', 409)
-            args['policy_ids'] = final_ids
-        now = time.time()
-        board = Workboard.model_validate({
-            'board_id': board_id, 'unit_id': args['unit_id'], 'space_id': session['space_id'],
-            'name': args['name'].strip(), 'revision': args['expected_revision'] + 1,
-            'policy_ids': args['policy_ids'], 'behavior_id': behavior_id,
-            'layout': args['layout'], 'desired_status': 'enabled',
-            'created_at': current['created_at'] if current else now, 'updated_at': now,
-        }).model_dump()
-        working['workboards'][board_id] = board
-        working['cursor'] += 1
-        validated = Partition.model_validate(working).model_dump()
+        working, receipt = stage_save(args, data, catalog)
         data.clear()
-        data.update(validated)
-        cursor = data['cursor']
-    _publish(board, cursor)
-    return {'saved': True, 'executed': False, 'board': deepcopy(board), 'cursor': cursor,
-            **({'behavior': saved_behavior} if saved_behavior is not None else {}),
-            **({'policies': saved_entries} if args['entries'] is not None else {}),
-            **({'removed_policies': removed_policies} if removed_policies else {})}
+        data.update(working)
+    _publish(receipt['board'], receipt['cursor'])
+    return receipt
 
 
 def remove(board_id, request, session):

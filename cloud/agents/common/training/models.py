@@ -38,8 +38,16 @@ class BehaviorNode(StrictModel):
 
 
 class BehaviorCall(StrictModel):
-    teaching_id: Identifier
+    teaching_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    behavior_key: Identifier | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='仅白板草案引用同一组合草案内的新建多动作行为；保存前后端解析为teaching_id')
     completion: Literal['return', 'finish'] = 'return'
+
+    @model_validator(mode='after')
+    def exact_reference(self):
+        if (self.teaching_id is None) == (self.behavior_key is None):
+            raise ValueError('behavior_call_requires_one_reference')
+        return self
 
 
 class BehaviorTransition(StrictModel):
@@ -51,11 +59,16 @@ class BehaviorTransition(StrictModel):
     situation: StrictStr = Field(default='', max_length=2000)
     steps: list[Step] = Field(default_factory=list, max_length=12)
     behavior: BehaviorCall | None = None
+    completion: Literal['continue', 'finish'] = Field(default='continue',
+        exclude_if=lambda value: value == 'continue',
+        description='原生动作真实完成后继续或结束本图；finish允许单节点一次性自循环，不重复派发')
 
     @model_validator(mode='after')
     def one_transition_execution(self):
         if bool(self.steps) == (self.behavior is not None):
             raise ValueError('transition_requires_steps_or_behavior')
+        if self.behavior is not None and self.completion != 'continue':
+            raise ValueError('behavior_call_owns_completion')
         return self
 
 
@@ -99,6 +112,8 @@ class Definition(StrictModel):
         if bool(self.steps) == (self.graph is not None):
             raise ValueError('definition_requires_steps_or_graph')
         if self.graph is not None:
+            if any(edge.behavior and edge.behavior.behavior_key is not None for edge in self.graph.transitions):
+                raise ValueError('unresolved_behavior_reference')
             if self.trigger or self.situation or self.emotion is not None:
                 raise ValueError('graph_requires_pure_behavior')
             self.reusable = True
@@ -276,7 +291,8 @@ class TeachingBehaviorEdit(StrictModel):
     operation: Literal['create', 'update', 'remove']
     teaching_id: Identifier | None = None
     expected_revision: StrictInt = Field(default=0, ge=0)
-    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=120,
+        description='简短的描述性用途名称；优先沿用用户称呼，不罗列动作、参数、顺序或触发条件')
     effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
     definition: AuthorBehaviorDefinition | None = None
     layout: BoardLayout | None = None
@@ -376,21 +392,94 @@ class TeachingPolicyEdit(StrictModel):
         return self
 
 
+InstanceKey = Annotated[StrictStr, Field(min_length=1, max_length=512)]
+
+
+class WorkboardLayout(StrictModel):
+    positions: dict[InstanceKey, BoardPosition] = Field(default_factory=dict, max_length=2048)
+
+
+class WorkboardPolicyRemoval(StrictModel):
+    policy_id: Identifier
+    expected_revision: StrictInt = Field(ge=1)
+
+
+class WorkboardBehavior(StrictModel):
+    teaching_id: Identifier | None = None
+    expected_revision: StrictInt = Field(ge=0)
+    name: StrictStr = Field(min_length=1, max_length=120)
+    effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
+    definition: AuthorBehaviorDefinition
+    layout: BoardLayout | None = None
+
+    @model_validator(mode='after')
+    def statechart_definition(self):
+        if self.definition.graph is None:
+            raise ValueError('workboard_requires_statechart')
+        return self
+
+
+class WorkboardEntry(StrictModel):
+    policy_id: Identifier | None = None
+    expected_revision: StrictInt = Field(ge=0)
+    name: StrictStr = Field(min_length=1, max_length=120)
+    trigger: Trigger
+    entry_node: Identifier | None = None
+    desired_status: Literal['enabled', 'disabled'] = 'enabled'
+
+    @model_validator(mode='after')
+    def exact_entry_version(self):
+        if (self.policy_id is None and self.expected_revision != 0
+                or self.policy_id is not None and self.expected_revision < 1):
+            raise ValueError('workboard_entry_requires_exact_version')
+        return self
+
+
+class TeachingBoardEdit(StrictModel):
+    board_id: Identifier | None = None
+    expected_revision: StrictInt = Field(ge=0)
+    name: StrictStr = Field(min_length=1, max_length=120)
+    policy_ids: list[Identifier] = Field(default_factory=list, max_length=500)
+    layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
+    policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)
+    behavior: WorkboardBehavior | None = None
+    entries: list[WorkboardEntry] | None = Field(default=None, max_length=500)
+
+    @model_validator(mode='after')
+    def distinct_policies(self):
+        if not self.name.strip():
+            raise ValueError('workboard_name_required')
+        if len(set(self.policy_ids)) != len(self.policy_ids):
+            raise ValueError('duplicate_workboard_policy')
+        removed = [row.policy_id for row in self.policy_removals]
+        if len(set(removed)) != len(removed):
+            raise ValueError('duplicate_workboard_policy_removal')
+        if set(removed) & set(self.policy_ids):
+            raise ValueError('workboard_removed_policy_still_referenced')
+        if self.entries is not None:
+            if any(row.policy_id in removed for row in self.entries if row.policy_id is not None):
+                raise ValueError('workboard_policy_edit_remove_conflict')
+        return self
+
+
 class TeachingProposalRequest(StrictModel):
     unit_id: Identifier
     capability_hash: CapabilityHash
     behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
     policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
+    boards: list[TeachingBoardEdit] = Field(default_factory=list, max_length=12)
     supersedes_proposal_id: Identifier | None = None
 
     @model_validator(mode='after')
     def complete_bundle(self):
-        if not self.behaviors and not self.policies:
-            raise ValueError('teaching_requires_behavior_or_policy')
+        if not self.behaviors and not self.policies and not self.boards:
+            raise ValueError('teaching_requires_behavior_or_board')
         keys = [row.key for row in self.behaviors]
         ids = [row.teaching_id for row in self.behaviors if row.teaching_id]
         policy_ids = [row.policy_id for row in self.policies if row.policy_id]
-        if len(set(keys)) != len(keys) or len(set(ids)) != len(ids) or len(set(policy_ids)) != len(policy_ids):
+        board_ids = [row.board_id for row in self.boards if row.board_id]
+        if (len(set(keys)) != len(keys) or len(set(ids)) != len(ids)
+                or len(set(policy_ids)) != len(policy_ids) or len(set(board_ids)) != len(board_ids)):
             raise ValueError('duplicate_teaching_change')
         return self
 

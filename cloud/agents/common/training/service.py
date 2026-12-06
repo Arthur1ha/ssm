@@ -305,7 +305,9 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
                     for row in data['response_policies'].values() if row['desired_status'] != 'removed']
         return {'unit_id': unit_id, 'space_id': viewer['space_id'], 'catalog': catalog,
                 'cursor': data['cursor'], 'records': projected, 'behaviors': projected,
-                'policies': policies, 'proposals': proposals}
+                'policies': policies, 'proposals': proposals,
+                'boards': deepcopy([row for row in data['workboards'].values()
+                                    if row['desired_status'] != 'removed'])}
 
 
 def acknowledge(unit_id: str, revisions: dict, service_context: ExecutorContext) -> dict:

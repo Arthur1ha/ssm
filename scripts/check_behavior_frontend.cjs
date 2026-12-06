@@ -248,7 +248,7 @@ const html = fs.readFileSync('app/index.html','utf8');
     await page.waitForFunction(()=>window.__sources.some(source=>source.url.includes('connection/stream')));
     await page.evaluate(()=>{for(const source of __sources){source.onopen?.();source.onmessage?.({data:JSON.stringify(__state)});}});
     await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length>=3);
-    assert.equal(await page.$('.behavior-shelf'),null,'The protected base state machine has no authoring palette');
+    assert(await page.$('.behavior-shelf'),'The base state machine displays Card-derived device capabilities');
     await page.waitForSelector('.teaching-library');
     await page.waitForFunction(()=>__layoutRuns>0 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
     assert.equal(await page.$('.behavior-state__connect,[data-behavior-port],.behavior-state__menu'),null,
@@ -295,8 +295,9 @@ const html = fs.readFileSync('app/index.html','utf8');
         const catalog=__fixtures.go2.catalog;
         __records=[['wave','礼貌致意','Hello'],['sit','安静陪伴','Sit']].map(([teaching_id,name,action])=>{
           const edge=catalog.transitions.find(item=>item.action===action&&item.src==='standing');
+          const before=catalog.transitions.find(item=>item.action==='Stretch'&&item.src==='standing');
           return {teaching_id,name,unit_id:'go2',revision:1,desired_status:'enabled',loaded_revision:1,load_status:'loaded',
-            capability_hash:catalog.hash,definition:BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([BehaviorDraft.stepFor(edge)]))};
+            capability_hash:catalog.hash,definition:BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([BehaviorDraft.stepFor(before),BehaviorDraft.stepFor(edge)]))};
         });
         __policies=[{policy_id:'greeting',unit_id:'go2',revision:1,name:'主人互动',desired_status:'enabled',valid:true,
           definition:{trigger:{event_id:'vision.person_presence',where:{detected:true}},mode:'agent',instructions:'根据当次观察选择互动方式',
@@ -613,11 +614,13 @@ const html = fs.readFileSync('app/index.html','utf8');
       const hello=await page.evaluate(()=>BehaviorDraft.capabilities(__fixtures.go2.card,__fixtures.go2.catalog).actions.flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello').id);
       await page.$eval(`[data-behavior-capability="${hello}"]`,node=>node.click());
       await page.$eval('[data-behavior-node] .behavior-state__content',node=>node.click());
-      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===2);
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===1 && document.querySelectorAll('[data-behavior-edge]').length===1);
       await page.keyboard.press('Escape');
-      assert.equal(await page.$$eval('[data-behavior-node-role]',nodes=>nodes.length),2,
-        'Adding a same-pose action creates independent initial/completion nodes instead of an automatic self-loop.');
-      assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false);
+      assert.equal(await page.$$eval('[data-behavior-node-role]',nodes=>nodes.length),1,
+        'A same-pose action reuses one state node and finishes after one self-loop.');
+
+      assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),true,
+        'A single native action cannot be saved as an independent library behavior.');
       assert.deepEqual(errors,[]);
       console.log('PASS: one behavior Record, repeated physical states, internal event editing, explicit entry/terminal markers, whole-graph save and startup.');
       return;
@@ -1053,6 +1056,12 @@ const html = fs.readFileSync('app/index.html','utf8');
     }
     if(process.argv.includes('--control')) {
       await page.setViewport({width:1440,height:1000});
+      const greeting=await page.evaluate(()=>BehaviorDraft.capabilities(__fixtures.go2.card,__fixtures.go2.catalog).actions.find(item=>item.action==='Hello').id);
+      await page.$eval(`[data-behavior-capability="${greeting}"]`,node=>node.click());
+      await page.waitForSelector('[data-behavior-focus-edge]',{visible:true});
+      assert.equal(await page.$eval('[data-behavior-focus-edge] [data-field="action"]',node=>node.selectedOptions[0].textContent),'挥手');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Selecting a native capability only opens manual controls');
+      await page.keyboard.press('Escape');
       const native=fixture.go2.card.state_machine.regions.flatMap(region=>region.transitions)
         .find(edge=>edge.velocity_control);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Opening controls never starts physical movement');

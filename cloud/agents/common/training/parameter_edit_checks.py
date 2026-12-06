@@ -21,14 +21,16 @@ def editing(monkeypatch, tmp_path):
             'type': 'object', 'properties': {
                 'level': {'type': 'number', 'minimum': .1, 'maximum': 1},
                 'style': {'type': 'string', 'enum': ['soft', 'sharp']},
-                'mode': {'type': 'string', 'enum': ['signal']}}}}],
+                'mode': {'type': 'string', 'enum': ['signal']}}}},
+        {'invoke': {'action': 'RESET'}, 'params_schema': {'type': 'object', 'properties': {}}}],
         'observations': [{'id': 'object.appeared', 'name': '看到',
                           'fields': {'target': 'string', 'detected': 'boolean'}}],
         'state_machine': {'regions': [{'id': 'body', 'state_field': 'body_state',
             'states': ['idle', 'active'], 'transitions': [{
                 'src': 'idle', 'dst': 'active', 'trigger': 'signal', 'action': 'SIGNAL',
                 'label': '发出信号', 'params': {'mode': 'signal'},
-                'training_fixed_params': ['mode'], 'training_events': ['object.appeared']}]}]}}
+                'training_fixed_params': ['mode'], 'training_events': ['object.appeared']},
+                {'src': 'active', 'dst': 'idle', 'trigger': 'reset', 'action': 'RESET'}]}]}}
     cards = {card['unit_id']: card for card in (lamp, custom)}
     monkeypatch.setattr(service, '_targets', lambda space: cards if space == 'main' else {})
     events = []
@@ -37,6 +39,10 @@ def editing(monkeypatch, tmp_path):
                'expires_at': time.time() + 300}
 
     def save(card, definition, name='原行为'):
+        definition = deepcopy(definition)
+        reset_action = 'TURN_OFF' if card is lamp else 'RESET'
+        definition['steps'].append({'transition_ids': [edge['id'] for edge in catalog_for(card)['transitions']
+            if edge['action'] == reset_action], 'defaults': {}})
         request = {'unit_id': card['unit_id'], 'capability_hash': catalog_for(card)['hash'],
             'behaviors': [{'key': 'behavior', 'operation': 'create', 'name': name, 'definition': definition}]}
         trusted = {**session, 'training_source': service.UserText(session['session_id'], '用户原话')}
@@ -47,7 +53,7 @@ def editing(monkeypatch, tmp_path):
     blink = save(lamp, {'origins': ['user_delegated', 'agent_autonomous'],
         'steps': [{'transition_ids': [edge['id'] for edge in lamp_catalog['transitions']
                                     if edge['action'] == 'BLINK'], 'defaults': {'count': 5}}]})
-    edge = catalog_for(custom)['transitions'][0]
+    edge = next(edge for edge in catalog_for(custom)['transitions'] if edge['action'] == 'SIGNAL')
     signal = save(custom, {'origins': ['user_delegated', 'agent_autonomous'],
         'steps': [{'transition_ids': [edge['id']],
             'conditions': [{'field': 'body_state', 'op': 'eq', 'value': 'idle'}],

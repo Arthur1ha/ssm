@@ -16,7 +16,7 @@ def policy_index(record):
     return result
 
 
-def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None,
+def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, board_id=None,
                   proposal_id=None, transition_ids=(), event_ids=(), offset=0, limit=20):
     """Page current objects and scope detail reads by exact identifiers."""
     result = {key: deepcopy(snapshot[key]) for key in ('unit_id', 'space_id', 'cursor', 'status') if key in snapshot}
@@ -24,9 +24,14 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None,
     for field, identity, selected, indexer in (
         ('behaviors', 'teaching_id', teaching_id, behavior_index),
         ('policies', 'policy_id', policy_id, policy_index),
+        ('boards', 'board_id', board_id, lambda row: {key: deepcopy(row[key]) for key in (
+            'board_id', 'name', 'revision', 'behavior_id', 'policy_ids', 'desired_status') if key in row}),
         ('proposals', 'proposal_id', proposal_id, None),
     ):
         rows = snapshot.get(field, [])
+        if field == 'behaviors' and not selected:
+            owned = {row.get('behavior_id') for row in snapshot.get('boards', [])}
+            rows = [row for row in rows if row['teaching_id'] not in owned]
         if selected:
             rows = [row for row in rows if row.get(identity) == selected]
         counts[field] = len(rows)

@@ -58,6 +58,7 @@ function TrainingBehaviorDefinition({behavior,catalog,knownBehaviors=[]}) {
         <p>{nodeText(edge.source)} → {nodeText(edge.target)}</p>
         <p>{edge.trigger?`等待：${trainingSharedEventText(edge.trigger,catalog) || '事件待同步'}`:'到达后继续'}
           {edge.conditions?.length?`；条件：${trainingConditionsText(edge.conditions,catalog)}`:''}</p>
+        {edge.completion==='finish' && <p>动作完成后结束本次流程。</p>}
         {(graph.decisions || []).filter(decision=>BehaviorDraft.decisionKey(decision.source,decision.trigger)===BehaviorDraft.decisionKey(edge.source,edge.trigger)).map(decision=><p key={decision.source}>
           {{fixed:'固定响应',conditions:'按条件选择',agent:'智能选择'}[decision.mode]}{decision.instructions?`：${decision.instructions}`:''}{edge.situation?`；本分支：${edge.situation}`:''}
         </p>)}
@@ -99,13 +100,13 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
   const latch = React.useRef(false);
   if (!proposal || !Array.isArray(proposal.behaviors) || !Array.isArray(proposal.policies)) return null;
   const editable = trainingProposalOpen(proposal);
-  const behaviors=proposal.behaviors,policies=proposal.policies;
+  const behaviors=proposal.behaviors,policies=proposal.policies,boards=proposal.boards || [];
   const knownBehaviors=[...behaviors.map(change=>change.after || change.before),...records];
   const active=behaviors.filter(change=>change.operation!=='remove');
   const linked=new Set(policies.filter(change=>change.operation!=='remove').flatMap(change=>
     ((change.after || change.before).definition?.candidates || []).map(candidate=>`${candidate.teaching_id}:${candidate.revision}`)));
-  const standalone=behaviors.filter(change=>change.operation==='remove'
-    || !linked.has(`${(change.after || change.before).teaching_id}:${(change.after || change.before).revision}`));
+  const standalone=behaviors.filter(change=>!change.board_id && (change.operation==='remove'
+    || !linked.has(`${(change.after || change.before).teaching_id}:${(change.after || change.before).revision}`)));
   const locateBehavior=(behavior,change)=>onLocate?.({unit_id:proposal.unit_id,
     proposal_id:change && !proposal.confirmed?proposal.proposal_id:undefined,
     teaching_id:behavior.teaching_id,id:trainingTransitionIds(behavior)[0]});
@@ -128,10 +129,20 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
     data-training-bundle={proposal.proposal_id} aria-label={editable?'待确认教导':'教导确认结果'} aria-busy={!!pending}>
     <div className="training-change__meta"><span className="training-change__kind">{proposal.confirmed && <Icon name="check" size={14}/>}教导</span>
       <span className="training-change__status" role="status">{status}</span></div>
-    {policies.map(change=>{
+    {boards.map(change=>{
+      const board=change.after,root=knownBehaviors.find(item=>item.teaching_id===board.behavior_id);
+      return <section key={board.board_id} className="training-bundle-object" data-training-board={board.board_id}>
+        <h3 className="training-event-sentence">{change.operation==='update'?'更新白板':'白板'}：{board.name}</h3>
+        {policies.filter(item=>item.board_id===board.board_id && item.operation!=='remove').map(item=><p key={item.after.policy_id}>
+          启动事件：{trainingSharedEventText(item.after.definition.trigger,catalog) || '事件待同步'}
+        </p>)}
+        {root && <TrainingBehaviorDefinition behavior={root} catalog={catalog} knownBehaviors={knownBehaviors}/>}
+      </section>;
+    })}
+    {policies.filter(change=>!change.board_id).map(change=>{
       const policy=change.after || change.before;
       return <section key={policy.policy_id} className="training-bundle-object" data-training-policy={policy.policy_id}>
-        <h3 className="training-event-sentence">{change.operation==='remove'?'删除响应策略':change.operation==='update'?'更新响应策略':'响应策略'}：{policy.name}</h3>
+        <h3 className="training-event-sentence">{change.operation==='remove'?'删除启动绑定':change.operation==='update'?'更新白板启动绑定':'白板启动绑定'}：{policy.name}</h3>
         {change.operation!=='remove' && <>
           {policy.desired_status==='disabled' && <p className="training-rule-group__description">保存后保持停用。</p>}
           <TrainingPolicySummary policy={policy} behaviors={knownBehaviors} catalog={catalog} changes={behaviors}
@@ -144,14 +155,14 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
       return <section key={behavior.teaching_id} className="training-bundle-object" data-training-behavior={behavior.teaching_id}>
         <h3 className="training-event-sentence">{removed?'删除行为':change.operation==='update'?'更新行为':'行为'}：{behavior.name}</h3>
         {!removed && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog} knownBehaviors={knownBehaviors}/>}
-        {!removed && <p className="training-rule-group__description">可以直接执行，也可以由响应策略调用。</p>}
+        {!removed && <p className="training-rule-group__description">可以直接执行，也可以在白板中引用。</p>}
         {!removed && onLocate && <button type="button" className="training-event-locate" onClick={()=>locateBehavior(behavior,change)} aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
       </section>;
     })}
-    {editable && <p className="training-event-notice">确认后一起保存以上行为与响应策略，不执行动作。</p>}
+    {editable && <p className="training-event-notice">确认后一起保存以上编排与行为，不执行动作。</p>}
     {proposal.confirmed && active.length>0 && <p className="training-event-notice" role="status">{loaded?'行为已由设备加载。':'行为已保存，等待设备加载；保存不表示已执行。'}</p>}
     {proposal.confirmed && policies.some(change=>change.operation!=='remove' && change.after?.desired_status==='enabled')
-      && <p className="training-event-notice">响应策略已保存，后续事件发生时按当前可用行为选择。</p>}
+      && <p className="training-event-notice">白板启动绑定已保存，后续事件发生时按编排执行。</p>}
     {proposal.cancelled && <p className="training-event-notice">本次教导未保存。</p>}
     {(proposal.superseded || proposal.superseded_by) && <p className="training-event-notice">后续对话已调整这份教导，请查看新的提案。</p>}
     {proposal.expired && !proposal.confirmed && <p className="training-event-notice">这份教导提案已过期。</p>}

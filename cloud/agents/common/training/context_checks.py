@@ -51,6 +51,8 @@ def teachings(monkeypatch, tmp_path):
         catalog = catalog_for(cards[role])
         if role == "lamp":
             steps = [{"transition_ids": [edge["id"] for edge in catalog["transitions"]
+                                         if edge["action"] == "TURN_OFF"]},
+                     {"transition_ids": [edge["id"] for edge in catalog["transitions"]
                                          if edge["action"] == "SET_STEADY"], "defaults": PURPLE}]
             situation = "阅读、看书时"
         else:
@@ -214,7 +216,7 @@ async def test_new_session_selects_saved_reference_without_reconstructing_parame
     assert prepared["training_revision"] == 1 and prepared["training_overrides"] == {}
     assert prepared["record"]["definition"] == saved["definition"]
     if role == "lamp":
-        assert prepared["steps"][0]["defaults"] == PURPLE
+        assert prepared["steps"][-1]["defaults"] == PURPLE
     else:
         edges = {edge["id"]: edge for edge in catalog["transitions"]}
         assert [edges[step["transition_ids"][0]]["action"]

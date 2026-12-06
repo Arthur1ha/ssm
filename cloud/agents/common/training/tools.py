@@ -13,19 +13,20 @@ from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 from cloud.agents.common.training.models import (
-    ApplyTraining, TeachingBehaviorEdit, TeachingPolicyEdit, TeachingProposalRequest,
+    ApplyTraining, TeachingBehaviorEdit, TeachingPolicyEdit, TeachingProposalRequest, TeachingBoardEdit,
 )
 from cloud.agents.common.training.policy import definition_transition_ids, validate_definition, step_parameters
 from cloud.space.execution import ExecutionContext
 
 class ListTraining(BaseModel):
-    """只读分页查询 Card 能力、行为、响应策略和组合草案；默认只返回索引。
+    """只读分页查询 Card 能力、行为库、白板、内部启动绑定和组合草案；默认只返回索引。
 
     教导前先查询；复用前读取完整定义，核对顺序、参数、条件、来源、等待和结束方式，
     一致时引用确切 teaching_id/revision，不按相同名称或单个动作判断可复用。
     disabled 不生效，查询不保存也不执行；空结果不表示存在待清理旧教导。
     查看/修改定义或动作参数时用 details=true，并提供确切 teaching_id、policy_id、
-    proposal_id、transition_ids 或 event_ids。所有列表按 offset/limit 分页，
+    proposal_id、board_id、transition_ids 或 event_ids。白板主图用返回的behavior_id确切读取。
+    所有列表按 offset/limit 分页，
     context_page.has_more=true 时继续翻页，不把未列出的项目当作不存在。
     """
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -34,6 +35,7 @@ class ListTraining(BaseModel):
     teaching_id: str | None = None
     policy_id: str | None = None
     proposal_id: str | None = None
+    board_id: str | None = None
     transition_ids: list[str] = Field(default_factory=list, max_length=20)
     event_ids: list[str] = Field(default_factory=list, max_length=20)
     offset: int = Field(default=0, ge=0)
@@ -43,9 +45,12 @@ class ListTraining(BaseModel):
 class ProposeTraining(BaseModel):
     """提出一次教导组合草案，用户确认后原子保存；本工具不保存或执行。
 
-    先 list_training，按完整目的区分“启动后做什么”和“何时选哪个行为”。
-    只学行为：保存完整 steps 或 graph，policies=[]；不按每个工具或动作拆分。
-    独立事件响应：创建或引用完整行为，policies 中保存外部启动和选择方式。
+    先 list_training，区分原生动作、可复用的多动作流程与白板编排。
+    单个动作直接放 boards[].behavior.definition.graph 转换的 steps，不创建独立行为。
+    行为库只保存多动作流程；多个合法源状态候选、前后状态不算多个动作。
+    事件响应使用 boards 的主图和 entries 启动绑定，单动作内联、多动作可引用已有行为。
+    白板转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
+    用户明确只学多动作行为时使用 behaviors，未要求事件时不添加启动绑定。
     依赖前一阶段或此前事件的连续互动：等待、分支和结束保留在同一 graph。
     智能响应：候选可引用已有行为，允许不行动；不为策略重复创建行为。
     复用先读取完整定义并核对动作顺序、参数、条件、来源、等待及结束方式，
@@ -53,14 +58,16 @@ class ProposeTraining(BaseModel):
     同一草案新行为用 key 标识，策略候选通过 behavior_key 引用；已有行为引用
     teaching_id 和 revision，不能复制现有行为的动作重新保存。
     行为 definition 只包含 steps 或 graph（二选一）及 origins；系统推导可复用属性。
-    行为名称概括完整动作或互动，effect_text 说明实际流程与结束方式；
-    外部触发条件由策略表达，不复制进纯行为名称或说明。内部等待可正常说明。
+    行为名称是简短的描述性用途名称，优先沿用用户称呼，不罗列具体动作、参数或顺序；
+    effect_text 说明实际流程与结束方式，definition 保存动作细节。
     外部启动事件放 policy.definition.trigger；选择模式为 fixed/conditions/agent，
     用户只要求遇到事件执行指定行为时用 fixed，候选为完整行为而不是其中一个动作。
     只有额外语义判断才用 agent；智能偏好放 policy.definition.instructions，
     候选适用情境放 candidate.situation，不复述 trigger；fixed/conditions 的这两个字段留空。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
     非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
+    相同完成状态可复用同一状态节点自循环；原生转换 completion=finish 执行成功后结束本图，
+    continue 则继续或等待新事件。不要为一次动作复制相同状态节点，也不要制造无限自动循环。
     节点与转换必须来自目录；动作参数放每步 defaults，观察条件放 trigger.where。
     普通步骤仅同动作，明确姿态 goal 才可按实际源姿态选择不同动作；不自行追加准备动作。
     不添加用户没要求的额外触发事件、冷却、重复次数、持续在场条件或动作，不以改事件绕过能力校验。
@@ -77,6 +84,8 @@ class ProposeTraining(BaseModel):
     unit_id: str
     behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
     policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
+    boards: list[TeachingBoardEdit] = Field(default_factory=list, max_length=12,
+        description='白板编排：单动作直接写入behavior.definition.graph转换的steps，不创建行为库资源。沿用已有白板时提供board_id及主图/入口确切版本')
     supersedes_proposal_id: str | None = None
 
 SCHEMAS = {'list_training': ListTraining, 'propose_training': ProposeTraining,
@@ -162,7 +171,7 @@ def _preserve_behavior_request(arguments, attempts, catalog):
                 raise ValueError('training_graph_changed_on_retry: preserve every transition')
             for previous, current in zip(previous_edges, current_edges):
                 if any(key in previous and not _preserves_fragment(previous[key], current.get(key))
-                       for key in ('id', 'source', 'target', 'trigger')):
+                       for key in ('id', 'source', 'target', 'trigger', 'completion')):
                     raise ValueError('training_graph_changed_on_retry: preserve transition events and connections')
                 if not _preserves_conditions(previous.get('conditions', []), current.get('conditions', [])):
                     raise ValueError('training_guard_removed_on_retry')
@@ -193,17 +202,27 @@ def _preserve_event_request(arguments, attempts, catalog):
         if attempt.get('tool') == 'propose_training'
         and isinstance(attempt.get('params'), dict)
         and attempt['params'].get('unit_id') == arguments.get('unit_id')
-        and any(attempt['params'].get(field) for field in ('behaviors', 'policies'))][:1]
+        and any(attempt['params'].get(field) for field in ('behaviors', 'policies', 'boards'))][:1]
     if attempts:
         original = attempts[0]['params']
-        for field in ('behaviors', 'policies'):
+        for field in ('behaviors', 'policies', 'boards'):
             previous, current = original.get(field, []), arguments.get(field, [])
             if isinstance(previous, list) and len(previous) != len(current):
                 raise ValueError('training_components_changed_on_retry')
             for before, after in zip(previous, current):
                 if isinstance(before, dict) and any(key in before and before[key] != after.get(key)
-                        for key in ('key', 'operation', 'teaching_id', 'policy_id', 'expected_revision')):
+                        for key in ('key', 'operation', 'teaching_id', 'policy_id', 'board_id', 'expected_revision')):
                     raise ValueError('training_components_changed_on_retry')
+        for before, after in zip(original.get('boards', []), arguments.get('boards', [])):
+            if not isinstance(before, dict):
+                continue
+            previous = before.get('behavior')
+            if previous and after.get('behavior'):
+                _preserve_behavior_request({'unit_id': arguments['unit_id'], **after['behavior']},
+                    [{'params': {'unit_id': arguments['unit_id'], **previous}}], catalog)
+            for key in ('entries', 'policy_ids', 'policy_removals'):
+                if key in before and not _preserves_fragment(before[key], after.get(key)):
+                    raise ValueError('training_board_bindings_changed_on_retry')
     for index, behavior in enumerate(arguments.get('behaviors', [])):
         previous = []
         for attempt in attempts:
@@ -271,8 +290,8 @@ def _model_proposal(proposal):
               'confirmation_allowed', 'reasons', 'confirmed', 'cancelled', 'superseded',
               'superseded_by', 'expired', 'summaryText', 'changeText')
     result = {key: deepcopy(proposal[key]) for key in fields if key in proposal}
-    for field, project in (('behaviors', _model_record), ('policies', _model_policy)):
-        result[field] = [{**{key: deepcopy(row[key]) for key in ('key', 'operation', 'expected_revision') if key in row},
+    for field, project in (('behaviors', _model_record), ('policies', _model_policy), ('boards', deepcopy)):
+        result[field] = [{**{key: deepcopy(row[key]) for key in ('key', 'operation', 'expected_revision', 'board_id') if key in row},
                           **{key: project(row[key]) if row.get(key) is not None else None for key in ('before', 'after')}}
                          for row in proposal.get(field, [])]
     result['status'] = ('confirmed' if proposal.get('confirmed') else
@@ -341,6 +360,16 @@ async def propose_training(arguments, context, api_call):
                         or bool(selected_behavior_key and selected_behavior_key == edit['key'])
                         or len(args['behaviors']) == 1):
                     edit['layout'] = deepcopy(draft['layout'])
+    for edit in args.get('boards', []):
+        # Layout belongs to the authenticated visual editor, not model output.
+        edit.pop('layout', None)
+        if edit.get('board_id'):
+            current = next((row for row in snapshot.get('boards', []) if row['board_id'] == edit['board_id']), None)
+            if current is None or current['revision'] != edit['expected_revision']:
+                raise ValueError('workboard_revision_changed')
+            edit['layout'] = deepcopy(current['layout'])
+        if edit.get('behavior'):
+            edit['behavior'].pop('layout', None)
     payload = TeachingProposalRequest.model_validate({**args, 'capability_hash': snapshot['catalog']['hash']}).model_dump()
     return _model_proposal(await api_call('/api/training/proposals', payload, context, method='POST'))
 
