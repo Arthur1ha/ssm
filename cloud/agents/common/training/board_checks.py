@@ -37,8 +37,7 @@ def board(monkeypatch, tmp_path):
 def test_finite_skills_have_real_moving_and_completion_declarations(board):
     card, catalog, _, _ = board
     skills = [edge for edge in catalog['transitions'] if edge.get('skill_id')]
-    assert {edge['action'] for edge in skills} == {
-        'NAVIGATE', 'NAVIGATE_COORDINATE', 'MOVE', 'VISUAL_NAVIGATE', 'FIND_OBJECT'}
+    assert {edge['action'] for edge in skills} == {'NAVIGATE', 'MOVE'}
     assert all(edge['src'] == 'standing' and edge['dst'] == 'moving'
                and edge['completion_state'] == 'standing' and edge['completion'] == 'task_result'
                for edge in skills)
@@ -96,8 +95,8 @@ def test_localization_binding_is_a_snapshot_and_does_not_change_capability_hash(
     updated = catalog_for({**card, 'state': {'connected': True, 'localization_session_id': 'session-two'}})
     assert updated['hash'] == catalog['hash']
     assert updated['bindings'] == {'localization_session_id': 'session-two'}
-    coordinate = next(edge for edge in catalog['transitions'] if edge['action'] == 'NAVIGATE_COORDINATE')
-    assert 'localization_session_id' in coordinate['params_schema']['required']
+    coordinate = next(edge for edge in catalog['transitions'] if edge['action'] == 'NAVIGATE')
+    assert 'localization_session_id' in coordinate['params_schema']['dependentRequired']['x']
     assert coordinate['params_schema']['properties']['localization_session_id']['readOnly']
 
 
@@ -169,11 +168,12 @@ async def test_coordinate_execution_rejects_old_session_without_claiming_lease(b
     from cloud.go2.tools import tools
     from cloud.space.execution import use_context
     lease = Mock()
-    monkeypatch.setattr(tools, 'go2', SimpleNamespace(is_connected=True, _odom_session_id='new-session'))
-    monkeypatch.setattr(tools, 'control_lease', lease)
+    from cloud.go2.navigation import skill
+    monkeypatch.setattr(skill, 'go2', SimpleNamespace(is_connected=True, _odom_session_id='new-session'))
+    monkeypatch.setattr(skill, 'control_lease', lease)
     with use_context(board[2]):
-        result = await tools.go2_navigate_to_coordinate(1, 2, localization_session_id='old-session')
-    assert result['error'] == 'localization_session_changed'
+        result = await tools.go2_navigate(target_type='coordinate', x=1, y=2, localization_session_id='old-session')
+    assert result['reason'] == 'localization_session_changed'
     lease.acquire.assert_not_called()
 
 

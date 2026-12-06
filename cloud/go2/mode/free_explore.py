@@ -240,13 +240,13 @@ class Drive:
         error = actionable_error(result)
         if not completed:
             material_key = None
-        elif name in {"go2_navigate_to_coordinate", "go2_navigate_to"}:
+        elif name == 'go2_navigate':
             if "x" in params and "y" in params:
                 # Nearby frontier targets are one area, not a new story each time.
                 material_key = ("area", round(float(params["x"]) / 2),
                                 round(float(params["y"]) / 2))
             else:
-                material_key = ("destination", str(params.get("name") or result.get("target") or ""))
+                material_key = ("destination", str(params.get("target") or result.get("target") or ""))
         elif name == "go2_sport":
             material_key = ("gesture", str(params.get("cmd") or ""))
         else:
@@ -401,7 +401,8 @@ class Drive:
         scope, completed, material_key, error = self._motion_announcement(name, params, result)
         visible = self._reply_gate.should_reply(
             scope, completed=completed, material_key=material_key, error=error)
-        result_text = ("自由探索已到达新的地图探索点" if task_id and name == "go2_navigate_to_coordinate"
+        result_text = ("自由探索已到达新的地图探索点" if task_id and name == 'go2_navigate'
+                       and params.get('target_type') == 'coordinate'
                        and completed else self._result_text(result))
         self._activity_event("action_result", result_text, action=name,
                              task_id=task_id or result.get("task_id"),
@@ -456,12 +457,13 @@ class Drive:
         if (owner_session_id and owner_session_id.startswith("act_")
                 and self._activity_id() != owner_session_id):
             if task_id:
-                self._activity_event("action_result", "活动已结束，导航取消", action="go2_navigate_to_coordinate"
-                                     if coordinate is not None else "go2_navigate_to",
+                self._activity_event("action_result", "活动已结束，导航取消", action='go2_navigate',
                                      task_id=task_id, status="cancelled")
             return {"result": "cancelled", "reason": "activity_ended"}
-        tool, params = (("go2_navigate_to_coordinate", {"x": coordinate[0], "y": coordinate[1]})
-                        if coordinate is not None else ("go2_navigate_to", {"name": name}))
+        tool = 'go2_navigate'
+        params = ({'target_type': 'coordinate', 'x': coordinate[0], 'y': coordinate[1],
+                   'localization_session_id': getattr(go2, '_odom_session_id', None)}
+                  if coordinate is not None else {'target_type': 'location', 'target': name})
         nav_task = asyncio.create_task(self._execute_motion(
             tool, params, publish_reply=publish_reply, task_id=task_id))
         try:
@@ -548,12 +550,13 @@ class Drive:
         """主驱动循环，每秒推进好奇心计数并根据状态触发对应行为。"""
         from cloud.agents.common.checkpoint import FileCheckpointSaver
         from cloud.agents.go2.workflows.free_explore import build_motivation_graph
+        generation = self._generation
         saver = FileCheckpointSaver()
         graph = build_motivation_graph(profile_loader=get_profile, checkpointer=saver)
         thread_id = "go2:motivation:" + uuid.uuid4().hex
         self._wake = asyncio.Event()
         self._wake.set()
-        while True:
+        while generation == self._generation:
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=1)
             except asyncio.TimeoutError:
@@ -607,8 +610,9 @@ class Drive:
                 try:
                     await self._do_explore()
                 finally:
-                    self._initial_exploration = False
-                    self._state = MotivationalState.IDLE
+                    if generation == self._generation:
+                        self._initial_exploration = False
+                        self._state = MotivationalState.IDLE
             elif tick.get("should_social"):
                 self.submit_event({"event_id": "social:" + uuid.uuid4().hex,
                     "kind": "social", "source": "go2.camera", "ts": time.time(),
@@ -1324,8 +1328,11 @@ class Drive:
     def start(self, owner_session_id: str = "system", context: ExecutionContext | None = None,
               *, activity_request: dict | None = None) -> None:
         """启动内驱动循环，重置所有状态，创建后台任务。"""
-        if self._task is not None:
+        retiring = set(getattr(self, '_retiring_tasks', set()))
+        if self._task is not None and not self._task.done():
+            retiring.add(self._task)
             self._task.cancel()
+        self._retiring_tasks = retiring
         runtime = runtime_for(go2)
         if runtime is not None:
             if runtime.active_reason():
@@ -1338,9 +1345,18 @@ class Drive:
         self._person_present   = False
         self._face_visible     = False
         self._last_vision_ts   = 0.0
-        self._task             = asyncio.create_task(self._run_loop())
         self._loop = asyncio.get_running_loop()
         self._generation += 1
+        generation = self._generation
+        async def start_after_cleanup():
+            if retiring:
+                await asyncio.gather(*retiring, return_exceptions=True)
+                self._retiring_tasks.difference_update(retiring)
+            if generation == self._generation and not self.user_interrupt:
+                await self._run_loop()
+        self._task = asyncio.create_task(start_after_cleanup())
+        from cloud.go2.control import session_tasks
+        session_tasks.track(owner_session_id, self._task)
         self._reset_working_context()
         self._events.clear()
         self._seen_events.clear()
@@ -1383,6 +1399,11 @@ class Drive:
         self._loop = None
         self._pending_question_id = None
         if active:
+            retiring = getattr(self, '_retiring_tasks', None)
+            if retiring is None:
+                retiring = self._retiring_tasks = set()
+            retiring.add(self._task)
+            self._task.add_done_callback(retiring.discard)
             self._task.cancel()
             self._task = None
         self.owner_session_id = None

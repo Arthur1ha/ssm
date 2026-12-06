@@ -21,15 +21,26 @@ class ContactMotion:
     context: object
     connection: object
     odom_session: str
+    lease_generation: int
     active: bool = True
+
+    def owns_lease(self):
+        owner = control_lease.snapshot()
+        return (owner is not None and owner.owner_session_id == self.context.session_id
+                and owner.generation == self.lease_generation)
+
+    def owns_connection(self):
+        return (go2.is_connected and go2._conn is self.connection
+                and go2._odom_session_id == self.odom_session)
+
+    def owns_goal(self):
+        from cloud.space.user_goals import get_goal_registry
+        return get_goal_registry().is_current(self.context.goal_revision)
 
     def check(self):
         from cloud.go2.tools.executor import validate_execution_context
         validate_execution_context(self.context)
-        owner = control_lease.snapshot()
-        if (not self.active or not go2.is_connected or go2._conn is not self.connection
-                or go2._odom_session_id != self.odom_session
-                or owner is None or owner.owner_session_id != self.context.session_id):
+        if not self.active or not self.owns_connection() or not self.owns_lease() or not self.owns_goal():
             raise ValueError('contact_push_ownership_changed')
 
 
@@ -37,8 +48,7 @@ def current_contact_motion(context, direction):
     scope = _contact.get()
     if scope is None:
         return None
-    if (direction != 'forward' or context.session_id != scope.context.session_id
-            or context.goal_revision != scope.context.goal_revision):
+    if direction != 'forward' or context is not scope.context:
         raise ValueError('contact_push_requires_original_forward_motion')
     scope.check()
     return scope
@@ -56,12 +66,13 @@ async def execute_contact_push(context, operation):
     from cloud.go2.tools.executor import validate_execution_context
 
     validate_execution_context(context)
-    control_lease.heartbeat(context)
-    scope = ContactMotion(context, go2._conn, go2._odom_session_id)
+    lease = control_lease.heartbeat(context)
+    scope = ContactMotion(context, go2._conn, go2._odom_session_id, lease.generation)
     scope.check()
     expected = getattr(go2, '_avoidance_restore_expected', None)
     if expected is not None:
         await go2.set_avoidance_switch(expected, connection=scope.connection)
+        scope.check()
         go2._avoidance_restore_expected = None
     before = await go2.read_avoidance_switch()
     scope.check()
@@ -88,33 +99,40 @@ async def execute_contact_push(context, operation):
             _contact.reset(token)
 
         async def cleanup():
-            same_connection = go2.is_connected and go2._conn is scope.connection
-            owner = control_lease.snapshot()
-            if same_connection and owner and owner.owner_session_id == context.session_id:
+            owned = scope.owns_connection() and scope.owns_lease() and scope.owns_goal()
+            if owned:
                 if movement is None or (movement.get('stop') or {}).get('result') != 'ok':
                     try:
-                        report['stop'] = await navigator.stop_and_confirm(owner_session_id=context.session_id)
+                        report['stop'] = await navigator.stop_and_confirm(owner_session_id=context.session_id,
+                            lease_generation=scope.lease_generation)
                     except (ValueError, RuntimeError, TimeoutError) as exc:
                         report['stop'] = {'result': 'accepted', 'reason': 'stop_unconfirmed',
                                           'error': str(exc) or type(exc).__name__}
-            if changed and same_connection:
+            # Stop confirmation yields. Never let an old cleanup restore the
+            # switch, clear pending recovery, or freeze a replacement lease.
+            owned = scope.owns_connection() and scope.owns_lease() and scope.owns_goal()
+            if changed and owned:
                 try:
                     await go2.set_avoidance_switch(before['enabled'], connection=scope.connection)
-                    report['restored'] = True
-                    go2._avoidance_restore_expected = None
+                    if scope.owns_connection() and scope.owns_lease() and scope.owns_goal():
+                        report['restored'] = True
+                        go2._avoidance_restore_expected = None
+                    else:
+                        report['restore_error'] = 'contact_push_ownership_changed'
                 except (ValueError, RuntimeError, TimeoutError) as exc:
                     report['restore_error'] = str(exc) or type(exc).__name__
-                    go2._avoidance_restore_expected = before['enabled']
+                    if scope.owns_connection() and scope.owns_lease():
+                        go2._avoidance_restore_expected = before['enabled']
             elif not changed:
                 report['restored'] = True
             else:
-                report['restore_error'] = 'avoidance_connection_changed'
-                go2._avoidance_restore_expected = before['enabled']
+                report['restore_error'] = ('avoidance_connection_changed' if not scope.owns_connection()
+                                           else 'contact_push_ownership_changed')
+                if scope.owns_connection() and scope.owns_lease():
+                    go2._avoidance_restore_expected = before['enabled']
             stop = (movement or {}).get('stop') or report.get('stop') or {}
             if not report['restored'] or stop.get('result') != 'ok':
-                owner = control_lease.snapshot()
-                if owner and owner.owner_session_id == context.session_id:
-                    control_lease.hold_for_handoff(owner)
+                control_lease.hold_for_handoff(lease)
             emit_agent_event('navigation.progress', phase='contact_push_finished', avoidance=report.copy())
 
         cleanup_task = asyncio.create_task(cleanup())
@@ -127,8 +145,8 @@ async def execute_contact_push(context, operation):
     if not movement.get('stop') and report.get('stop'):
         movement['stop'] = report['stop']
     if not report['restored']:
-        return {**movement, 'result': 'accepted', 'reason': 'avoidance_restore_unconfirmed',
+        return {**movement, 'result': 'unknown', 'reason': 'avoidance_restore_unconfirmed',
                 'message': '本次运动回执已保留，但原避障设置尚未确认恢复。'}
     if (movement.get('stop') or {}).get('result') != 'ok':
-        return {**movement, 'result': 'accepted', 'reason': 'stop_unconfirmed'}
+        return {**movement, 'result': 'unknown', 'reason': 'stop_unconfirmed'}
     return movement

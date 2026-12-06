@@ -60,13 +60,21 @@ def expect_visual_target(location: dict | None):
 
 
 async def _stop_approach(context, *, bounded: bool):
+    from cloud.go2.navigation.scope import current_navigation_context, check_navigation_lease, navigation_lease_generation
+    options = {}
+    if current_navigation_context() is not None:
+        try:
+            check_navigation_lease(context)
+        except ValueError as exc:
+            return {'result': 'accepted', 'reason': str(exc)}
+        options['lease_generation'] = navigation_lease_generation(context)
     if bounded:
         owner = control_lease.snapshot()
         if owner is not None and owner.owner_session_id != context.session_id:
             # A direct user action can own the lease while Navigator is idle.
             # An old game's extra cleanup must not stop that new session.
             return {'result': 'accepted', 'reason': 'control_lease_changed'}
-    return await navigator.stop_and_confirm(owner_session_id=context.session_id)
+    return await navigator.stop_and_confirm(owner_session_id=context.session_id, **options)
 
 
 async def _localize_with_reobservation(target, locate, context, bounds, receipts, hint_state,
@@ -140,11 +148,16 @@ def _authorize(context, *, renew=False):
     if context.expires_at and time.time() >= context.expires_at:
         raise TargetUnlocalized('authorization_expired')
     try:
+        from cloud.go2.navigation.scope import current_navigation_context, check_navigation_motion
+        if current_navigation_context() is not None:
+            check_navigation_motion()
+            control_lease.heartbeat(context)
+            return
         if renew:
             control_lease.heartbeat(context)
         else:
             control_lease.acquire(context)
-    except LeaseConflict as exc:
+    except (LeaseConflict, ValueError) as exc:
         raise TargetUnlocalized('control_lease_changed') from exc
 
 
@@ -225,7 +238,7 @@ async def navigate_to_visible_target(target: str, *, bounds: tuple | None = None
     Bounds, when provided by a search, are (min_x,min_y,max_x,max_y) in the
     current odom session. Model profiles alone never establish target depth.
     """
-    if not isinstance(target, str) or not target.strip() or len(target) > 100:
+    if not isinstance(target, str) or not target.strip() or len(target) > 150:
         return {'result': 'blocked', 'reason': 'invalid_target', 'target_hint': target_hint,
                 'observation_moves': []}
     if max_advance_m is not None and (type(max_advance_m) not in (int, float)

@@ -16,14 +16,15 @@ const commandBus = {
     if (!presentation || ['vx', 'vy', 'vyaw'].some(key => Object.hasOwn(params, key)))
       return this._command(unitId, action, params, options);
     const chat = action === 'chat';
-    const graphRun = chat || action === 'run_behavior';
+    const navigation = unitId === 'go2' && action.toUpperCase() === 'NAVIGATE';
+    const graphRun = chat || action === 'run_behavior' || navigation;
     const requestId = options.requestId || (graphRun ? params.resume_run_id || params.task_id || params.run_id ||
       `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`
       : `control_${crypto.randomUUID().replaceAll('-', '')}`);
     const requestParams = chat ? { ...params, [unitId === 'go2' ? 'task_id' : 'run_id']: requestId } : params;
     presentation.beginRequest(unitId, requestId, {kind:chat ? 'chat' : 'command', behavior:chat ? 'thinking' : 'working'});
     try {
-      const result = await this._command(unitId, action, requestParams, options);
+      const result = await this._command(unitId, action, requestParams, navigation ? {...options,requestId} : options);
       presentation.finishRequest(unitId, requestId, result);
       return result;
     } catch (error) {
@@ -35,7 +36,8 @@ const commandBus = {
   async _command(unitId, action, params = {}, options = {}) {
     const go2Chat = unitId === 'go2' && action === 'chat';
     const behavior = action === 'run_behavior';
-    const go2Run = unitId === 'go2' && (go2Chat || behavior);
+    const go2Navigation = unitId === 'go2' && action.toUpperCase() === 'NAVIGATE';
+    const go2Run = unitId === 'go2' && (go2Chat || behavior || go2Navigation);
     const deviceChat = (action === 'chat' || behavior) && !go2Run;
     const taskId = go2Run ? (options.requestId || params.resume_run_id || params.task_id || `go2_${crypto.randomUUID().replaceAll('-', '')}`) : null;
     const lampRunId = deviceChat ? (options.requestId || params.run_id || `lamp_${crypto.randomUUID().replaceAll('-', '')}`) : null;
@@ -53,7 +55,7 @@ const commandBus = {
           ...(params.selection ? {selection:params.selection} : {}), ...(params.behavior_draft ? {behavior_draft:params.behavior_draft} : {}) } } :
           { action, params: go2Chat ? { ...params, task_id: taskId } :
             deviceChat && !behavior ? { ...params, run_id: lampRunId } : params,
-            ...(behavior ? {request_id:taskId || lampRunId} : {}) }, signal: controller.signal,
+            ...(behavior || go2Navigation ? {request_id:taskId || lampRunId} : {}) }, signal: controller.signal,
       });
       if (options.signal?.aborted) return {result:'cancelled'};
       if (data?.result && typeof data.result === 'object') {

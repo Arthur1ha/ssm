@@ -1,10 +1,6 @@
-import asyncio
-import math
 import base64
 import json
 import time
-import uuid
-from hashlib import sha256
 from dataclasses import asdict, is_dataclass
 
 from langchain_core.messages import HumanMessage
@@ -76,9 +72,14 @@ _OBSERVE_SYSTEM_PROMPT = (
 
 
 async def go2_observe(question: str = "描述你看到的场景", *,
-                      after_received_at: float | None = None) -> str:
+                      after_received_at: float | None = None) -> dict:
     from langchain_core.messages import SystemMessage
+    from cloud.agents.common.tool_results import model_error_details
     from cloud.go2.perception.vision import frame_is_fresh
+    connection = getattr(go2, '_conn', None)
+    session = getattr(go2, '_odom_session_id', None)
+    snapshot = getattr(go2, 'state_snapshot', None)
+    epoch = snapshot().get('epoch') if callable(snapshot) else None
     if after_received_at is not None:
         from cloud.go2.perception.visual_target import _capture_view
         jpeg, meta, _quality = await _capture_view(after_received_at=after_received_at,
@@ -86,19 +87,42 @@ async def go2_observe(question: str = "描述你看到的场景", *,
     else:
         captured = await go2.capture_perception_snapshot()
         if captured is None:
-            return "无可用视频帧，请确认 Go2 已连接且视频流正常"
+            return {'result': 'error', 'error': 'camera_frame_unavailable',
+                    'message': '无可用视频帧，请确认 Go2 已连接且视频流正常'}
         jpeg, meta = captured
+    evidence = {key: meta[key] for key in ('frame_id', 'source_frame_id', 'captured_at',
+        'received_at', 'response_received_at', 'timestamp_source', 'image_source', 'width', 'height') if key in meta}
+    evidence['camera_session_id'] = meta.get('odom_session_id', meta.get('camera_session_id', session))
+    evidence['device_epoch'] = epoch
+    if session is not None and evidence['camera_session_id'] != session:
+        return {'result': 'blocked', 'error': 'observation_context_changed', 'observation': evidence,
+                'message': '采集画面不属于当前设备连接，请重新观察'}
     if not frame_is_fresh({"ts": meta.get("captured_at")}):
-        return "视频帧已过期，请等待新画面后重试"
+        return {'result': 'error', 'error': 'camera_frame_expired', 'observation': evidence,
+                'message': '视频帧已过期，请等待新画面后重试'}
     frame_b64 = base64.b64encode(jpeg).decode("ascii")
-    resp = await get_vision_llm().ainvoke([
-        SystemMessage(content=_OBSERVE_SYSTEM_PROMPT),
-        HumanMessage(content=[
-            {"type": "text", "text": question},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"}},
-        ]),
-    ])
-    return resp.content
+    try:
+        resp = await get_vision_llm().ainvoke([
+            SystemMessage(content=_OBSERVE_SYSTEM_PROMPT),
+            HumanMessage(content=[
+                {"type": "text", "text": question},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"}},
+            ]),
+        ])
+    except Exception as exc:
+        return {'result': 'error', 'error': type(exc).__name__, 'observation': evidence,
+                **model_error_details(exc)}
+    # Inference time does not renew or invalidate the original capture time.
+    # Reconnection does retire its identity; never attach an old image to the
+    # replacement camera's current device snapshot.
+    if (getattr(go2, '_conn', None) is not connection
+            or getattr(go2, '_odom_session_id', None) != session
+            or callable(snapshot) and snapshot().get('epoch') != epoch):
+        return {'result': 'blocked', 'error': 'observation_context_changed',
+                'observation': evidence, 'message': '观察期间设备连接已变化，请重新观察'}
+    if not isinstance(resp.content, str) or not resp.content.strip():
+        return {'result': 'error', 'error': 'invalid_observation_result', 'observation': evidence}
+    return {'result': 'ok', 'message': resp.content, 'observation': evidence}
 
 
 async def go2_life(action: str) -> dict:
@@ -125,126 +149,19 @@ async def go2_tag_location(name: str) -> str:
     return spatial_memory.tag_location(name, odom)
 
 
-async def go2_navigate_to(name: str) -> dict:
-    if not go2.is_connected:
-        raise RuntimeError("Go2 未连接")
-    context = current_context()
-    control_lease.acquire(context)
-    from cloud.go2.navigation.navigator import navigator
-    result = await navigator.go_to(name, owner_session_id=context.session_id)
-    return {"result": "ok" if result["status"] == "succeeded" else
-            "error" if result["status"] == "failed" else result["status"], **result}
-
-
-async def go2_navigate_to_coordinate(x: float, y: float,
-                                    localization_session_id: str | None = None) -> dict:
-    if not go2.is_connected:
-        raise RuntimeError("Go2 未连接")
-    context = current_context()
-    if ((context.training_ref and not localization_session_id)
-            or localization_session_id is not None and localization_session_id != getattr(go2, '_odom_session_id', None)):
-        return {'result': 'blocked', 'error': 'localization_session_changed',
-                'message': '地图定位会话已变化，请重新设置此行为的坐标。'}
-    control_lease.acquire(context)
-    from cloud.go2.navigation.navigator import navigator
-    result = await navigator.go_to_coordinate(x, y, owner_session_id=context.session_id)
-    return {"result": "ok" if result["status"] == "succeeded" else
-            "error" if result["status"] == "failed" else result["status"], **result}
-
-
-async def go2_navigate_to_visible_target(target: str, decision_reason: str | None = None,
-                                       max_advance_m: float | None = None) -> dict:
-    """Use search when metric navigation cannot obtain a usable map/location."""
-    from cloud.agents.common.effects import current_effect
-    from cloud.agents.go2.workflows.search import current_search_request, search_request
-    from cloud.go2.navigation.target_approach import navigate_to_visible_target
-    from cloud.go2.navigation.navigator import navigator
-    from cloud.go2.tools.executor import execute_tool, validate_execution_context, normalize_result
-    from cloud.go2.tools.registry import get_tool_spec, VISUAL_NAVIGATION_TIMEOUT_S
-    from cloud.observability import emit_agent_event
-
-    started = time.time()
-    session = getattr(go2, '_odom_session_id', None)
-    async with asyncio.timeout(VISUAL_NAVIGATION_TIMEOUT_S):
-        options = {'allow_reobservation': False}
-        if max_advance_m is not None:
-            options['max_advance_m'] = max_advance_m
-        result = await navigate_to_visible_target(target, **options)
-    if not isinstance(result, dict):
-        return normalize_result('go2_navigate_to_visible_target', result)
-    recoverable = {
-        'localization_unavailable', 'map_unavailable',
-        'object_returns_unavailable', 'target_lidar_disagreement',
-        'position_uncertainty_excessive', 'ground_ray_unreliable',
-        'ground_intersection_unreliable', 'pose_invalid', 'pose_3d_unavailable',
-        'sensor_sample_unavailable', 'measured_floor_unavailable',
-        'target_ground_unverified', 'target_outside_local_map', 'calibration_unavailable',
-    }
-    if result.get('result') not in {'blocked', 'error'} or result.get('reason') not in recoverable:
-        return result
-    # Terminal failed navigation may have moved; require a new stop receipt.
-    # An unfinished or unknown action must first be reconciled under its own ID.
-    receipts = [*(result.get('observation_moves') or [])]
-    if result.get('navigation'):
-        receipts.append(result['navigation'])
-    if any(receipt.get('status') not in {'succeeded', 'failed', 'blocked'} for receipt in receipts):
-        return result
-
-    context = current_context()
-    validate_execution_context(context)
-    owner = control_lease.snapshot()
-    if owner is not None and owner.owner_session_id != context.session_id:
-        return {**result, 'reason': 'control_lease_changed', 'initial_navigation': result}
-    if session is None or session != getattr(go2, '_odom_session_id', None):
-        return {**result, 'reason': 'odom_session_mismatch', 'initial_navigation': result}
-    parent = current_search_request()
-    deadline = min(started + get_tool_spec('go2_navigate_to_visible_target').timeout_s - 5,
-                   parent[1] if parent else float('inf'), context.expires_at or float('inf'))
-    if time.time() >= deadline:
-        return result
-    stop = await navigator.stop_and_confirm(owner_session_id=context.session_id)
-    if stop.get('result') != 'ok':
-        return {'result': 'accepted', 'reason': 'stop_unconfirmed', 'target': target,
-                'stop': stop, 'initial_navigation': result}
-    # Stopping awaits telemetry; the session/authority may change during it.
-    validate_execution_context(context)
-    if session != getattr(go2, '_odom_session_id', None):
-        return {**result, 'reason': 'odom_session_mismatch', 'initial_navigation': result}
-    owner = control_lease.snapshot()
-    if owner is not None and owner.owner_session_id != context.session_id:
-        return {**result, 'reason': 'control_lease_changed', 'initial_navigation': result}
-    if time.time() >= deadline:
-        return result
-    effect = current_effect()
-    identity = list(effect[1]) if effect else [context.session_id, parent[0] if parent else uuid.uuid4().hex]
-    search_id = 'visual_search_' + sha256('\0'.join([*identity, target]).encode()).hexdigest()[:32]
-    emit_agent_event('navigation.fallback', tool='go2_navigate_to_visible_target',
-                     fallback_tool='go2_find_object', reason=result['reason'],
-                     task_id=search_id, target=target, deadline=deadline)
-    if max_advance_m is not None and any(
-            type(r.get('distance_m')) not in (int, float)
-            or not math.isfinite(r['distance_m']) or r['distance_m'] < 0 for r in receipts):
-        return result
-    travelled = sum(float(r.get('distance_m') or 0) for r in receipts)
-    remaining = None if max_advance_m is None else max_advance_m - travelled
-    if remaining is not None and remaining <= 0:
-        return result
-    with search_request(search_id, deadline, max_advance_m=remaining):
-        parent_params = {'target': target, **({'decision_reason': decision_reason} if decision_reason is not None else {}),
-                         **({'max_advance_m': max_advance_m} if max_advance_m is not None else {})}
-        searched = await execute_tool('go2_find_object', {'target': target}, context=context,
-                                     training_parent=('VISUAL_NAVIGATE', parent_params))
-    if max_advance_m is not None:
-        searched = {**searched, 'max_advance_m': max_advance_m,
-                    'arrived': searched.get('result') == 'ok' and searched.get('outcome') == 'nearby'}
-    return {**searched, 'fallback': {'tool': 'go2_find_object', 'reason': result['reason'],
-                                    'task_id': search_id}, 'initial_navigation': result}
-
-
-async def go2_find_object(target: str) -> dict:
-    """Await the one server-owned search graph, including final arrival proof."""
-    from cloud.agents.go2.workflows.search import run_search
-    return await run_search(target)
+async def go2_navigate(target_type: str, target: str | None = None,
+                       x: float | None = None, y: float | None = None,
+                       localization_session_id: str | None = None,
+                       decision_reason: str | None = None,
+                       max_advance_m: float | None = None) -> dict:
+    """Delegate the destination to the one complete navigation skill."""
+    from cloud.go2.navigation.skill import navigate
+    params = {'target_type': target_type, **{key: value for key, value in {
+        'target': target, 'x': x, 'y': y,
+        'localization_session_id': localization_session_id,
+        'decision_reason': decision_reason, 'max_advance_m': max_advance_m,
+    }.items() if value is not None}}
+    return await navigate(params, context=current_context())
 
 
 async def go2_push_cargo(cargo: str, destination: str | None = None,
@@ -339,9 +256,14 @@ def _identity_result(snapshot) -> dict:
         "unknown": "ok",
         "idle": "ok",
         "rejected": "rejected",
-        "disabled": "disabled",
+        "disabled": "blocked",
+        "searching": "blocked",
         "error": "error",
-    }.get(snapshot.status, snapshot.status)
+    }.get(snapshot.status, 'error')
+    if snapshot.status == 'disabled':
+        payload['reason'] = payload.get('error_code') or 'identity_not_configured'
+    elif snapshot.status == 'searching':
+        payload['reason'] = 'identity_search_in_progress'
     return payload
 
 
@@ -354,10 +276,7 @@ TOOL_FN_MAP = {
     "go2_status":                 go2_status,
     "go2_life":                   go2_life,
     "go2_tag_location":           go2_tag_location,
-    "go2_navigate_to":            go2_navigate_to,
-    "go2_navigate_to_coordinate": go2_navigate_to_coordinate,
-    "go2_navigate_to_visible_target": go2_navigate_to_visible_target,
-    "go2_find_object": go2_find_object,
+    "go2_navigate":                go2_navigate,
     "go2_push_cargo": go2_push_cargo,
     "go2_list_locations":         go2_list_locations,
     "go2_set_led":                go2_set_led,

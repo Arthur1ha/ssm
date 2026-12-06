@@ -52,9 +52,10 @@ class BehaviorCall(StrictModel):
 
 class BehaviorTransition(StrictModel):
     id: Identifier
-    source: Identifier
-    target: Identifier
-    trigger: Trigger | None = None
+    source: Identifier = Field(description='执行动作前的设备状态节点，须匹配本转换首步的目录src；不是人物事件状态，也不是动作目标状态')
+    target: Identifier = Field(description='最后一步动作完成后的设备状态节点，须匹配目录completion_state；挥手等动作的dst可能只是执行中的临时状态')
+    trigger: Trigger | None = Field(default=None,
+        description='本源状态下触发此转换的新鲜事件；同任务不同事件作为同一图的不同分支保留，不能仅因事件不同拆成多个白板。null表示到达后继续')
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
     situation: StrictStr = Field(default='', max_length=2000)
     steps: list[Step] = Field(default_factory=list, max_length=12)
@@ -73,8 +74,9 @@ class BehaviorTransition(StrictModel):
 
 
 class BehaviorDecision(StrictModel):
-    source: Identifier
-    trigger: Trigger | None = None
+    source: Identifier = Field(description='事件发生时的源状态节点；本决策属于所在图，不另建白板或行为')
+    trigger: Trigger | None = Field(default=None,
+        description='与源状态联合定位本图的事件转换组；事件触发后再按mode作固定、条件或智能选择')
     mode: Literal['fixed', 'conditions', 'agent']
     instructions: StrictStr = Field(default='', max_length=4000)
 
@@ -85,8 +87,10 @@ class BehaviorGraph(StrictModel):
         description='可由响应策略选择的额外入口；entry仍是手动启动默认起点')
     terminals: list[Identifier] = Field(default_factory=list, max_length=64)
     nodes: list[BehaviorNode] = Field(min_length=1, max_length=64)
-    transitions: list[BehaviorTransition] = Field(min_length=1, max_length=64)
-    decisions: list[BehaviorDecision] = Field(default_factory=list, max_length=64)
+    transitions: list[BehaviorTransition] = Field(min_length=1, max_length=64,
+        description='同一任务各源状态下的事件、决策后动作及目标状态转换，保留在一张完整图中')
+    decisions: list[BehaviorDecision] = Field(default_factory=list, max_length=64,
+        description='本图事件触发后的固定、条件或智能决策；后续编辑决策仍修改同一图')
 
 
 class Definition(StrictModel):
@@ -277,7 +281,7 @@ class AuthorBehaviorDefinition(StrictModel):
     steps: list[Step] = Field(default_factory=list, max_length=12)
     graph: BehaviorGraph | None = None
     origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1,
-        description='行为适用的请求来源，必填且位于definition顶层；不能放进graph')
+        description='行为适用的请求来源，必填且位于definition顶层；不能放进graph。事件启动的白板主图及其调用行为须包含agent_autonomous；也允许手动启动时同时包含user_delegated')
 
     @model_validator(mode='after')
     def one_definition(self):
@@ -423,8 +427,9 @@ class WorkboardEntry(StrictModel):
     policy_id: Identifier | None = None
     expected_revision: StrictInt = Field(ge=0)
     name: StrictStr = Field(min_length=1, max_length=120)
-    trigger: Trigger
-    entry_node: Identifier | None = None
+    trigger: Trigger = Field(description='后端将此新鲜事件送入当前白板入口的绑定；对应事件分支及决策仍保留在同一状态图中，不代表独立任务或白板')
+    entry_node: Identifier | None = Field(default=None,
+        description='当前白板图已声明的确切入口；多个事件可以指向同一状态入口')
     desired_status: Literal['enabled', 'disabled'] = 'enabled'
 
     @model_validator(mode='after')
@@ -442,8 +447,12 @@ class TeachingBoardEdit(StrictModel):
     policy_ids: list[Identifier] = Field(default_factory=list, max_length=500)
     layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
     policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)
-    behavior: WorkboardBehavior | None = None
-    entries: list[WorkboardEntry] | None = Field(default=None, max_length=500)
+    behavior: WorkboardBehavior | None = Field(default=None, description=(
+        '一项用户任务的完整状态机，由当前白板独立持有，包含该任务全部状态、事件分支及决策；不按事件数量拆图，也不作为独立行为库资源。新建时提供expected_revision=0、name、definition={graph,origins}；'
+        'graph包含entry/nodes/transitions，origins与graph同级。'
+        '引用共享行为须放graph.transitions[].behavior={teaching_id或behavior_key,completion}，不能用引用代替本字段。'))
+    entries: list[WorkboardEntry] | None = Field(default=None, max_length=500,
+        description='同一白板的全部后端事件准入与入口绑定；不是白板列表，多个独立事件仍可属于同一任务状态图')
 
     @model_validator(mode='after')
     def distinct_policies(self):
@@ -459,6 +468,13 @@ class TeachingBoardEdit(StrictModel):
         if self.entries is not None:
             if any(row.policy_id in removed for row in self.entries if row.policy_id is not None):
                 raise ValueError('workboard_policy_edit_remove_conflict')
+        if self.entries and self.behavior and 'agent_autonomous' not in self.behavior.definition.origins:
+            raise ValidationError.from_exception_data(type(self).__name__, [{
+                'type': PydanticCustomError('workboard_event_requires_autonomous_origin',
+                    '此白板有事件启动绑定，主图definition.origins必须包含agent_autonomous；保留原动作、图和事件，仅补齐该来源'),
+                'loc': ('behavior', 'definition', 'origins'),
+                'input': self.behavior.definition.origins,
+            }])
         return self
 
 

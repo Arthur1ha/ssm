@@ -57,6 +57,41 @@ async def test_model_cannot_supply_internal_observation_boundary(observer):
     assert not images
 
 
+async def test_observation_errors_and_capture_identity_are_structured_without_inference_ttl(observer, monkeypatch):
+    from cloud.go2.perception import vision
+    _boundary, context, _images = observer
+    robot = tools.go2
+    robot._conn = object()
+    robot.state_snapshot = lambda: {'epoch': 'capture-epoch'}
+    clock = [time.time()]
+    monkeypatch.setattr(vision, 'time', SimpleNamespace(time=lambda: clock[0]))
+    metadata = {'frame_id': 7, 'captured_at': clock[0] - 6,
+                'odom_session_id': 'session', 'image_source': 'videohub'}
+    robot.capture_perception_snapshot = AsyncMock(return_value=(b'original-jpeg', metadata))
+    failed = await executor.execute_tool('go2_observe', {}, context=context)
+    assert failed['result'] == 'error' and failed['error'] == 'camera_frame_expired'
+    assert failed['observation']['frame_id'] == 7
+    metadata['captured_at'] = clock[0]
+    captured_at = clock[0]
+    reconnect = [False]
+    class Model:
+        async def ainvoke(self, _messages):
+            clock[0] += 20
+            if reconnect[0]:
+                robot._odom_session_id = 'replacement-session'
+            return SimpleNamespace(content='原画面中的盒子。')
+    monkeypatch.setattr(tools, 'get_vision_llm', Model)
+    receipt = await executor.execute_tool('go2_observe', {}, context=context)
+    assert receipt['result'] == 'ok' and receipt['observation']['captured_at'] == captured_at
+    assert receipt['observation']['camera_session_id'] == 'session'
+    assert receipt['observation']['device_epoch'] == 'capture-epoch'
+    metadata['captured_at'] = clock[0]
+    reconnect[0] = True
+    retired = await executor.execute_tool('go2_observe', {}, context=context)
+    assert retired['result'] == 'blocked' and retired['error'] == 'observation_context_changed'
+    assert retired['observation']['camera_session_id'] == 'session'
+
+
 async def test_observation_failure_keeps_provider_details_in_public_receipt(observer, monkeypatch):
     import httpx
     from openai import NotFoundError

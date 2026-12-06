@@ -102,7 +102,7 @@ def test_elapsed_time_does_not_block_confirmed_body_motion_or_rest(monkeypatch):
     monkeypatch.setattr(executor, 'go2', robot)
     monkeypatch.setattr(executor, 'control_lease', ControlLease())
     context = ExecutionContext('old-telemetry', 'admin', True)
-    for name in ('go2_move', 'go2_find_object', 'go2_navigate_to_visible_target'):
+    for name in ('go2_move', 'go2_navigate'):
         executor.check_motion_preconditions(name, {}, context)
     robot.move_velocity(.1, 0, 0)
     robot._conn.datachannel.pub_sub.publish_without_callback.assert_called()

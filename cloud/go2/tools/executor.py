@@ -51,6 +51,13 @@ def _relative_move_goal(command, params, context):
     return goal
 
 
+def _navigation_goal(command, context):
+    if command not in {'EnterMoveControl', 'Move'}:
+        return None
+    from cloud.go2.navigation.scope import current_navigation_goal
+    return current_navigation_goal(context)
+
+
 def _audit(name: str, context: ExecutionContext, result: dict, elapsed_ms: int = 0) -> dict:
     logger.info("[Go2/ToolAudit] tool=%s actor=%s session=%s result=%s elapsed_ms=%d",
                 name, context.actor, context.session_id, result["result"], elapsed_ms)
@@ -181,7 +188,18 @@ def check_direct_motion(command: str | None, params: dict, context: ExecutionCon
     if command != "StopMove":
         from cloud.go2.service import interrupt_training_behavior, note_training_lease
         interrupt_training_behavior(context)
-        acquired = control_lease.acquire(context)
+        from cloud.go2.navigation.scope import current_navigation_goal, check_navigation_lease
+        from cloud.go2.navigation.contact_push import current_contact_motion
+        contact = current_contact_motion(context, 'forward') if command in {'Move', 'EnterMoveControl'} else None
+        if current_navigation_goal(context) is not None:
+            # Preparation/segments belong to the already admitted navigation
+            # task. A new generation here would replace its own bound lease.
+            check_navigation_lease(context)
+            acquired = control_lease.heartbeat(context)
+        elif contact is not None:
+            acquired = control_lease.heartbeat_session(context.session_id, generation=contact.lease_generation)
+        else:
+            acquired = control_lease.acquire(context)
         note_training_lease(context, acquired)
         if previous is not None and previous.owner_session_id != context.session_id:
             from cloud.go2.navigation.navigator import navigator
@@ -189,16 +207,18 @@ def check_direct_motion(command: str | None, params: dict, context: ExecutionCon
             session_tasks.cancel(previous.owner_session_id)
 
 
-async def _training_preflight(command, params, context, *, reserve=False, dispatch_only=False,
-                              delegated=False):
+async def _training_preflight(command, params, context, *, reserve=False, dispatch_only=False):
     if (not context.uses_training or command == 'StopMove'
             or (command == 'LIFE' and params.get('action') == 'stop_explore')):
         return {'allowed': True, 'params': params, 'training_refs': [], 'reasons': [], 'transition_id': None}
     from cloud.agents.common.effects import current_effect
     from cloud.agents.common.training import service, store
     from cloud.go2.card import _build_go2_card
+    from cloud.go2.navigation.scope import current_navigation_goal
     card = _build_go2_card()
-    if not reserve:
+    # The tool admission loaded this exact behavior before its navigation
+    # scope began. Per-frame continuation checks must not repeat the HTTP ACK.
+    if not reserve and current_navigation_goal(context) is None:
         await invoke_blocking(service.load_runtime, card, context)
     async with go2._command_lock:
         with store.partition_lock('go2', space_id=context.space_id) as data:
@@ -227,8 +247,10 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
             # Revalidate the original goal at both physical dispatches rather
             # than comparing native x/y/z to direction/distance/angle.
             goal = _relative_move_goal(command, params, context)
+            navigation_goal = _navigation_goal(command, context)
+            goal = navigation_goal if navigation_goal is not None else goal
             checked = service.evaluate_execution(
-                card, current, 'MOVE' if goal is not None else command,
+                card, current, 'NAVIGATE' if navigation_goal is not None else 'MOVE' if goal is not None else command,
                 goal if goal is not None else params, context, data['records'].values(), history,
                 state_fresh=(bool(go2.is_connected) if command == 'LIFE' else fresh_body),
                 response_policies=data['response_policies'])
@@ -250,7 +272,7 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                         'dispatch_params': checked['params'],
                         'response_policy_id': context.response_policy_id,
                         'response_policy_revision': context.response_policy_revision},
-                        **({'delegated': True} if delegated or goal is not None else {}))
+                        **({'delegated': True} if goal is not None else {}))
             return checked
 
 
@@ -312,7 +334,8 @@ async def execute_action(command: str, params: dict | None = None, *,
     params = checked['params']
     from cloud.go2.service import prepare_user_interaction, drive
     if (command != "StopMove" and context.origin_kind != "agent_autonomous"
-            and _relative_move_goal(command, params, context) is None):
+            and _relative_move_goal(command, params, context) is None
+            and _navigation_goal(command, context) is None):
         # The enclosing tool already settled prior motion. Repeating handoff
         # here would stop the Navigator currently starting this same goal.
         await prepare_user_interaction(context)
@@ -354,6 +377,11 @@ async def execute_action(command: str, params: dict | None = None, *,
             else:
                 raw = await go2.send_command(command, params) if params else await go2.send_command(command)
         result = normalize_result("go2_sport", raw)
+        if (command == 'Move' and result.get('result') in {'ok', 'accepted'}
+                and any(params.get(axis, 0.) != 0 for axis in ('x', 'y', 'z'))
+                and _navigation_goal(command, context) is not None):
+            from cloud.go2.navigation.scope import mark_navigation_started
+            mark_navigation_started(context)
         result = {**result, "action": command, "device_epoch": dispatch_epoch, **_training_result(checked)}
         from cloud.go2.tasks import release_teaching_lease, track_command_result
         if not context.training_run_id:
@@ -409,8 +437,7 @@ def normalize_result(name: str, raw: object) -> dict:
 
 async def execute_tool(name: str, params: dict | None = None, *, context: ExecutionContext | None = None,
                        request_id: str | None = None,
-                       observation_after: float | None = None,
-                       training_parent: tuple[str, dict] | None = None) -> dict:
+                       observation_after: float | None = None) -> dict:
     context = context or current_context()
     spec = get_tool_spec(name)
     if spec is None:
@@ -420,6 +447,9 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
         if name == "go2_move":
             from cloud.go2.actions import validate_move_goal
             validate_move_goal(params)
+        elif name == 'go2_navigate':
+            from cloud.go2.navigation.contract import validate_navigation_goal
+            params = validate_navigation_goal(params, require_localization_session=context.uses_training)
     except ValueError as exc:
         return _audit(name, context, {"result": "rejected", "error": "invalid_params", "message": str(exc)})
     if context.actor not in spec.roles:
@@ -430,7 +460,9 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
         validate_execution_context(context)
         if spec.motion and name != "go2_sport":
             _check_motion_owner(None, context)
-            if context.origin_kind != 'agent_autonomous':
+            from cloud.go2.navigation.contact_push import current_contact_motion
+            contact = current_contact_motion(context, params['direction']) if name == 'go2_move' else None
+            if context.origin_kind != 'agent_autonomous' and contact is None:
                 from cloud.go2.service import prepare_user_interaction
                 await prepare_user_interaction(context)
             check_motion_preconditions(name, params, context)
@@ -440,30 +472,12 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
                            if skill.get('tool_name') == name and skill.get('composable')), None)
             if action:
                 requested_params = dict(params)
-                admission_context = context
-                if training_parent is not None:
-                    parent_action, parent_params = training_parent
-                    if (name != 'go2_find_object' or parent_action != 'VISUAL_NAVIGATE'
-                            or params.get('target') != parent_params.get('target')):
-                        raise ValueError('invalid_training_delegation')
-                    parent_checked = await _training_preflight(parent_action, parent_params, context)
-                    if not parent_checked['allowed']:
-                        return _audit(name, context, {'result': 'blocked',
-                            'error': 'training_precondition', 'reasons': parent_checked['reasons']})
-                    # The original visual step authorizes this implementation
-                    # fallback; independently check all global search guards.
-                    from dataclasses import replace
-                    admission_context = replace(context, training_ref=None, training_revision=None,
-                        training_overrides=None, training_step_index=None, trigger_ref=None,
-                        trigger_revision=None, trigger_step_index=None, trigger_transition_id=None,
-                        manual_behavior=None)
-                checked = await _training_preflight(action, params, admission_context)
+                checked = await _training_preflight(action, params, context)
                 if not checked['allowed']:
                     return _audit(name, context, {'result': 'blocked',
                         'error': 'training_precondition', 'reasons': checked['reasons']})
                 params = checked['params']
-                checked = await _training_preflight(action, requested_params, admission_context, reserve=True,
-                                                    delegated=training_parent is not None)
+                checked = await _training_preflight(action, requested_params, context, reserve=True)
                 if not checked['allowed']:
                     return _audit(name, context, {'result': 'blocked',
                         'error': 'training_precondition', 'reasons': checked['reasons']})
@@ -480,6 +494,7 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
     started = time.monotonic()
     runtime = runtime_for(go2)
     life_token = None
+    navigation_task_id = None
     if spec.motion and name not in {'go2_life', 'go2_sport'} and runtime is not None and runtime.life_task_available:
         life_token = runtime.begin_life('play', context.session_id, 'tool_' + str(id(asyncio.current_task())))
     try:
@@ -497,12 +512,18 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
                 raw = await asyncio.wait_for(fn(**params, after_received_at=observation_after),
                                              timeout=spec.timeout_s)
             elif inspect.iscoroutinefunction(fn):
-                if request_id and name in {'go2_find_object', 'go2_navigate_to_visible_target'}:
+                if name == 'go2_navigate':
                     from hashlib import sha256
-                    from cloud.agents.go2.workflows.search import search_request
-                    stable_id = 'search_' + sha256((context.session_id + ':' + request_id).encode()).hexdigest()[:32]
-                    with search_request(stable_id, min(context.expires_at or time.time() + spec.timeout_s,
-                                                        time.time() + spec.timeout_s)):
+                    from cloud.go2.navigation.scope import navigation_request, current_navigation_request
+                    from cloud.go2.navigation.skill import _identity
+                    from cloud.agents.go2.workflows.search import current_search_request
+                    parent = current_navigation_request() or current_search_request()
+                    navigation_task_id = ('navigation_' + sha256((context.session_id + ':' + request_id).encode()).hexdigest()[:32]
+                                          if request_id else parent[0] if parent else _identity(context))
+                    navigation_deadline = min(context.expires_at or time.time() + spec.timeout_s,
+                                              time.time() + spec.timeout_s,
+                                              parent[1] if parent else math.inf)
+                    with navigation_request(navigation_task_id, navigation_deadline, request_id=request_id):
                         raw = await asyncio.wait_for(fn(**params), timeout=spec.timeout_s)
                 else:
                     raw = await asyncio.wait_for(fn(**params), timeout=spec.timeout_s)
@@ -522,6 +543,23 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
             result = finite_training_result(finite_action, params, result)
     except asyncio.TimeoutError:
         result = {"result": "timeout", "error": "tool_timeout"}
+        if navigation_task_id is not None:
+            from cloud.go2.navigation.scope import navigation_result
+            result.update(task_id=navigation_task_id, **({'request_id': request_id} if request_id else {}))
+            try:
+                saved = await invoke_blocking(navigation_result, context, navigation_task_id)
+            except Exception:
+                saved = None
+            if saved is not None:
+                # wait_for awaits cancellation cleanup. Keep its actual stop
+                # and motion receipts so callers can query this same task.
+                result = {**saved, **result}
+                if saved.get('result') in {'accepted', 'executing', 'unknown'} or (
+                        saved.get('stop') is not None and saved['stop'].get('result') != 'ok'):
+                    result['result'] = 'unknown'
+                elif saved.get('result') == 'ok':
+                    from cloud.go2.service import finite_training_result
+                    result = finite_training_result('NAVIGATE', params, saved)
     except asyncio.CancelledError:
         raise
     except LeaseConflict as exc:

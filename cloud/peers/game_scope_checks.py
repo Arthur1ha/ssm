@@ -66,7 +66,7 @@ async def test_cancelled_game_journals_cause_and_stop_without_late_speech(
     async def execute(*_args):
         store.record_event(aid, "game_started", game_id="push_delivery", game_instance_id="original")
         store.record_event(aid, "action", game_id="push_delivery", game_instance_id="original",
-                           action="go2_find_object", stage="find_cargo")
+                           action="go2_navigate", stage="find_cargo")
         ready.set()
         await asyncio.Future()
 

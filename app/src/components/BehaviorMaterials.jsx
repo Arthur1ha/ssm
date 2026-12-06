@@ -5,14 +5,15 @@ const BehaviorMaterials = (() => {
   const chinese = value => typeof value === 'string' && /[\u3400-\u9fff]/.test(value);
   const internal = new Set(['decision_reason','reason','reasoning','rationale','final','localization_session_id',
     'task_id','request_id','run_id','actor','persist','space_id','goal_revision','detected','recognized']);
-  const parameters = {name:'地点',target:'目标',question:'观察内容',x:'横坐标（米）',y:'纵坐标（米）',
+  const parameters = {name:'地点',target:'目标',target_type:'目标类型',question:'观察内容',x:'横坐标（米）',y:'纵坐标（米）',
     direction:'方向',distance_m:'距离（米）',angle_deg:'角度（度）',speed:'速度',max_advance_m:'最多前进（米）',
     count:'次数',r:'红色',g:'绿色',b:'蓝色',brightness:'亮度',color:'颜色',duration:'时长（秒）',
     duration_s:'时长（秒）',interval:'间隔（秒）',interval_ms:'间隔（毫秒）',state:'灯光',enabled:'启用',
     timeout_s:'最长等待（秒）',confidence:'识别置信度',volume:'音量',mode:'模式',source_unit_id:'来源',
     state_field:'状态类型',value:'变为',parameter:'参数',action:'动作',level:'光线',
     gesture:'手势',posture:'姿态'};
-  const values = {forward:'前进',backward:'后退',left:'左移',right:'右移',turn_left:'左转',turn_right:'右转',
+  const values = {visual:'视觉目标',location:'已保存地点',coordinate:'地图坐标',
+    forward:'前进',backward:'后退',left:'左移',right:'右移',turn_left:'左转',turn_right:'右转',
     ON:'常亮',OFF:'熄灭',BLINKING:'闪烁',standing:'站立',lying:'趴卧',sitting:'坐下',moving:'移动',
     white:'白色',red:'红色',yellow:'黄色',blue:'蓝色',green:'绿色',cyan:'青色',purple:'紫色',
     manual:'手动',reactive:'自主',normal:'普通',remote:'遥控',idle:'待命',play:'互动',explore:'探索',rest:'休息',
@@ -20,7 +21,7 @@ const BehaviorMaterials = (() => {
     Closed_Fist:'握拳',Open_Palm:'张掌',Pointing_Up:'食指朝上',Thumb_Up:'点赞',Thumb_Down:'拇指朝下',
     Victory:'V 手势',ILoveYou:'我爱你手势',crouching:'下蹲',one_hand_raised:'单手举起',
     both_hands_raised:'双手举起',arms_extended:'双臂平举',crouch_to_stand:'蹲后站起'};
-  const names = {NAVIGATE:'导航',NAVIGATE_COORDINATE:'导航',VISUAL_NAVIGATE:'视觉导航',FIND_OBJECT:'找物',
+  const names = {NAVIGATE:'导航到目标',
     MOVE:'按距离移动',SET_STEADY:'常亮',TURN_OFF:'关灯',BLINK:'闪烁',SET_LED:'机身灯',OBSERVE:'观察'};
   // Labels are presentation only. Renaming observations in the capability
   // fingerprint would invalidate otherwise unchanged saved teachings.
@@ -162,8 +163,14 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
   const required=new Set(schema.required || []);
   for(const [key,dependencies] of Object.entries(schema.dependentRequired || {}))
     if(values[key]!==undefined)dependencies.forEach(dependency=>required.add(dependency));
+  if(BehaviorDraft.navigationParameters(schema)){
+    const variant=(schema.oneOf || []).find(option=>option.properties?.target_type?.const===values.target_type);
+    (variant?.required || (values.target_type==='coordinate'?['x','y']:['visual','location'].includes(values.target_type)?['target']:[]))
+      .forEach(key=>required.add(key));
+  }
   const fields=BehaviorMaterials.visibleFields(schema,fixed).filter(([key])=>
-    !(key==='distance_m' && String(values.direction || '').startsWith('turn_'))
+    BehaviorDraft.parameterApplicable(schema,key,values)
+    && !(key==='distance_m' && String(values.direction || '').startsWith('turn_'))
     && !(key==='angle_deg' && values.direction && !String(values.direction).startsWith('turn_')));
   const colorGroup=!eventFields && !!onPatch && ['r','g','b'].every(key=>fields.some(([name,spec])=>name===key && spec.type==='integer'
     && spec.minimum===0 && spec.maximum===255));
@@ -216,12 +223,13 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
     if(item.kind==='event' && BehaviorDraft.updateEventParams){onChange?.({...value,variant:variant.id,params:updated});return;}
     if(next===undefined)delete updated[key];else updated[key]=next;
     if(key==='direction')delete updated[String(next).startsWith('turn_')?'distance_m':'angle_deg'];
-    onChange?.({variant:variant.id,params:updated});
+    onChange?.({variant:variant.id,params:BehaviorDraft.parameterValues(variant.schema,updated,variant.bindings,
+      ['target_type','x','y'].includes(key))});
   };
   const patch=changes=>{
     const updated={...params};
     for(const [key,next] of Object.entries(changes)){if(next===undefined)delete updated[key];else updated[key]=next;}
-    onChange?.({variant:variant.id,params:updated});
+    onChange?.({variant:variant.id,params:BehaviorDraft.parameterValues(variant.schema,updated)});
   };
   const unavailable=item.kind==='event' && variant.available===false;
   const availabilityReason=unavailable ? variant.availabilityReason || '当前识别服务不可用，暂不能自动触发' : '';

@@ -32,8 +32,8 @@ def _evidence(name, payload):
 
 
 @pytest.mark.parametrize('skill_id,params', [
-    ('go2_find_object', {'target': '白色猫头鹰'}),
-    ('go2_visual_navigate', {'target': '白色猫头鹰'}),
+    ('go2_navigate', {'target_type': 'visual', 'target': '白色猫头鹰'}),
+    ('go2_navigate', {'target_type': 'location', 'target': '门口'}),
 ])
 def test_steward_search_preserves_child_budget(monkeypatch, skill_id, params):
     from cloud.go2.card import _build_go2_card

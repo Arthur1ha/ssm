@@ -57,6 +57,95 @@ def policy(candidate, *, mode='fixed', name='听到声音响应'):
                        'mode': mode, 'candidates': [candidate], 'instructions': ''}}
 
 
+def _robot_board_repairs():
+    from cloud.go2.card import _build_go2_card
+    catalog = catalog_for(_build_go2_card())
+    split = {'unit_id': 'go2', 'boards': []}
+    for action, event, where in (('Sit', 'vision.body_posture', {'posture': 'crouching'}),
+                                 ('Hello', 'vision.hand_gesture', {'gesture': 'Open_Palm'})):
+        edge = next(row for row in catalog['transitions'] if row['action'] == action and row['src'] == 'standing')
+        target = edge['completion_state']
+        graph = {'entry': 'standing', 'entries': [], 'terminals': [target],
+            'nodes': [{'id': value, 'field': 'body_state', 'value': value}
+                      for value in dict.fromkeys(['standing', target])],
+            'transitions': [{'id': action, 'source': 'standing', 'target': target,
+                'completion': 'finish', 'steps': [{'transition_ids': [edge['id']], 'defaults': {}, 'conditions': []}]}]}
+        split['boards'].append({'expected_revision': 0, 'name': action,
+            'behavior': {'expected_revision': 0, 'name': action,
+                'definition': {'graph': graph, 'origins': ['user_delegated', 'agent_autonomous']}},
+            'entries': [{'expected_revision': 0, 'name': action, 'trigger': {'event_id': event, 'where': where}}]})
+    merged = deepcopy(split)
+    merged['boards'] = [merged['boards'][0]]
+    board = merged['boards'][0]
+    graph = board['behavior']['definition']['graph']
+    graph['terminals'] = []
+    for old in split['boards'][1:]:
+        graph['transitions'].extend(deepcopy(old['behavior']['definition']['graph']['transitions']))
+        board['entries'].extend(deepcopy(old['entries']))
+    for edge, entry in zip(graph['transitions'], board['entries']):
+        edge['trigger'] = deepcopy(entry['trigger'])
+    return catalog, split, merged
+
+
+def test_rejected_new_boards_can_merge_and_fix_invalid_endpoints_without_losing_event_actions():
+    catalog, original, repaired = _robot_board_repairs()
+    attempts = [{'tool': 'propose_training', 'params': original,
+        'result': {'result': 'rejected', 'error': 'invalid_behavior_entry_or_terminal'}}]
+    tools._preserve_event_request(repaired, attempts, catalog)
+    # Fixing a generated node whose state contradicts the Card is legal too.
+    malformed = deepcopy(original)
+    malformed['boards'][0]['behavior']['definition']['graph']['nodes'][0]['value'] = 'sitting'
+    tools._preserve_event_request(repaired, [{**attempts[0], 'params': malformed}], catalog)
+    for change in ('event', 'action', 'condition', 'extra', 'finish'):
+        wrong = deepcopy(repaired)
+        graph = wrong['boards'][0]['behavior']['definition']['graph']
+        if change == 'event':
+            graph['transitions'][0]['trigger'], graph['transitions'][1]['trigger'] = (
+                graph['transitions'][1]['trigger'], graph['transitions'][0]['trigger'])
+        elif change == 'action':
+            graph['transitions'][0]['steps'] = []
+        elif change == 'condition':
+            guarded = deepcopy(original)
+            guarded['boards'][0]['behavior']['definition']['graph']['transitions'][0]['conditions'] = [
+                {'field': 'requester_is_owner', 'op': 'eq', 'value': True}]
+            with pytest.raises(ValueError, match='training_board_intent_changed_on_retry'):
+                tools._preserve_event_request(wrong, [{**attempts[0], 'params': guarded}], catalog)
+            continue
+        elif change == 'extra':
+            wrong['boards'][0]['entries'].append({'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}}})
+        else:
+            graph['transitions'][0]['completion'] = 'continue'
+        with pytest.raises(ValueError, match='training_board_intent_changed_on_retry'):
+            tools._preserve_event_request(wrong, attempts, catalog)
+
+
+def test_new_board_reorganization_retains_internal_waits_and_existing_or_pending_identities():
+    catalog, original, repaired = _robot_board_repairs()
+    original = deepcopy(repaired)
+    graph = original['boards'][0]['behavior']['definition']['graph']
+    # A seated stage waits for another event, rather than starting a second task.
+    rise = next(row for row in catalog['transitions'] if row['action'] == 'RiseSit' and row['src'] == 'sitting')
+    graph['transitions'][0]['completion'] = 'continue'
+    graph['transitions'].append({'id': 'rise', 'source': 'sitting', 'target': 'standing', 'completion': 'finish',
+        'trigger': {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Closed_Fist'}},
+        'steps': [{'transition_ids': [rise['id']], 'conditions': [], 'defaults': {}}]})
+    attempt = {'tool': 'propose_training', 'params': original, 'result': {'result': 'rejected'}}
+    tools._preserve_event_request(deepcopy(original), [attempt], catalog)
+    wrong = deepcopy(original)
+    wrong['boards'][0]['behavior']['definition']['graph']['transitions'][-1]['trigger'] = None
+    with pytest.raises(ValueError, match='training_board_intent_changed_on_retry'):
+        tools._preserve_event_request(wrong, [attempt], catalog)
+    for status in ('ok', 'unknown'):
+        with pytest.raises(ValueError, match='training_components_changed_on_retry'):
+            tools._preserve_event_request(repaired, [
+                {'tool': 'propose_training', 'params': _robot_board_repairs()[1], 'result': {'result': status}}], catalog)
+    saved = _robot_board_repairs()[1]
+    saved['boards'][0]['board_id'] = 'existing-board'
+    saved['boards'][0]['expected_revision'] = 3
+    with pytest.raises(ValueError, match='training_components_changed_on_retry'):
+        tools._preserve_event_request(repaired, [{**attempt, 'params': saved}], catalog)
+
+
 def test_model_schema_has_no_legacy_execution_switches():
     schema = tools.ProposeTraining.model_json_schema()
     authored = schema['$defs']['AuthorBehaviorDefinition']['properties']

@@ -54,7 +54,7 @@ async def save(view, run):
 async def test_reload_cancel_closes_conversation_and_preserves_unknown_effect(recovery):
     router, view, _, context = recovery
     run = GraphRun("orphan", "session", "owl", time.time() - 600, agent_id="go2",
-                   steps=[{"step_id": "effect", "tool": "go2_find_object", "params": {},
+                   steps=[{"step_id": "effect", "tool": "go2_navigate", "params": {},
                            "effectful": True, "dispatch_status": "pending", "result": None}])
     await save(view, run)
     # Read-only status must not mutate the persisted run, let alone the robot.

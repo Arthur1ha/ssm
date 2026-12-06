@@ -183,10 +183,9 @@ async def _visual_step(cargo, destination, distance_m, before, context, ledger, 
     advance = distance_m
     close = math.hypot(dx, dy) <= ROBOT_HALF_LENGTH_M + SAFETY_MARGIN_M + advance + .15
     if turning:
-        # Translation's .25 command is not an angular-speed default. Let the
-        # ordinary move adapter resolve the declared turn-axis speed.
-        params = {'direction': 'turn_left' if bearing > 0 else 'turn_right',
-                  'angle_deg': math.degrees(abs(bearing))}
+        # The role Graph owns alignment; an explicit push cannot silently
+        # turn into a body rotation selected by this execution adapter.
+        raise TargetUnlocalized('cargo_alignment_required')
     else:
         params = {'direction': 'forward', 'distance_m': advance, 'speed': .25}
     # Ordinary movement retains its preflight, live obstacle checks, control
@@ -202,7 +201,7 @@ async def _visual_step(cargo, destination, distance_m, before, context, ledger, 
     if movement.get('result') != 'ok' or (movement.get('stop') or {}).get('result') != 'ok':
         uncertain = (movement.get('result') in {'accepted', 'executing', 'timeout', 'unknown'}
                      or (movement.get('stop') or {}).get('result') != 'ok')
-        return {**result, 'result': 'accepted' if uncertain else 'blocked',
+        return {**result, 'result': 'unknown' if uncertain else 'blocked',
                 'reason': 'cargo_move_unconfirmed',
                 'message': movement.get('message') or '本次前进或停稳结果尚未确认，需要核对原任务。'}
     stopped_at = time.monotonic()
@@ -248,7 +247,7 @@ async def _directional_delivery(cargo, destination, advance, before, context, le
                 # measured distance receipts. No coordinate target can append
                 # a sideways leg or impose an extra station-arrival tolerance.
                 movement = await execute_tool('go2_move', {
-                    'direction': 'forward', 'distance_m': _advance_distance(None, before),
+                    'direction': 'forward', 'distance_m': advance,
                     'speed': .25}, context=context)
             else:
                 # Prior trusted observation identifies the cargo. A successful
@@ -263,14 +262,14 @@ async def _directional_delivery(cargo, destination, advance, before, context, le
         raise
     except (TargetUnlocalized, ValueError) as exc:
         stopped = await _stop_approach(context, bounded=True) if movement is not None else None
-        return {**result, 'result': 'accepted' if stopped and stopped.get('result') != 'ok' else 'blocked',
+        return {**result, 'result': 'unknown' if stopped and stopped.get('result') != 'ok' else 'blocked',
                 'reason': getattr(exc, 'reason', str(exc)), 'movement': movement, 'stop': stopped,
                 'message': '本次明确动作已中止；保留实际运动回执，未确认货物移动或送达。'}
     result.update(movement=movement, stop=movement.get('stop'))
     if movement.get('result') != 'ok' or (movement.get('stop') or {}).get('result') != 'ok':
         uncertain = (movement.get('result') in {'accepted', 'executing', 'timeout', 'unknown'}
                      or (movement.get('stop') or {}).get('result') != 'ok')
-        return {**result, 'result': 'accepted' if uncertain else 'blocked',
+        return {**result, 'result': 'unknown' if uncertain else 'blocked',
                 'reason': movement.get('reason') or 'cargo_move_unconfirmed',
                 'message': movement.get('message') or '本次明确动作或停稳尚未确认完成。'}
     if operation == 'approach':
@@ -333,9 +332,14 @@ async def push_cargo(cargo: str, destination: str | None = None, distance_m: flo
                   'operation': operation}
     reservation = ledger.reserve(*identity, 'go2_push_cargo', parameters)
     if reservation['reservation'] != 'new':
-        return {**(reservation.get('result') or {
-            'result': 'accepted', 'reason': 'prior_cargo_step_unconfirmed', 'delivered': False,
-            'message': '原推送请求尚无可靠结果，需要按原请求继续核对。'}),
+        observed = dict(reservation.get('result') or {
+            'result': 'unknown', 'reason': 'prior_cargo_step_unconfirmed', 'delivered': False,
+            'message': '原推送请求尚无可靠结果，需要按原请求继续核对。'})
+        # Existing immutable receipts may predate the domain status fix. Read
+        # the original request; do not let its pending acceptance become success.
+        if observed.get('result') == 'accepted':
+            observed['result'] = 'unknown'
+        return {**observed,
             'request_id': request_id, 'replayed': True}
     before = after = movement = None
     moving = False
@@ -373,7 +377,7 @@ async def push_cargo(cargo: str, destination: str | None = None, distance_m: flo
                       'reference': _reference_for(before, cargo, destination),
                       'cargo_before': before, 'cargo_after': None, 'stop': stopped,
                       'message': '观察时货物原本就在指定目的地附近；本次推物检查仅原地观察并确认停稳，没有执行靠近或推送。'}
-        elif destination is not None:
+        elif destination is not None or operation in {'assess', 'approach'}:
             result = await _directional_delivery(cargo, destination,
                 _advance_distance(distance_m, before) if operation != 'assess' else None,
                 before, context, ledger, identity, operation)
@@ -468,7 +472,7 @@ async def push_cargo(cargo: str, destination: str | None = None, distance_m: flo
         uncertain = (moving and movement is None
                      or movement is not None and movement.get('result') in {'accepted', 'executing', 'timeout', 'unknown'}
                      or stopped is not None and stopped.get('result') != 'ok')
-        result = {'result': 'accepted' if uncertain else 'blocked', 'reason': reason,
+        result = {'result': 'unknown' if uncertain else 'blocked', 'reason': reason,
                   'delivered': False, 'cargo_before': before, 'cargo_after': after,
                   'movement': movement, 'stop': stopped,
                   'reference': _reference_for(after or before, cargo, destination) if after or before else reference,

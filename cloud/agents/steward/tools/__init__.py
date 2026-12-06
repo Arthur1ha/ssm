@@ -126,7 +126,7 @@ def _invoke_skill(context: dict, arguments: dict, step_id: str, deadline: float)
                 "goal": params.get("goal"), "skill_id": skill_id, "params": params,
                 "task_id": step_id,
                 "deadline": min(deadline, time.time() + (SEARCH_SERVER_TIMEOUT_S if skill_id in {
-                    "go2_find_object", "go2_chat", "go2_visual_navigate"} else 90)),
+                    "go2_chat", "go2_navigate"} else 90)),
                 "trace_id": correlation.get("trace_id"),
                 "parent_run_id": correlation.get("run_id")}
         if context.get("training_ref"):
@@ -371,7 +371,8 @@ def make_executor(run, context: dict, resume: bool = False):
             if args.get("unit_id") == "go2" and args.get("skill_id") == "go2_move" and any(
                 step.get("tool") == "invoke_skill"
                 and (step.get("params") or {}).get("unit_id") == "go2"
-                and (step.get("params") or {}).get("skill_id") in {"go2_visual_navigate", "go2_find_object"}
+                and (step.get("params") or {}).get("skill_id") == "go2_navigate"
+                and ((step.get("params") or {}).get("params") or {}).get("target_type") == "visual"
                 and (step.get("result") or {}).get("result") != "ok"
                 for step in run.steps[:-1]
             ):

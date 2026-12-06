@@ -252,6 +252,8 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
     monkeypatch.setattr(multitask, "run_go2_loop", fake_run_agent)
     monkeypatch.setattr(go2, "send_command", fake_send_command)
     monkeypatch.setattr(navigator, 'move_relative', fake_relative)
+    stopped = AsyncMock(return_value={'result': 'ok', 'diagnostics': {'samples': 3}})
+    monkeypatch.setattr(navigator, 'stop_and_confirm', stopped)
     zero_velocity = MagicMock(return_value={"result": "ok"})
     monkeypatch.setattr(go2, "move_velocity", zero_velocity)
     # Supply a fresh observed standing posture so the real preflight admits the
@@ -270,7 +272,7 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
     )
     try:
         await asyncio.wait_for(move_started.wait(), timeout=1)
-        cleanup = router.cleanup_session_resources(VISITOR_A.session_id)
+        cleanup = await router.cleanup_session_resources(VISITOR_A.session_id)
         with pytest.raises(asyncio.CancelledError):
             await request_task
 
@@ -279,9 +281,11 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
         assert commands[0][0] == "Move"
         assert commands[-1][0] == "StopMove"
         zero_velocity.assert_any_call(0, 0, 0)
+        assert cleanup['stop']['diagnostics']['samples'] == 3
+        assert stopped.await_args.kwargs['lease_generation'] > 0
         assert router.control_lease.snapshot() is None
     finally:
         if not request_task.done():
             request_task.cancel()
-        router.cleanup_session_resources(VISITOR_A.session_id)
+        await router.cleanup_session_resources(VISITOR_A.session_id)
         go2.is_connected = False

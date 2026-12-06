@@ -15,6 +15,9 @@ def definition_transition_ids(definition: dict) -> list[str]:
 def _partial_params(schema, params, *, fragment=False):
     partial = deepcopy(schema)
     partial['required'] = []
+    # Destination variants require the complete merged goal, while defaults
+    # and overrides may each contain only part of that goal.
+    partial.pop('oneOf', None)
     # A partial override may replace one field of a complete saved RGB group.
     # Cross-field constraints apply to the final merged parameters below.
     if fragment:
@@ -32,6 +35,17 @@ def _conditions_valid(conditions, catalog):
                        or (spec['type'] == 'string' and (not isinstance(value, str) or value not in spec.get('enum', [])))
                        for value in values)):
             raise ValueError('unknown condition field or value')
+
+
+def _navigation_parameters(edge, params, catalog):
+    if edge['action'] != 'NAVIGATE' or catalog.get('unit_id') != 'go2':
+        return
+    from cloud.go2.navigation.contract import validate_navigation_goal
+    validate_navigation_goal(params, require_localization_session=True)
+    if params['target_type'] == 'coordinate':
+        session = (catalog.get('bindings') or {}).get('localization_session_id')
+        if not session or params['localization_session_id'] != session:
+            raise ValueError('localization_session_changed')
 
 
 def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dict | None = None,
@@ -57,6 +71,7 @@ def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dic
     params = {**step['defaults'], **first['selector_params'], **overrides}
     for edge in edges:
         _validate_schema(edge['params_schema'], params)
+        _navigation_parameters(edge, params, catalog)
     return {'step_index': step_index, 'action': first['action'], 'params': params,
             'transition_ids': list(step['transition_ids']), 'goal_state': step.get('goal_state'),
             'conditions': deepcopy(step['conditions']), 'defaults': deepcopy(step['defaults'])}
@@ -145,6 +160,7 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
                 # Autonomous and ordered behaviors cannot ask a later raw
                 # caller to invent missing action parameters.
                 _validate_schema(edge['params_schema'], {**step['defaults'], **edge['selector_params']})
+                _navigation_parameters(edge, {**step['defaults'], **edge['selector_params']}, catalog)
         _conditions_valid(step['conditions'], catalog)
         if goal is not None and any(not edge.get('goal_eligible') or edge['dst'] != goal for edge in selected):
             raise ValueError('goal_state must be the explicit stable destination of this step')

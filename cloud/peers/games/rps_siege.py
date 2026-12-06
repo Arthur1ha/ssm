@@ -171,11 +171,13 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
             return None
 
         attempts = 0
+        issued_request_ids = set()
         def options(_name, _arguments, step_id):
             nonlocal attempts
             values = {"request_id": request_id if attempts == 0 else
                       request_id + "_" + uuid.uuid5(uuid.NAMESPACE_URL, step_id).hex}
             attempts += 1
+            issued_request_ids.add(values['request_id'])
             if observation_after is not None:
                 values["observation_after"] = observation_after
             return values
@@ -184,16 +186,13 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
             complete = receipt.get("result") == "ok"
             if name == "go2_observe":
                 complete = complete and bool(str(receipt.get("message") or "").strip())
-            elif name == "go2_find_object":
-                complete = (complete and receipt.get("outcome") == "nearby"
-                    and receipt.get("found") is True
-                    and (receipt.get("stop") or {}).get("result") == "ok"
-                    and receipt.get("target") == arguments.get("target")
-                    and receipt.get("task_id") == request_id)
+            elif name == "go2_navigate":
+                from cloud.go2.tools.registry import navigation_complete
+                complete = navigation_complete(receipt, arguments) and receipt.get('request_id') in issued_request_ids
             # Object search already owns its observations, moves and recovery.
             # Once it terminates, preserve that receipt instead of asking the
             # outer model to rewrite the locked target and replay the search.
-            terminal_search = name == "go2_find_object" and receipt.get("result") in {
+            terminal_search = name == "go2_navigate" and receipt.get("result") in {
                 "error", "blocked", "rejected"}
             return {**receipt, "final": complete or terminal_search or receipt.get("result") == "cancelled"}
 
@@ -211,6 +210,8 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         receipt = next((step.get("result") for step in reversed(steps)
                         if step.get("tool") == tool), None)
         check()
+        if tool == 'go2_navigate' and receipt and receipt.get('result') == 'ok' and receipt.get('request_id') not in issued_request_ids:
+            return {**receipt, 'result': 'blocked', 'error': 'game_navigation_request_mismatch'}
         return receipt or {"result": result.get("result", "unknown"),
                            "error": result.get("error", "game_subtask_unconfirmed")}
 
@@ -393,14 +394,13 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         check()
         target = state["target_identification"]["target"]
         search_id = "rps_" + invitation_id + "_lamp"
-        record("action", "", action="go2_find_object", arguments={"target": target}, task_id=search_id)
-        result = await dog_task("go2_find_object", {"target": target}, search_id)
+        record("action", "", action="go2_navigate", arguments={"target_type": "visual", "target": target}, task_id=search_id)
+        result = await dog_task("go2_navigate", {"target_type": "visual", "target": target}, search_id)
         record("action_result", str(result.get("message") or result.get("reason") or result.get("result")),
-               action="go2_find_object", public_result=result, status=result.get("result", "unknown"),
+               action="go2_navigate", public_result=result, status=result.get("result", "unknown"),
                task_id=result.get("task_id") or search_id)
-        if (result.get("result") != "ok" or result.get("outcome") != "nearby"
-                or result.get("found") is not True or (result.get("stop") or {}).get("result") != "ok"
-                or result.get("target") != target or result.get("task_id") != search_id):
+        from cloud.go2.tools.registry import navigation_complete
+        if not navigation_complete(result, {'target_type': 'visual', 'target': target}):
             raise GameStopped("game_approach_unconfirmed:" + str(result.get("reason") or result.get("error") or result.get("result")))
         check()
         # Search proves visual proximity and stopping, not a metric lamp position.

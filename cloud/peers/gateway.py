@@ -102,6 +102,8 @@ def _validate_schema(schema: dict, params: dict) -> None:
             raise ValueError("unsupported skill parameter type")
         if "enum" in spec and value not in spec["enum"]:
             raise ValueError(f"{key} is outside the skill choices")
+        if "const" in spec and value != spec["const"]:
+            raise ValueError(f"{key} does not match the skill variant")
         if isinstance(value, (int, float)) and type(value) is not bool:
             if "minimum" in spec and value < spec["minimum"]:
                 raise ValueError(f"{key} is below minimum")
@@ -113,6 +115,16 @@ def _validate_schema(schema: dict, params: dict) -> None:
             raise ValueError(f"{key} is too short")
         if isinstance(value, str) and "maxLength" in spec and len(value) > spec["maxLength"]:
             raise ValueError(f"{key} is too long")
+    if "oneOf" in schema:
+        matches = 0
+        for variant in schema["oneOf"]:
+            try:
+                _validate_schema({"type": "object", **variant}, params)
+            except ValueError:
+                continue
+            matches += 1
+        if matches != 1:
+            raise ValueError("skill parameters must match exactly one variant")
 
 
 def _trusted_origin(context: ExecutionContext, claimed: str) -> tuple[str, str]:
@@ -377,7 +389,7 @@ def request_peer_skill(
         if target_unit_id == initiator_unit_id:
             raise PermissionError("self request is not a peer request")
         skill = validate_skill_params(target, skill_id, params)
-        if target_unit_id == "go2" and skill_id in {"go2_visual_navigate", "go2_find_object"}:
+        if target_unit_id == "go2" and skill_id == "go2_navigate":
             from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
             # This one task includes visual localization, navigation and
             # arrival verification. Never outwait the verified user session.

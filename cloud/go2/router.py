@@ -717,7 +717,7 @@ async def go2_chat(req: ChatRequest, context: ExecutionContext = Depends(require
         from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
         # Natural-language CHAT can choose the search skill after admission.
         default_timeout = SEARCH_SERVER_TIMEOUT_S if req.skill_id in {
-            None, "go2_chat", "go2_find_object", "go2_visual_navigate"} else 45
+            None, "go2_chat", "go2_navigate"} else 45
         if req.skill_id == "go2_move":
             from cloud.go2.tools.registry import get_tool_spec
             default_timeout = get_tool_spec("go2_move").timeout_s + 10
@@ -934,10 +934,6 @@ class TagLocationRequest(BaseModel):
     name: str
 
 
-class NavigateRequest(BaseModel):
-    name: str
-
-
 class PatrolRequest(BaseModel):
     stops: list[str]
 
@@ -986,23 +982,6 @@ async def nav_delete_location(name: str, context: ExecutionContext = Depends(req
     if not deleted:
         raise HTTPException(status_code=404, detail=f"地点「{name}」不存在")
     return {"ok": True}
-
-
-@router.post("/navigation/go")
-async def nav_go(req: NavigateRequest, context: ExecutionContext = Depends(require_intervening_service_context)):
-    if not go2.is_connected:
-        raise HTTPException(status_code=503, detail="Go2 未连接")
-    context = _normalize_context(context)
-    try:
-        await prepare_user_interaction(context)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _acquire_motion(context)
-    from cloud.go2.navigation.navigator import navigator
-    task_id = navigator.start_go_to(req.name, owner_session_id=context.session_id)
-    if navigator._task is not None:
-        session_tasks.track(context.session_id, navigator._task)
-    return {"ok": True, "task_id": task_id, "status": "accepted", "message": f"已受理导航到「{req.name}」"}
 
 
 @router.post("/navigation/patrol")
@@ -1060,6 +1039,12 @@ async def nav_state(context=Depends(require_authenticated_read)):
 
 @router.get("/navigation/tasks/{task_id}")
 async def nav_task_result(task_id: str, context=Depends(require_authenticated_read)):
+    from cloud.agents.common.runner import invoke_blocking
+    from cloud.go2.navigation.scope import navigation_result
+    context = _normalize_context(context)
+    overall = await invoke_blocking(navigation_result, context, task_id)
+    if overall is not None:
+        return overall
     from cloud.go2.navigation.navigator import navigator
     result = navigator.task_result(task_id)
     if result is None:
@@ -1195,23 +1180,6 @@ async def nav_set_home(context: ExecutionContext = Depends(require_intervening_s
     return {"ok": True, "message": result}
 
 
-@router.post("/navigation/home/go")
-async def nav_go_home(context: ExecutionContext = Depends(require_intervening_service_context)):
-    """归位：导航回 home 点。"""
-    if not go2.is_connected:
-        raise HTTPException(status_code=503, detail="Go2 未连接")
-    context = _normalize_context(context)
-    try:
-        await prepare_user_interaction(context)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _acquire_motion(context)
-    from cloud.go2.navigation.navigator import navigator
-    task = asyncio.create_task(navigator.go_to("home", owner_session_id=context.session_id))
-    session_tasks.track(context.session_id, task)
-    return {"ok": True, "message": "开始归位"}
-
-
 @router.post("/sessions/{session_id}/cleanup")
 async def cleanup_go2_session(
     session_id: str,
@@ -1221,16 +1189,28 @@ async def cleanup_go2_session(
     context = _normalize_context(context)
     if context.actor != "admin" and context.session_id != session_id:
         raise HTTPException(status_code=403, detail="cannot clean another session")
-    return cleanup_session_resources(session_id)
+    return await cleanup_session_resources(session_id)
 
 
-def cleanup_session_resources(session_id: str) -> dict:
+async def cleanup_session_resources(session_id: str) -> dict:
     """Idempotently release only resources owned by one trusted session."""
     from cloud.go2.navigation.navigator import navigator
     playback_viewers.close_owner_soon(session_id)
 
     lease = control_lease.snapshot()
     owns_motion = lease is not None and lease.owner_session_id == session_id
+    pending = set(session_tasks.owned(session_id))
+    if getattr(navigator, 'owner_session_id', None) == session_id:
+        task = getattr(navigator, '_task', None)
+        if isinstance(task, asyncio.Task):
+            pending.add(task)
+    if getattr(drive, 'owner_session_id', None) == session_id:
+        task = getattr(drive, '_task', None)
+        if isinstance(task, asyncio.Task):
+            pending.add(task)
+    pending.discard(asyncio.current_task())
+    if owns_motion:
+        control_lease.hold_for_handoff(lease)
     tasks_cancelled = session_tasks.cancel(session_id)
     navigation_stopped = navigator.stop(owner_session_id=session_id)
     drive_stopped = drive.stop(owner_session_id=session_id)
@@ -1244,7 +1224,24 @@ def cleanup_session_resources(session_id: str) -> dict:
             motion_stopped = True
         except Exception:
             logging.warning("[Go2/Safety] failed to stop motion for session %s", session_id)
-    lease_released = control_lease.release(session_id)
+    if pending:
+        done, still_running = await asyncio.wait(pending, timeout=5.)
+        await asyncio.gather(*done, return_exceptions=True)
+    else:
+        still_running = set()
+    stop = {'result': 'accepted', 'reason': 'stop_unconfirmed'} if owns_motion else None
+    lease_released = False
+    if owns_motion and not still_running:
+        current = control_lease.snapshot()
+        if current and (current.owner_session_id, current.generation) == (session_id, lease.generation):
+            try:
+                stop = await asyncio.wait_for(navigator.stop_and_confirm(
+                    owner_session_id=session_id, lease_generation=lease.generation), timeout=5.)
+            except Exception:
+                stop = {'result': 'accepted', 'reason': 'stop_unconfirmed'}
+            if stop.get('result') == 'ok':
+                lease_released = control_lease.release(session_id, generation=lease.generation,
+                                                      stop_confirmed=True)
     return {
         "ok": True,
         "session_id": session_id,
@@ -1253,6 +1250,8 @@ def cleanup_session_resources(session_id: str) -> dict:
         "drive_stopped": drive_stopped,
         "motion_stopped": motion_stopped,
         "lease_released": lease_released,
+        "stop": stop,
+        "cleanup_pending": bool(still_running),
     }
 
 

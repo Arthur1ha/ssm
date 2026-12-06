@@ -6,31 +6,34 @@ const assert=require('node:assert/strict');
 const React=require('react');
 const {renderToStaticMarkup}=require('react-dom/server');
 const {transform}=require('sucrase');
-const context=vm.createContext({React,window:{},BehaviorDraft:{eventDefaults:()=>({recognized:true}),schemaDefaults:()=>({})}});
+const BehaviorDraft=require('../app/src/utils/behaviorDraft.js');
+const context=vm.createContext({React,window:{},BehaviorDraft});
 vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorMaterials.jsx','utf8'),
   {transforms:['jsx'],production:true}).code,context);
 const {BehaviorParameterFields,BehaviorCapabilityCard,BehaviorKindIcon,BehaviorMaterials}=context.window;
-const schema={type:'object',properties:{target:{type:'string'},decision_reason:{type:'string'},
-  max_advance_m:{type:'number'},localization_session_id:{type:'string',readOnly:true}},required:['target']};
-const params={target:'蓝色杯子',decision_reason:'existing observation',localization_session_id:'original-session'};
-const markup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:{kind:'skill',id:'visual',
-  action:'VISUAL_NAVIGATE',label:'视觉目标导航',schema},value:{params}}));
-assert.match(markup,/视觉导航/);
+const schema={type:'object',properties:{target_type:{type:'string',enum:['visual','location','coordinate']},
+  target:{type:'string'},x:{type:'number'},y:{type:'number'},decision_reason:{type:'string'},
+  max_advance_m:{type:'number'},localization_session_id:{type:'string',readOnly:true}},required:['target_type']};
+const params={target_type:'visual',target:'蓝色杯子',decision_reason:'existing observation'};
+const markup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:{kind:'skill',id:'go2_navigate',
+  action:'NAVIGATE',label:'导航到目标',schema},value:{params}}));
+assert.match(markup,/导航到目标/);
 assert.match(markup,/aria-label="目标"/);
 assert.match(markup,/最多前进（米）/);
-assert.doesNotMatch(markup,/decision_reason|localization_session_id|视觉目标导航/);
+assert.doesNotMatch(markup,/decision_reason|localization_session_id|data-field="[xy]"/);
 assert.doesNotMatch(markup,/<details|更多参数/,'Every editable skill parameter is immediately visible.');
 assert.doesNotMatch(markup,/width:(100|145)px/,'Empty controls do not reserve fixed text-input widths.');
 assert.match(markup,/placeholder="目标"/,'Implicit target fields retain a meaningful Chinese hint.');
 assert.match(markup,/<svg/);
 let updated;
-const card=BehaviorCapabilityCard({item:{kind:'skill',id:'visual',action:'VISUAL_NAVIGATE',schema},
+const card=BehaviorCapabilityCard({item:{kind:'skill',id:'go2_navigate',action:'NAVIGATE',schema},
   value:{params},onChange:value=>{updated=value;}});
 const fields=React.Children.toArray(card.props.children).find(child=>child.type===BehaviorParameterFields);
 fields.props.onChange('target','绿色杯子');
 assert.equal(updated.params.target,'绿色杯子');
 assert.equal(updated.params.decision_reason,'existing observation','Hiding an internal parameter must not erase it from an existing definition');
-assert.equal(updated.params.localization_session_id,'original-session');
+assert.equal(updated.params.target_type,'visual');
+assert.equal(updated.params.localization_session_id,undefined,'Visual targets do not acquire coordinate map bindings.');
 const move=renderToStaticMarkup(React.createElement(BehaviorParameterFields,{schema:{properties:{
   direction:{type:'string',enum:['forward','turn_left']},distance_m:{type:'number'},angle_deg:{type:'number'},speed:{type:'number'}}},
   compact:true,values:{direction:'turn_left',angle_deg:90}}));
@@ -70,7 +73,6 @@ const disabledCard=BehaviorCapabilityCard({item:eventItem,value:{params:{}},disa
 disabledCard.props.onClick({target:{closest:()=>null}});
 disabledCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefault(){}});
 assert.equal(chosen,0,'A read-only material cannot change a teaching through pointer or keyboard gestures.');
-context.BehaviorDraft=require('../app/src/utils/behaviorDraft.js');
 vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorBoardVisuals.jsx','utf8'),
   {transforms:['jsx'],production:true}).code,context);
 const gestureEvent={id:'vision.hand_gesture',kind:'event',schema:{type:'object',required:['gesture'],properties:{

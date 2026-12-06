@@ -55,8 +55,30 @@
     }
     return result;
   }
+  function navigationParameters(schema) {
+    const kinds=schema?.properties?.target_type?.enum || [];
+    return ['visual','location','coordinate'].every(kind=>kinds.includes(kind));
+  }
+  function parameterApplicable(schema,key,params={}) {
+    if(!navigationParameters(schema))return true;
+    const kind=params.target_type;
+    const variant=(schema.oneOf || []).find(option=>option.properties?.target_type?.const===kind);
+    if(variant?.additionalProperties===false)return Object.hasOwn(variant.properties || {},key);
+    if(['x','y','localization_session_id'].includes(key))return kind==='coordinate';
+    if(key==='target')return ['visual','location'].includes(kind);
+    if(['max_advance_m','decision_reason'].includes(key))return kind==='visual';
+    return true;
+  }
+  function parameterValues(schema,params={},bindings={},refreshBinding=false) {
+    const result=copy(params);
+    for(const key of Object.keys(result))if(!parameterApplicable(schema,key,result))delete result[key];
+    for(const [key,field] of Object.entries(schema?.properties || {}))
+      if(field.readOnly && parameterApplicable(schema,key,result) && bindings[key]!=null
+        && (result[key]==null || refreshBinding))result[key]=bindings[key];
+    return result;
+  }
   function stepFor(edge, params = {}, alternatives) {
-    const defaults={...schemaDefaults(edge.params_schema), ...copy(params)};
+    const defaults=parameterValues(edge.params_schema,{...schemaDefaults(edge.params_schema),...copy(params)});
     for (const key of edge.fixed_params || []) delete defaults[key];
     return {transition_ids: alternatives || [edge.id], conditions: [], defaults, goal_state: null};
   }
@@ -99,19 +121,7 @@
         fixed:copy(choice.controlSpec.fixed_params || []),parameterLabels:catalog?.presentation?.parameters?.[choice.controlSpec.action] || {}});
       grouped.get(key).transitions.push(copy(choice.controlSpec));
     }
-    const all = [...grouped.values()];
-    // Named and coordinate navigation share one card, with a declared variant
-    // selector. Other navigation skills retain their own target semantics.
-    const navigation = all.filter(item => item.kind === 'skill' && item.transitions.some(edge => {
-      const skill = (card?.skills || []).find(row => row.id === edge.skill_id || row.invoke?.action === edge.action);
-      const keys = Object.keys(edge.params_schema?.properties || {});
-      return skill?.tags?.includes('navigation') && (keys.includes('name') || keys.includes('x') && keys.includes('y'));
-    }));
-    let entries = all;
-    if (navigation.length > 1) {
-      entries = all.filter(item => !navigation.includes(item));
-      entries.push({...navigation[0], id: 'group:navigation', label: '导航', variants: navigation.map(item=>({...item,variantLabel:'x' in (item.schema?.properties || {})?'坐标':'地点'}))});
-    }
+    const entries = [...grouped.values()];
     // Events are independent observations. A behavior's state-machine steps
     // validate what can execute; they do not whitelist which observation may start it.
     const events = (catalog?.events || []).map(event => {
@@ -348,9 +358,8 @@
       const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst)
         || nodes.find(node=>node.value===endState(spec));
       if(!source || !target)continue;
-      const params={...schemaDefaults(spec.params_schema),...copy(raw.params || {})};
-      for(const [key,field] of Object.entries(spec.params_schema?.properties || {}))
-        if(field.readOnly && catalog?.bindings?.[key]!=null)params[key]=catalog.bindings[key];
+      const params=parameterValues(spec.params_schema,
+        {...schemaDefaults(spec.params_schema),...copy(raw.params || {})},catalog?.bindings);
       const choice={id:raw.id,label:capabilityLabel(card,catalog,spec),controlTransition:copy(raw),controlSpec:copy(spec),controlParams:params,
         definition:spec.trainable?definitionFor([stepFor(spec,params)]):null,via:[]};
       // Every device uses the same directed state-pair projection. Alternate
@@ -476,7 +485,8 @@
     const first = selected[0];
     selected = selected.filter(edge => edge.state_field === first.state_field && edge.action === first.action
       && JSON.stringify(edge.selector_params) === JSON.stringify(first.selector_params));
-    return stepFor(first,{...(group.bindings || {}),...params}, selected.map(edge => edge.id));
+    return stepFor(first,parameterValues(first.params_schema,
+      {...schemaDefaults(first.params_schema),...params},group.bindings), selected.map(edge => edge.id));
   }
   function appendStep(definition, group, params, catalog) {
     const end = stepEnd(definition.steps[definition.steps.length - 1], catalog);
@@ -498,6 +508,15 @@
   function parameterIssues(schema, params, fixed = {}, prefix = '') {
     const issues = [];
     const merged = {...fixed, ...params};
+    if(navigationParameters(schema)){
+      const variant=(schema.oneOf || []).find(option=>option.properties?.target_type?.const===merged.target_type);
+      const needed=variant?.required || (merged.target_type==='coordinate'?['x','y','localization_session_id']
+        :['visual','location'].includes(merged.target_type)?['target']:[]);
+      for(const key of needed)if(merged[key]===undefined || merged[key]==='')issues.push(
+        key==='localization_session_id'?'请先连接并等待定位后设置坐标。':`${prefix}${schema.properties[key]?.title || key}需要填写`);
+      for(const key of Object.keys(merged))if(!parameterApplicable(schema,key,merged))
+        issues.push(`${prefix}${schema.properties[key]?.title || key}不适用于当前目标类型`);
+    }
     for(const [key,dependencies] of Object.entries(schema?.dependentRequired || {})) {
       if(merged[key]===undefined)continue;
       for(const dependency of dependencies)if(merged[dependency]===undefined)
@@ -670,7 +689,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
+    capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,runFactsFor,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

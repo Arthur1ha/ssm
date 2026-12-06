@@ -84,7 +84,8 @@ async def game_harness(monkeypatch):
         physical_results=[], interrupt_decision=None, concurrent_reveal=False,
         search_results=[
             {"result": "ok", "outcome": "nearby", "found": True,
-             "target": "桌上的智能灯", "task_id": "rps_msg_test_rps_lamp",
+             "target": "桌上的智能灯", "task_id": "navigation-test-rps-lamp",
+             "request_id": "rps_msg_test_rps_lamp", "confirmation": "visual_nearby",
              "stop": {"result": "ok"}},
         ],
     )
@@ -194,7 +195,7 @@ async def game_harness(monkeypatch):
                 await reveal_release["go2"].wait()
             return {"result": fixture.performance_result if kwargs.get("request_id", "").endswith("_performance")
                     else fixture.gesture_result}
-        assert name == "go2_find_object"
+        assert name == "go2_navigate"
         assert active_search is not None
         assert active_search[0] == "rps_msg_test_rps_lamp"
         assert int(active_search[1]) == kwargs["context"].expires_at
@@ -229,7 +230,7 @@ async def game_harness(monkeypatch):
         else:
             options = kwargs["execution_options"](name, arguments, "locked_action")
             with (search_request(kwargs["run_id"], kwargs["deadline"])
-                  if name == "go2_find_object" else nullcontext()):
+                  if name == "go2_navigate" else nullcontext()):
                 receipt = await execute_tool(name, arguments, context=kwargs["context"], **options)
         return {"result": receipt["result"],
                 "tool_results": [{"tool": name, "params": arguments, "result": receipt}]}
@@ -272,16 +273,17 @@ async def game_harness(monkeypatch):
 async def test_dog_wins_then_searches_nearby_without_metric_location_and_switches_off(game_harness):
     h = game_harness
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
-    advances = [params for name, params in h.calls if name == "go2_find_object"]
-    assert advances == [{"target": "桌上的智能灯"}]
+    advances = [params for name, params in h.calls if name == "go2_navigate"]
+    assert advances == [{"target_type": "visual", "target": "桌上的智能灯"}]
     assert h.searches == [("rps_msg_test_rps_lamp", h.event["deadline"])]
-    search_events = [row for row in h.timeline if row.get("action") == "go2_find_object"]
+    search_events = [row for row in h.timeline if row.get("action") == "go2_navigate"]
     assert [row["event_type"] for row in search_events] == ["action", "action_result"]
-    assert all(row["task_id"] == "rps_msg_test_rps_lamp" for row in search_events)
+    assert search_events[0]['task_id'] == 'rps_msg_test_rps_lamp'
+    assert search_events[1]['task_id'] == 'navigation-test-rps-lamp'
     off_indices = [index for index, call in enumerate(h.calls)
                    if call == ("TURN_OFF", {})]
     assert len(off_indices) == 1 and off_indices[0] == len(h.calls)-1
-    assert h.calls[-3:] == [("go2_find_object", {"target": "桌上的智能灯"}),
+    assert h.calls[-3:] == [("go2_navigate", {"target_type": "visual", "target": "桌上的智能灯"}),
                             ("go2_sport", {"cmd": "Hello"}), ("TURN_OFF", {})]
     gesture_events = [row for row in h.timeline
                       if row["task_id"] == "rps_msg_test_rps_switch_off_gesture"]
@@ -299,6 +301,20 @@ async def test_dog_wins_then_searches_nearby_without_metric_location_and_switche
     finish = h.drive._advance_task.await_args.kwargs
     assert finish["stage"] == "finish" and finish["result"]["game_winner"] == "go2"
     assert h.agent._peer_game_id is None
+
+
+async def test_metric_navigation_keeps_canonical_task_and_original_game_request(game_harness):
+    h = game_harness
+    receipt = h.config.search_results[0]
+    receipt.pop('found', None)
+    receipt.pop('outcome', None)
+    receipt.update(confirmation='odom_stopped_and_visual_recheck', arrived=True)
+    await rps_siege.GAME.execute(h.drive, h.event, 'task_test_rps')
+    assert ('TURN_OFF', {}) in h.calls
+    result_event = next(row for row in h.timeline
+                        if row.get('action') == 'go2_navigate' and row['event_type'] == 'action_result')
+    assert result_event['task_id'] == 'navigation-test-rps-lamp'
+    assert result_event['public_result']['request_id'] == 'rps_msg_test_rps_lamp'
 
 
 async def test_spherical_lamp_announces_confirmed_color_before_fresh_observation(game_harness):
@@ -338,7 +354,7 @@ async def test_lamp_wins_then_model_selected_performance_without_navigation(game
     h = game_harness
     h.config.lamp_choices = ["paper"]
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
-    assert not any(name == "go2_find_object" for name, _params in h.calls)
+    assert not any(name == "go2_navigate" for name, _params in h.calls)
     assert ("TURN_OFF", {}) not in h.calls
     h.messenger.send_result.assert_called_once_with(
         "msg_test_rps", "ok", task_id="task_test_rps", reason="lamp_won_performance_confirmed")
@@ -355,7 +371,7 @@ async def test_draw_repeats_without_moving_until_first_decisive_throw(game_harne
     h.config.dog_choices = ["rock"] * 36
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert len([1 for name, _ in h.calls if name == "go2_sport"]) == 37  # 36 throws, then symbolic press.
-    assert [params for name, params in h.calls if name == "go2_find_object"] == [{"target": "桌上的智能灯"}]
+    assert [params for name, params in h.calls if name == "go2_navigate"] == [{"target_type": "visual", "target": "桌上的智能灯"}]
     last_throw = [facts for _role, phase, facts in h.decisions if phase == "throw"][-1]
     assert last_throw["round"] == 36 and all(row["winner"] == "draw" for row in last_throw["history"])
     h.messenger.send_result.assert_called_once_with(
@@ -399,7 +415,7 @@ async def test_unconfirmed_gesture_cannot_score_advance_or_win(game_harness):
     h = game_harness
     h.config.gesture_result = "unknown"
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
-    assert not any(name == "go2_find_object" for name, _params in h.calls)
+    assert not any(name == "go2_navigate" for name, _params in h.calls)
     assert ("TURN_OFF", {}) not in h.calls
     assert not any(event.get("stage") == "rps_result" for event in h.timeline)
     h.messenger.send_result.assert_called_once_with(
@@ -499,7 +515,7 @@ async def test_both_throws_dispatch_before_either_receipt_and_score_waits_for_bo
         assert dispatched[0]["game_instance_id"] == "msg_test_rps"
         assert dispatched[0]["game_throw"]["choices"] == {rps_siege.LAMP: "scissors", "go2": "rock"}
         assert "winner" not in dispatched[0]["game_throw"]
-        assert not any(name == "go2_find_object" for name, _ in h.calls)
+        assert not any(name == "go2_navigate" for name, _ in h.calls)
         assert len([phase for _, phase, _ in h.decisions if phase == "throw"]) == 2
     finally:
         h.reveal_release[slow_role].set()
@@ -514,7 +530,7 @@ async def test_failed_concurrent_lamp_throw_never_scores_or_rewards(game_harness
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert all(started.is_set() for started in h.reveal_started.values())
     assert not any(row.get("stage") == "rps_result" for row in h.timeline)
-    assert not any(name == "go2_find_object" for name, _ in h.calls)
+    assert not any(name == "go2_navigate" for name, _ in h.calls)
     assert h.messenger.send_result.call_args.kwargs["reason"] == "lamp_action_unconfirmed:unknown"
     h.navigator.stop_and_confirm.assert_awaited_once()
 
@@ -560,7 +576,8 @@ async def test_intervention_during_decision_cannot_publish_stale_rules_or_throw(
     {"stop": {"result": "accepted"}},
     {"stop": None},
     {"target": "另一个小球"},
-    {"task_id": "other_search"},
+    {"task_id": None},
+    {"request_id": "another_game_request"},
 ])
 async def test_unconfirmed_search_keeps_dog_win_but_never_switches_off(game_harness, patch):
     h = game_harness
@@ -655,7 +672,7 @@ async def test_unconfirmed_performance_preserves_lamp_win(game_harness):
 
 async def test_user_interruption_after_arrival_prevents_switch_off(game_harness):
     h = game_harness
-    h.config.interrupt_after = "go2_find_object"
+    h.config.interrupt_after = "go2_navigate"
     await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
     assert ("TURN_OFF", {}) not in h.calls
     assert h.messenger.send_result.call_args.kwargs["reason"] == "go2_won:autonomy_interrupted_or_offline"
@@ -752,7 +769,7 @@ async def test_finished_search_failure_keeps_its_physical_reason(game_harness, m
     async def capture_search(role, goal, **kwargs):
         outcome = await run_task(role, goal, **kwargs)
         name, arguments = kwargs["initial_tool"]
-        if name == "go2_find_object":
+        if name == "go2_navigate":
             transformed.append(kwargs["result_transform"](name, arguments, outcome["tool_results"][-1]["result"]))
         return outcome
 

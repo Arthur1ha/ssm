@@ -9,6 +9,7 @@ import asyncio
 from cloud.agents.common.runner import invoke_blocking
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 import math
 import logging
 import time
@@ -26,6 +27,7 @@ TELEMETRY_WAIT_S = 3.0
 _request: ContextVar[tuple[str, float] | None] = ContextVar("go2_search_request", default=None)
 _cargo_measurement_required: ContextVar[bool] = ContextVar("go2_search_cargo_measurement", default=False)
 _advance_budget = ContextVar("go2_search_explicit_advance", default=None)
+_target_reference = ContextVar('go2_search_target_reference', default=None)
 _exploration_coverage = None
 
 
@@ -34,20 +36,36 @@ def current_search_request() -> tuple[str, float] | None:
     return _request.get()
 
 
+def current_search_options():
+    return {'require_cargo_measurement': _cargo_measurement_required.get(),
+            'max_advance_m': _advance_budget.get(), 'target_reference': deepcopy(_target_reference.get())}
+
+
 @contextmanager
-def search_request(task_id: str, deadline: float, *, require_cargo_measurement: bool = False,
-                   max_advance_m: float | None = None):
+def search_request(task_id: str, deadline: float, *, require_cargo_measurement: bool | None = None,
+                   max_advance_m: float | None = None, target_reference: dict | None = None):
+    parent = _request.get()
+    if parent is not None:
+        deadline = min(deadline, parent[1])
+    if max_advance_m is None:
+        max_advance_m = _advance_budget.get()
+    elif _advance_budget.get() is not None:
+        max_advance_m = min(max_advance_m, _advance_budget.get())
     if max_advance_m is not None and (type(max_advance_m) not in (int, float)
             or not math.isfinite(max_advance_m) or max_advance_m <= 0):
         raise ValueError("invalid_explicit_advance")
     advance_token = _advance_budget.set(max_advance_m)
     token = _request.set((task_id, deadline))
-    cargo_token = _cargo_measurement_required.set(require_cargo_measurement)
+    cargo_token = _cargo_measurement_required.set(_cargo_measurement_required.get()
+        if require_cargo_measurement is None else require_cargo_measurement)
+    reference_token = _target_reference.set(deepcopy(
+        _target_reference.get() if target_reference is None else target_reference))
     try:
         yield
     finally:
         _advance_budget.reset(advance_token)
         _cargo_measurement_required.reset(cargo_token)
+        _target_reference.reset(reference_token)
         _request.reset(token)
 
 
@@ -122,6 +140,7 @@ class SearchState(TypedDict, total=False):
     approach_attempts: int
     last_detection: dict
     observation_retries: int
+    target_reference: dict | None
 
 
 def build_search_graph(adapter, *, checkpointer=None):
@@ -315,6 +334,8 @@ class DeviceSearch:
         self.on_observation = None
         self.require_cargo_measurement = _cargo_measurement_required.get()
         self.advance_budget = _advance_budget.get()
+        self.target_reference = deepcopy(_target_reference.get())
+        self.lease_generation = None
 
     def refresh_map_extent(self, snapshot=None):
         """Follow the current map as it grows, without a configured geofence.
@@ -346,6 +367,8 @@ class DeviceSearch:
         from cloud.go2.tools.executor import validate_execution_context
         try:
             validate_execution_context(self.context)
+            from cloud.go2.navigation.scope import navigation_preflight
+            await navigation_preflight(self.context)
         except ValueError as exc:
             return str(exc)
         if not go2.is_connected:
@@ -356,9 +379,10 @@ class DeviceSearch:
         if runtime and runtime.active_reason():
             return runtime.active_reason()
         lease = control_lease.snapshot()
-        if lease is None or lease.owner_session_id != self.context.session_id:
+        if (lease is None or lease.owner_session_id != self.context.session_id
+                or self.lease_generation is not None and lease.generation != self.lease_generation):
             return "control_lease_changed"
-        control_lease.heartbeat(self.context)
+        control_lease.heartbeat_session(self.context.session_id, generation=self.lease_generation)
         # The monitor checks authority, not telemetry readiness. Camera
         # observation comes first; record/select obtain the navigation snapshot.
         pose = go2.odom
@@ -385,6 +409,7 @@ class DeviceSearch:
                 sample = await asyncio.wait_for(observe_target(
                     state["target"] if state["mode"] == "find_object" else "",
                     after_frame_id=self.after_frame, after_received_at=self.after_time,
+                    **({'reference': self.target_reference} if self.target_reference else {}),
                     require_pose=state['mode'] != 'find_object'),
                     timeout=min(OBSERVATION_TIMEOUT_S, max(0.01, state["deadline"] - time.time())))
                 reason = await self.guard(state)
@@ -603,14 +628,13 @@ class DeviceSearch:
                         after_frame_id=self.after_frame, after_received_at=self.after_time)
                     _check_search_reference({'search_evidence': observation}, sample)
                 except TargetUnlocalized as exc:
-                    # Reuse guarded observation moves when neither measured
-                    # cargo nor a low-object visual estimate is available.
                     return {'result': 'blocked', 'reason': 'object_returns_unavailable'
                             if exc.reason in {'cargo_returns_unavailable', 'cargo_association_unconfirmed'}
                             else exc.reason, 'cargo_reason': exc.reason, 'target_hint': hint}
                 self.after_frame, self.after_time = sample['frame_id'], sample['received_at']
                 cargo_location = sample['cargo_location']
-            stop = await navigator.stop_and_confirm(owner_session_id=self.context.session_id)
+            stop = await navigator.stop_and_confirm(owner_session_id=self.context.session_id,
+                                                    lease_generation=self.lease_generation)
             reason = await self.guard(state)
             if stop.get('result') != 'ok' or reason:
                 return {'result': 'blocked', 'reason': reason or 'stop_unconfirmed', 'stop': stop}
@@ -701,7 +725,14 @@ async def _run_search(target: str = "", *, mode: str = "find_object", context=No
             adapter.coverage = _exploration_coverage[1]
         else:
             _exploration_coverage = (coverage_key, adapter.coverage)
-    control_lease.acquire(context)
+    from cloud.go2.navigation.scope import current_navigation_goal, check_navigation_lease
+    navigation_owned = current_navigation_goal(context) is not None
+    if navigation_owned:
+        check_navigation_lease(context)
+        lease = control_lease.heartbeat(context)
+    else:
+        lease = control_lease.acquire(context)
+    adapter.lease_generation = lease.generation
     runtime = runtime_for(go2)
     token = None
     if runtime and runtime.data["life_state"] == "idle":
@@ -710,6 +741,9 @@ async def _run_search(target: str = "", *, mode: str = "find_object", context=No
     state = {"task_id": task_id, "mode": mode, "target": target,
              "map_session": session, "phase": "observe", "steps": 0, "distance_m": 0.0,
              "deadline": deadline, "coverage": {}}
+    reference = current_search_options()['target_reference']
+    if reference:
+        state.update(target_reference=reference, target_hint=reference.get('target_hint'))
     async def monitor():
         while True:
             reason = await adapter.guard(state)
@@ -726,9 +760,12 @@ async def _run_search(target: str = "", *, mode: str = "find_object", context=No
             graph_task.cancel()
         if graph_task is not None:
             await asyncio.gather(graph_task, return_exceptions=True)
+        owner = control_lease.snapshot()
+        if owner is None or (owner.owner_session_id, owner.generation) != (context.session_id, lease.generation):
+            return {'result': 'accepted', 'reason': 'control_lease_changed'}
         try:
             return await asyncio.wait_for(navigator.stop_and_confirm(
-                owner_session_id=context.session_id), timeout=5.0)
+                owner_session_id=context.session_id, lease_generation=lease.generation), timeout=5.0)
         except Exception:
             return {"result": "accepted", "reason": "stop_unconfirmed"}
 
@@ -744,6 +781,7 @@ async def _run_search(target: str = "", *, mode: str = "find_object", context=No
         except Exception:
             logging.getLogger(__name__).warning("search checkpoint recovery unavailable task=%s", task_id)
         if stopped.get("result") != "ok":
+            control_lease.hold_for_handoff(lease)
             receipt = {**receipt, "result": "accepted", "cause": receipt.get("reason"),
                        "reason": "stop_unconfirmed", "stop": stopped}
         else:
@@ -807,8 +845,10 @@ async def _run_search(target: str = "", *, mode: str = "find_object", context=No
         await asyncio.gather(*pending, return_exceptions=True)
         if token:
             runtime.finish_life(token)
-        if result is not None and result.get("result") not in {"accepted", "executing", "unknown"}:
-            control_lease.release(context.session_id)
+        if (not navigation_owned and result is not None
+                and result.get("result") not in {"accepted", "executing", "unknown"}):
+            control_lease.release(context.session_id, generation=lease.generation,
+                                  stop_confirmed=(result.get('stop') or {}).get('result') == 'ok')
 
 
 async def run_search(target: str = "", *, mode: str = "find_object", context=None,

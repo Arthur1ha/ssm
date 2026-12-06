@@ -31,7 +31,7 @@ _training_behaviors: dict[str, dict] = {}
 
 def finite_training_result(action, params, result):
     """Keep a finite task's completion proof before Graph acceptance mapping."""
-    from cloud.go2.tools.registry import target_navigation_complete
+    from cloud.go2.tools.registry import navigation_complete
     status = result.get('result')
     stop = result.get('stop')
     if status == 'accepted' or isinstance(stop, dict) and stop.get('result') != 'ok':
@@ -42,13 +42,8 @@ def finite_training_result(action, params, result):
     if action == 'MOVE':
         complete = (result.get('confirmation') == 'odometry_and_stop'
                     and isinstance(stop, dict) and stop.get('result') == 'ok')
-    elif action in {'NAVIGATE', 'NAVIGATE_COORDINATE'}:
-        complete = result.get('status') == 'succeeded'
-    elif action == 'VISUAL_NAVIGATE':
-        complete = target_navigation_complete(result, params.get('target'))
-    elif action == 'FIND_OBJECT':
-        complete = (result.get('found') is True and result.get('outcome') == 'nearby'
-                    and isinstance(stop, dict) and stop.get('result') == 'ok')
+    elif action == 'NAVIGATE':
+        complete = navigation_complete(result, params)
     else:
         complete = True
     return {**result, 'confirmation_scope': 'completion'} if complete else {

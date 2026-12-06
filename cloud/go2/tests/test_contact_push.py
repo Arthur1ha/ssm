@@ -11,7 +11,8 @@ from cloud.go2.tests.test_relative_move import movement
 
 @pytest.fixture
 def contact(movement, monkeypatch):
-    from cloud.go2.navigation import contact_push as module, navigator
+    from cloud.go2.navigation import contact_push as module
+    from cloud.go2 import movement as motion
     robot = movement.robot
     robot._conn = object()
     enabled, writes = [True], []
@@ -25,8 +26,8 @@ def contact(movement, monkeypatch):
     robot.read_avoidance_switch = AsyncMock(side_effect=read)
     robot.set_avoidance_switch = AsyncMock(side_effect=write)
     monkeypatch.setattr(module, 'go2', robot)
-    monkeypatch.setattr(module, 'control_lease', navigator.control_lease)
-    navigator.control_lease.acquire(movement.context)
+    monkeypatch.setattr(module, 'control_lease', motion.control_lease)
+    motion.control_lease.acquire(movement.context)
     return SimpleNamespace(module=module, movement=movement, enabled=enabled, writes=writes)
 
 
@@ -141,7 +142,7 @@ async def test_restore_failure_preserves_motion_and_keeps_lease_occupied(contact
     m.robot.set_avoidance_switch.side_effect = write
     result = await module.execute_contact_push(m.context, AsyncMock(return_value={
         'result': 'ok', 'distance_m': .4, 'stop': {'result': 'ok'}}))
-    assert result['result'] == 'accepted'
+    assert result['result'] == 'unknown'
     assert result['reason'] == 'avoidance_restore_unconfirmed' and result['distance_m'] == .4
     owner = module.control_lease.snapshot()
     assert owner and not module.control_lease.allows(owner.owner_session_id, owner.generation)
@@ -154,10 +155,28 @@ async def test_old_contact_cannot_control_a_replacement_connection(contact):
         m.robot._conn = object()
         return {'result': 'cancelled', 'stop': {'result': 'accepted'}}
     result = await module.execute_contact_push(m.context, operation)
-    assert result['result'] == 'accepted'
+    assert result['result'] == 'unknown'
     assert contact.writes == [False]  # Never send the old restoration to a new connection.
     assert result['avoidance']['restore_error'] == 'avoidance_connection_changed'
     assert not m.commands
+
+
+@pytest.mark.asyncio
+async def test_old_contact_cleanup_cannot_write_or_hold_new_generation(contact):
+    from dataclasses import replace
+    m, module = contact.movement, contact.module
+    m.nav.stop_and_confirm = AsyncMock(return_value={'result': 'ok'})
+    replacement = []
+    async def operation():
+        replacement.append(module.control_lease.acquire(replace(m.context)))
+        with pytest.raises(ValueError, match='ownership_changed'):
+            module.current_contact_motion(m.context, 'forward')
+        return {'result': 'ok', 'stop': {'result': 'ok'}}
+    result = await module.execute_contact_push(m.context, operation)
+    assert result['result'] == 'unknown' and result['avoidance']['restored'] is False
+    assert contact.writes == [False]
+    m.nav.stop_and_confirm.assert_not_awaited()
+    assert module.control_lease.allows(m.context.session_id, replacement[0].generation)
 
 
 @pytest.mark.asyncio

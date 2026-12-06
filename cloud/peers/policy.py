@@ -39,11 +39,18 @@ def permits_skill(target: str, skill_id: str, params: dict, origin: str, *,
             except ValueError:
                 return False
             return True
-        if skill_id == "go2_visual_navigate":
-            return delegated and isinstance(params.get("target"), str) and bool(params["target"].strip())
-        if skill_id == "go2_find_object":
-            return (delegated and audience == "steward"
-                    and isinstance(params.get("target"), str) and bool(params["target"].strip()))
+        if skill_id == "go2_navigate":
+            if not delegated or audience == "peer" and params.get("target_type") != "visual":
+                return False
+            from cloud.go2.tools.registry import get_tool_spec
+            from cloud.go2.tools.executor import validate_params
+            from cloud.go2.navigation.contract import validate_navigation_goal
+            try:
+                validate_navigation_goal(params, require_localization_session=True)
+                validate_params(get_tool_spec("go2_navigate").params_schema, params)
+            except ValueError:
+                return False
+            return True
         return False
     if skill_id == "adjust_lighting":
         return delegated and isinstance(params.get("goal"), str) and bool(params["goal"].strip())

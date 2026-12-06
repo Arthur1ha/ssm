@@ -53,10 +53,10 @@ def _color_hunt_available(sender: str, target: str) -> bool:
 
 def _task_result(tool: str, params: dict, receipt: dict) -> dict:
     """Only confirmed arrival satisfies this device's color-hunt subtask."""
-    from cloud.go2.tools.registry import target_navigation_complete
+    from cloud.go2.tools.registry import navigation_complete
 
-    complete = (tool == "go2_navigate_to_visible_target"
-                and target_navigation_complete(receipt, str(params.get("target") or "")))
+    complete = (tool == "go2_navigate" and params.get("target_type") == "visual"
+                and navigation_complete(receipt, params))
     return {**receipt, "final": complete or receipt.get("result") == "cancelled"}
 
 
@@ -241,7 +241,9 @@ async def _run_color_hunt(drive: object, event: dict, task_id: str) -> dict | No
             return {"result": "blocked", "error": "question_color_changed_before_arrival"}
         if name == "go2_observe":
             pending_observe_rgb = latest["rgb"]
-        elif name == "go2_navigate_to_visible_target":
+        elif name == "go2_navigate":
+            if _params.get("target_type") != "visual":
+                return {"result": "rejected", "error": "game_requires_visual_navigation"}
             if observed_rgb != color["rgb"] or observed_evidence is None:
                 return {"result": "blocked", "error": "fresh_matching_observation_required"}
             target = str(_params.get("target") or "").strip()
@@ -283,14 +285,14 @@ async def _run_color_hunt(drive: object, event: dict, task_id: str) -> dict | No
                               context_scope="process",
                               trigger_message_id=event["message_id"],
                               **({"decision_basis": candidate_basis}
-                                 if tool == "go2_navigate_to_visible_target" and candidate_basis else {}),
+                                 if tool == "go2_navigate" and candidate_basis else {}),
                               status=receipt.get("result", "unknown"))
 
     goal = (
         f"来自灯 {source} 的玩法邀请：{message.get('content', '')[:500]}。"
         f"你已自主接受 color_hunt；本局已由真实回执确认出题颜色为{color_name}。"
         "先用 go2_observe 重新分析当前场景；依据真实观察自行选择清楚可辨认的同色静止候选；"
-        f"自己选择 go2_navigate_to_visible_target，目标描述必须包含‘{color_name}’和具体物品名称。"
+        f"自己选择 go2_navigate，target_type必须为visual，目标描述必须包含‘{color_name}’和具体物品名称。"
         "在导航的decision_reason中简短记录当前观察为何支持这个同色候选，依据留在过程详情，无需额外发言。"
         "视觉观察只能确认候选物可见，不能证明地图可达；"
         "无候选就如实结束；不要凭邀请、文字观察或模型回答宣称找到，"
@@ -300,7 +302,7 @@ async def _run_color_hunt(drive: object, event: dict, task_id: str) -> dict | No
     graph_task = asyncio.create_task(run_device_task(
         "go2", goal, context=context,
         run_id=event["message_id"], deadline=event["deadline"],
-        allowed_tools=frozenset({"go2_observe", "go2_navigate_to_visible_target",
+        allowed_tools=frozenset({"go2_observe", "go2_navigate",
                                  "get_space_context"}),
         tool_guard=tool_guard, task_context=task_context, on_step=on_step,
         result_transform=_task_result,
@@ -350,10 +352,10 @@ async def _run_color_hunt(drive: object, event: dict, task_id: str) -> dict | No
 
     steps = (graph_result or {}).get("tool_results") or []
     visual = next((step.get("result") or {} for step in reversed(steps)
-                   if step.get("tool") == "go2_navigate_to_visible_target"), None)
-    from cloud.go2.tools.registry import target_navigation_complete
+                   if step.get("tool") == "go2_navigate"), None)
+    from cloud.go2.tools.registry import navigation_complete
     reached_candidate = bool(announced_target and visual and
-                             target_navigation_complete(visual, announced_target))
+                             navigation_complete(visual, {'target_type': 'visual', 'target': announced_target}))
     if reached_candidate and not stop_reason:
         status, reason = "ok", "candidate_reached"
         reply = str((graph_result or {}).get("response") or "").strip()[:1000]

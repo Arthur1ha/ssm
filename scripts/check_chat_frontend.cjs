@@ -182,7 +182,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       // A following outer-Graph update must not hide the search record.
       apiClient.dispatchEvent(new CustomEvent('server-event',{detail:{type:'agent_progress',
         agent_id:lamp.unit_id,run_id,source:'device_chat',stage:'dispatching',event_id:'outer-progress',
-        tool:'go2_find_object'}}));
+        tool:'go2_navigate'}}));
     });
     await page.waitForFunction(() => document.querySelector('.chat-messages').textContent.includes('前方有椅子和纸箱'));
     const latestProcess = (await page.$$('.run-process-summary')).at(-1);

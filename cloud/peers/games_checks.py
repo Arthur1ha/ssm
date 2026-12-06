@@ -440,30 +440,31 @@ async def check_graph_handoff(confirmation: str = "odom_stopped_and_visual_reche
         task = kwargs["task_adapter"]
         assert "毛绒" not in goal and "猫头鹰" not in goal
         assert task.allowed_tools == frozenset({
-            "go2_observe", "go2_navigate_to_visible_target", "get_space_context"})
-        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+            "go2_observe", "go2_navigate", "get_space_context"})
+        assert task.guard("go2_navigate", {"target_type": "visual", "target": "白色盒子"})["result"] == "blocked"
         assert task.guard("go2_observe", {"question": "找白色物品"}) is None
         kwargs["on_step"]({"tool": "go2_observe", "result": {"result": "error", "message": "无可用视频帧"}})
-        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+        assert task.guard("go2_navigate", {"target_type": "visual", "target": "白色盒子"})["result"] == "blocked"
         assert not any(kind == "observation" for kind, _text, _facts in activity_events)
         kwargs["on_step"]({"tool": "go2_observe", "result": {"result": "ok", "message": "看到白色盒子"}})
         lamp_rgb[0] = (0, 0, 255)
-        assert task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})["result"] == "blocked"
+        assert task.guard("go2_navigate", {"target_type": "visual", "target": "白色盒子"})["result"] == "blocked"
         lamp_rgb[0] = (255, 255, 255)
-        assert task.guard("go2_navigate_to_visible_target", {"target": "盒子"})["result"] == "blocked"
-        missing_reason = task.guard("go2_navigate_to_visible_target", {"target": "白色盒子"})
+        assert task.guard("go2_navigate", {"target_type": "visual", "target": "盒子"})["result"] == "blocked"
+        missing_reason = task.guard("go2_navigate", {"target_type": "visual", "target": "白色盒子"})
         assert missing_reason["error"] == "decision_reason_required"
         assert not any(kind == "message" for kind, _text, _facts in activity_events)
         reason = "我刚看见地上的白色盒子，颜色与灯一致，我想先检查能否靠近它。"
-        assert task.guard("go2_navigate_to_visible_target", {
-            "target": "白色盒子", "decision_reason": reason}) is None
+        assert task.guard("go2_navigate", {
+            "target_type": "visual", "target": "白色盒子", "decision_reason": reason}) is None
         assert not any(kind == "message" for kind, _text, _facts in activity_events)
         assert json.loads(task.task_context())["latest_observation"]["summary"] == "看到白色盒子"
-        params = {"target": "白色盒子", "decision_reason": reason}
+        params = {"target_type": "visual", "target": "白色盒子", "decision_reason": reason}
         receipt = visual_receipt if visual_receipt is not None else {
-            "result": "ok", "target": "白色盒子", "confirmation": confirmation}
-        step = {"tool": "go2_navigate_to_visible_target", "params": params,
-                "result": task.transform("go2_navigate_to_visible_target", params, receipt)}
+            "result": "ok", "target": "白色盒子", "confirmation": confirmation,
+            "task_id": "navigation-white", "stop": {"result": "ok"}}
+        step = {"tool": "go2_navigate", "params": params,
+                "result": task.transform("go2_navigate", params, receipt)}
         kwargs["on_step"](step)
         return {"result": "ok", "run_id": "game_check", "tool_results": [step]}
 
@@ -506,18 +507,19 @@ async def check_navigation_reason_is_narration_only() -> None:
     """Optional model narration is schema-valid and never becomes a motion argument."""
     from cloud.go2.tools.registry import get_tool_spec
     from cloud.go2.tools.executor import validate_params
-    from cloud.go2.tools.tools import go2_navigate_to_visible_target
+    from cloud.go2.tools.tools import go2_navigate
 
     reason = "我刚看到地上的红球，它与灯的题目颜色一致，我想过去确认。"
-    spec = get_tool_spec("go2_navigate_to_visible_target")
-    assert validate_params(spec.params_schema, {"target": "红球"}) == {"target": "红球"}
-    args = validate_params(spec.params_schema, {"target": "红球", "decision_reason": reason})
+    spec = get_tool_spec("go2_navigate")
+    assert validate_params(spec.params_schema, {"target_type": "visual", "target": "红球"}) == {
+        "target_type": "visual", "target": "红球"}
+    args = validate_params(spec.params_schema, {"target_type": "visual", "target": "红球", "decision_reason": reason})
     with patch("cloud.go2.navigation.target_approach.navigate_to_visible_target", new_callable=AsyncMock,
                return_value={"result": "blocked", "reason": "test_no_motion"}) as navigate:
-        await go2_navigate_to_visible_target(**args)
-        await go2_navigate_to_visible_target("红球")
+        await go2_navigate(**args)
+        await go2_navigate(target_type="visual", target="红球")
     assert navigate.await_count == 2
-    assert all(call.args == ("红球",) and call.kwargs == {'allow_reobservation': False}
+    assert all(call.args == ("红球",) and 'decision_reason' not in call.kwargs
                for call in navigate.await_args_list)
 
 
@@ -566,11 +568,13 @@ if __name__ == "__main__":
     ({"found": False}, "unknown"),
     ({"stop": {"result": "accepted"}}, "unknown"),
     ({"target": "另一个物品"}, "unknown"),
-    ({"task_id": "unrelated-search"}, "unknown"),
-    ({"fallback": None}, "unknown"),
+    ({"task_id": None}, "unknown"),
+    ({"confirmation": "unconfirmed"}, "unknown"),
+    ({"arrived": False}, "unknown"),
+    ({"fallback": None}, "ok"),
 ])
-async def test_color_hunt_accepts_only_matching_stopped_search_fallback(patch, expected):
+async def test_color_hunt_accepts_only_matching_stopped_navigation_evidence(patch, expected):
     receipt = {"result": "ok", "target": "白色盒子", "outcome": "nearby", "found": True,
-               "stop": {"result": "ok"}, "task_id": "search-game",
-               "fallback": {"tool": "go2_find_object", "task_id": "search-game"}, **patch}
+               "target_type": "visual", "confirmation": "visual_nearby",
+               "stop": {"result": "ok"}, "task_id": "search-game", **patch}
     await check_graph_handoff(visual_receipt=receipt, expected_status=expected)

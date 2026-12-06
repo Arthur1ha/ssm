@@ -462,7 +462,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             def fallback(value):
                 last_step = value.steps[-1] if value.steps else {}
                 last_result = last_step.get("result") or {}
-                if (last_step.get("tool") in {"go2_navigate_to_visible_target", "go2_find_object", "go2_move"}
+                if (last_step.get("tool") in {"go2_navigate", "go2_move"}
                         and isinstance(last_result.get("message"), str)
                         and last_result["message"].strip()):
                     return last_result["message"]

@@ -128,21 +128,23 @@ async def test_current_color_hunt_preserves_real_confirmed_result(hunt, monkeypa
             "result": "ok", "message": "看到红色盒子"})["final"] is False
         kwargs["on_step"]({"tool": "go2_observe", "result": {
             "result": "ok", "message": "地面有一个红色盒子"}})
-        assert kwargs["tool_guard"]("go2_navigate_to_visible_target", {
-            "target": "红色盒子", "decision_reason": "刚看见的红盒子与题目颜色一致。"}) is None
+        assert kwargs["tool_guard"]("go2_navigate", {
+            "target_type": "visual", "target": "红色盒子", "decision_reason": "刚看见的红盒子与题目颜色一致。"}) is None
         transform = kwargs["result_transform"]
-        assert transform("go2_navigate_to_visible_target", {"target": "红色盒子"}, {
+        assert transform("go2_navigate", {"target_type": "visual", "target": "红色盒子"}, {
             "result": "ok", "target": "红色盒子", "progress": "approached"})["final"] is False
-        assert transform("go2_navigate_to_visible_target", {"target": "红色盒子"}, {
+        assert transform("go2_navigate", {"target_type": "visual", "target": "红色盒子"}, {
             "result": "blocked", "reason": "path_blocked"})["final"] is False
-        assert transform("go2_navigate_to_visible_target", {"target": "红色盒子"}, {
+        assert transform("go2_navigate", {"target_type": "visual", "target": "红色盒子"}, {
             "result": "unknown"})["final"] is False
-        assert transform("go2_navigate_to_visible_target", {"target": "红色盒子"}, {
+        assert transform("go2_navigate", {"target_type": "visual", "target": "红色盒子"}, {
             "result": "ok", "target": "红色盒子",
-            "confirmation": "odom_stopped_and_visual_recheck"})["final"] is True
+            "confirmation": "odom_stopped_and_visual_recheck", "task_id": "navigation-red",
+            "stop": {"result": "ok"}})["final"] is True
         return {"result": "ok", "response": "这局找到了。", "emotion": "happy",
-            "tool_results": [{"tool": "go2_navigate_to_visible_target",
-            "result": {"result": "ok", "target": "红色盒子", "confirmation": "odom_stopped_and_visual_recheck"}}]}
+            "tool_results": [{"tool": "go2_navigate",
+            "result": {"result": "ok", "target": "红色盒子", "confirmation": "odom_stopped_and_visual_recheck",
+                       "task_id": "navigation-red", "stop": {"result": "ok"}}}]}
 
     monkeypatch.setattr(color_hunt, "run_device_task", graph)
     await color_hunt._run_color_hunt(hunt.drive, hunt.event, "peer_A")

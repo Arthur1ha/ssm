@@ -14,11 +14,13 @@ from cloud.agents.common.messages import observed_tool_messages, reply_messages,
 from cloud.agents.common.runner import GraphRun, run_role_graph
 from cloud.agents.common.training.model_context import training_view
 from cloud.agents.common.training.tools import ListTraining
+from cloud.agents.common.training.tools import list_training
 
 
 def snapshot(count=100):
     return {'unit_id': 'go2', 'cursor': 3, 'catalog': {'hash': 'a' * 64, 'transitions': [
         {'id': 'sit', 'action': 'Sit', 'src': 'standing', 'dst': 'sitting',
+         'completion_state': 'sitting',
          'params_schema': {'description': '完整参数' * 4000}}], 'events': []},
         'behaviors': [{'teaching_id': 'b_' + str(index), 'revision': 2, 'name': '行为' + str(index),
             'definition': {'graph': {'nodes': ['完整图' * 1000]}}, 'desired_status': 'enabled'}
@@ -32,17 +34,64 @@ def test_indexes_page_large_teachings_and_exact_detail_remains_retrievable():
     assert len(index['behaviors']) == 20 and 'definition' not in index['behaviors'][0]
     assert index['context_page']['has_more']['behaviors']
     assert 'params_schema' not in index['catalog']['transitions'][0]
+    assert index['catalog']['transitions'][0]['completion_state'] == 'sitting'
     detail = training_view(full, details=True, teaching_id='b_99', transition_ids=['sit'])
     assert detail['behaviors'] == [full['behaviors'][99]]
     assert detail['catalog']['transitions'] == full['catalog']['transitions']
     assert detail['catalog']['hash'] == full['catalog']['hash'] and full == original
 
 
+@pytest.mark.parametrize('details', [False, True])
+@pytest.mark.parametrize('selector,field,identity', [
+    ('teaching_id', 'behaviors', 'teaching_id'), ('policy_id', 'policies', 'policy_id'),
+    ('board_id', 'boards', 'board_id'), ('proposal_id', 'proposals', 'proposal_id'),
+])
+async def test_exact_ids_survive_snapshot_projection_and_ignore_browsing_pagination(details, selector, field, identity):
+    source = snapshot()
+    for key, id_key in (('policies', 'policy_id'), ('boards', 'board_id'), ('proposals', 'proposal_id')):
+        source[key] = [{id_key: 'target', 'name': '完整对象', 'revision': 1,
+                        'definition': {'steps': ['真实定义']}, 'desired_status': 'enabled'}]
+    target = 'b_99' if field == 'behaviors' else 'target'
+    original = deepcopy(source)
+    async def api(*_args, **_kwargs):
+        return source
+    view = await list_training({'unit_id': 'go2', selector: target, 'details': details,
+                                'offset': 1000, 'limit': 1}, {}, api)
+    assert [row[identity] for row in view[field]] == [target]
+    if details and field == 'behaviors':
+        assert view[field][0]['definition'] == source[field][99]['definition']
+    assert all(view[key] == [] for key in ('behaviors', 'policies', 'boards', 'proposals') if key != field)
+    assert view['catalog']['transitions'] == view['catalog']['events'] == []
+    assert view['context_page']['missing_ids'] == {field: []}
+    assert not any(view['context_page']['has_more'].values())
+    assert source == original
+
+
+def test_unscoped_details_only_returns_index_and_exact_capabilities_report_missing_ids():
+    source = snapshot()
+    source['catalog']['transitions'].append({'id': 'internal', 'trainable': False,
+        'trigger': 'action_completed', 'params_schema': {'type': 'object'}})
+    source['catalog']['events'] = [{'id': 'gesture', 'name': '手势识别',
+        'params_schema': {'properties': {'gesture': {'enum': ['Closed_Fist']}}}}]
+    view = training_view(source, details=True)
+    assert view['context_page']['detail'] == 'index'
+    assert 'definition' not in view['behaviors'][0]
+    assert [row['id'] for row in view['catalog']['transitions']] == ['sit']
+    assert 'params_schema' not in view['catalog']['transitions'][0]
+    assert view['catalog']['events'] == [{'id': 'gesture', 'name': '手势识别'}]
+    detail = training_view(source, details=True, offset=1000, limit=1,
+        transition_ids=['sit', 'internal', 'missing'], event_ids=['gesture', 'absent'])
+    assert detail['catalog']['transitions'] == source['catalog']['transitions']
+    assert detail['catalog']['events'] == source['catalog']['events']
+    assert detail['behaviors'] == []
+    assert detail['context_page']['missing_ids'] == {'transitions': ['missing'], 'events': ['absent']}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('agent_id', ['cloud_orchestrator', 'esp32_desk_led', 'go2'])
 async def test_all_capability_queries_reach_each_roles_model_intact(agent_id, tmp_path, monkeypatch):
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
-    view = training_view(snapshot(count=0), details=True)
+    view = training_view(snapshot(count=0), details=True, transition_ids=['sit'])
     view['catalog']['events'] = [
         {'id': 'vision.hand_gesture', 'available': True,
          'params_schema': {'properties': {'gesture': {'enum': ['Closed_Fist']}}}},
@@ -100,7 +149,7 @@ def test_large_receipts_and_arguments_keep_every_native_pair_and_original_data()
 
 
 def test_closing_retains_complete_capability_catalog_and_original_request():
-    catalog = training_view(snapshot(count=0), details=True)['catalog']
+    catalog = training_view(snapshot(count=0), details=True, transition_ids=['sit'])['catalog']
     steps = [{'step_id': str(i), 'tool': 'list_training', 'effectful': False,
               'params': {'unit_id': 'go2', 'details': True},
               'result': {'result': 'ok', 'result_kind': 'query', 'catalog': catalog}}

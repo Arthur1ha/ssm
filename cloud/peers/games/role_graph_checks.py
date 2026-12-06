@@ -24,7 +24,7 @@ async def test_delivery_search_uses_bound_target_before_checkpoint_and_dispatch(
     from cloud.peers.games.push_delivery import cargo_search_schema
     cargo = "画面中央偏下、距你约1.5–2米地面上平放的深蓝色小盒，正面有白色圆形图案"
     model = ScriptedModel([AIMessage(content="", tool_calls=[{
-        "name": "go2_find_object", "id": "find-order-cargo",
+        "name": "go2_navigate", "id": "find-order-cargo",
         "args": {} if target is None else {"target": target}}])])
     monkeypatch.setattr(go2_graph, "get_text_llm", lambda: model)
     monkeypatch.setattr(go2_graph, "runtime_for", lambda _: None)
@@ -36,17 +36,18 @@ async def test_delivery_search_uses_bound_target_before_checkpoint_and_dispatch(
                                origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     result = await run_device_task("go2", "寻找本单货物。", context=context,
         run_id="bound-cargo", deadline=time.time() + 50,
-        allowed_tools={"go2_find_object", "go2_observe"},
-        tool_declarations={"go2_find_object": cargo_search_schema(cargo)},
+        allowed_tools={"go2_navigate", "go2_observe"},
+        tool_declarations={"go2_navigate": cargo_search_schema(cargo)},
         result_transform=lambda _n, _p, r: {**r, "final": True},
         share_result=False, reply_required=False)
     assert result["result"] == "ok", result
-    assert execute.await_args.args == ("go2_find_object", {"target": cargo})
-    assert result["tool_results"][0]["params"] == {"target": cargo}
+    assert execute.await_args.args == ("go2_navigate", {"target_type": "visual", "target": cargo})
+    assert result["tool_results"][0]["params"] == {"target_type": "visual", "target": cargo}
     saved = go2_graph.get_store().get("bound-cargo", context.session_id)
-    assert saved.steps[0]["params"] == {"target": cargo}
-    search_tool = next(t for t in model.bound_tools if t["function"]["name"] == "go2_find_object")
+    assert saved.steps[0]["params"] == {"target_type": "visual", "target": cargo}
+    search_tool = next(t for t in model.bound_tools if t["function"]["name"] == "go2_navigate")
     assert "target" not in search_tool["function"]["parameters"]["properties"]
+    assert "target_type" not in search_tool["function"]["parameters"]["properties"]
     assert len(model.inputs) == 1
 
 

@@ -34,7 +34,7 @@ def search_progress_facts(stage, state, *, observation=None, candidate=None, rec
             if key in candidate}, "result_kind": "query"})
     elif is_call:
         facts.update(fact_kind="call", tool=("go2_observe" if stage in {
-            "search_observing", "search_rechecking"} else "go2_navigate_to_visible_target"),
+            "search_observing", "search_rechecking"} else "go2_navigate"),
             arguments={"target": _text(state.get("target"), 100)})
     elif is_result:
         facts.update(fact_kind="result", public_result=result,

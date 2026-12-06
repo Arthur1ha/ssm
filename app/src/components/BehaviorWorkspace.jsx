@@ -637,7 +637,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           && choice.controlSpec.src===liveState?.[choice.controlSpec.state_field])
           || item?.alternatives.find(choice=>material.transitions.some(spec=>spec.id===choice.id));
         if(!choice)throw new Error('请选择这项控制对应的状态或转换。');
-        patchBaseControl(item,choice,{...choice.controlParams,...B.copy(material.params || {})});
+        patchBaseControl(item,choice,B.parameterValues(choice.controlSpec?.params_schema,
+          {...choice.controlParams,...B.copy(material.params || {})},catalog?.bindings));
         setExpandedEdge(item.id);
         setArmed(null);cancelConnection();return;
       }
@@ -1055,8 +1056,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     }
     if(key==='direction')delete params[String(value).startsWith('turn_')?'distance_m':'angle_deg'];
     const spec=B.stepEdges(definition.steps[index],catalog)[0];
-    if(['x','y'].includes(key) && spec?.params_schema?.properties?.localization_session_id?.readOnly
-        && catalog?.bindings?.localization_session_id)params.localization_session_id=catalog.bindings.localization_session_id;
+    definition.steps[index].defaults=B.parameterValues(spec?.params_schema,params,catalog?.bindings,
+      ['target_type','x','y'].includes(key));
     updateDefinition(item.id,definition);
   };
   const allEntries=[...capabilities.actions,...capabilities.skills];
@@ -1120,11 +1121,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const next=id==='control:navigation'?(item.alternatives || []).find(navigationControl)
       :(item.alternatives || []).find(choice=>choice.id===id);
     if(!next)return;
-    const params=B.copy(next.controlParams || {});
+    const params=B.parameterValues(next.controlSpec?.params_schema,next.controlParams || {},catalog?.bindings);
     // A newly chosen coordinate with no entered position uses the current
     // read-only binding. Cached coordinates keep their original session.
-    for(const [key,field] of Object.entries(next.controlSpec?.params_schema?.properties || {}))
-      if(field.readOnly && catalog?.bindings?.[key]!=null && params.x==null && params.y==null)params[key]=catalog.bindings[key];
     patchBaseControl(item,next,params);
   };
   const editBaseControlParam=(item,key,value)=>{
@@ -1134,9 +1133,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       if(next===undefined)delete params[name];else params[name]=next;
     }
     if(key==='direction')delete params[String(value).startsWith('turn_')?'distance_m':'angle_deg'];
-    if(['x','y'].includes(key) && selected.controlSpec?.params_schema?.properties?.localization_session_id?.readOnly
-      && catalog?.bindings?.localization_session_id)params.localization_session_id=catalog.bindings.localization_session_id;
-    patchBaseControl(item,selected,params);
+    patchBaseControl(item,selected,B.parameterValues(selected.controlSpec?.params_schema,params,catalog?.bindings,
+      ['target_type','x','y'].includes(key)));
   };
   const renderStateGlyph=node=>{
     const view=card?.state_machine?.regions?.find(region=>region.state_field===node.field)?.views?.[node.value];
@@ -1218,7 +1216,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const parameterIssues=B.parameterIssues(spec?.params_schema || {},params,spec?.selector_params || {});
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}
-    const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || parameterIssues[0] || velocityIssue || '';
+    const coordinateIssue=params.target_type==='coordinate' && params.localization_session_id
+      && params.localization_session_id!==catalog?.bindings?.localization_session_id?'定位地图已变化，请重新设置坐标。':'';
+    const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || coordinateIssue || parameterIssues[0] || velocityIssue || '';
     const isSelected=edge?.id===item.id;
     const expanded=focused && expandedEdge===item.id;
     return <div key={item.id} ref={focused?undefined:element=>{if(element)cardRefs.current.set(item.id,element);else cardRefs.current.delete(item.id);}}

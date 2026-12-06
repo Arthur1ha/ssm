@@ -18,6 +18,7 @@ from cloud.peers.games.delivery_decisions import (
     Agreement, CompletionDecision, DestinationDecision, InvitationDecision, NextDecision,
 )
 from cloud.space.execution import ExecutionContext
+from cloud.go2.tools.registry import navigation_complete
 
 
 def _stub_module(monkeypatch, name, **attributes):
@@ -93,7 +94,8 @@ async def delivery_harness(monkeypatch):
     calls, events, trace, search_ids, cargo_contexts = [], [], [], [], []
     search_evidence = {"frame_id": "found_cargo_frame", "target": "地上的小纸盒"}
     cargo_location = {"x": 1., "y": 0., "source": "visual_distance_estimate"}
-    config = SimpleNamespace(push_result="ok", destination="红色地垫", directional=False)
+    config = SimpleNamespace(push_result="ok", destination="红色地垫", directional=False,
+                             navigation_kind='nearby', cargo_evidence=True)
     lamp_color = {"rgb": (40, 80, 120), "brightness": 160}
     agent = SimpleNamespace(
         _autonomy_epoch=1, _command_epoch=1, _peer_game_id=None,
@@ -147,7 +149,7 @@ async def delivery_harness(monkeypatch):
         if phase == "cargo":
             return {"accepted": True, "cargo": "地上的小纸盒", "speech": "请先找地上的小纸盒。"}
         if phase == "destination":
-            assert facts["cargo_receipt"]["found"] is True
+            assert navigation_complete(facts['cargo_receipt'], {'target_type': 'visual', 'target': '地上的小纸盒'})
             assert facts["courier_report"]["found"] is True
             return {"accepted": True, "destination": config.destination, "color_name": "红色",
                     "color": {"r": 255, "g": 0, "b": 0, "brightness": 160},
@@ -195,11 +197,20 @@ async def delivery_harness(monkeypatch):
         calls.append((name, deepcopy(params)))
         if name == "go2_observe":
             return {"result": "ok", "message": f"地面有一个小纸盒，旁边有可辨认的{config.destination}。"}
-        if name == "go2_find_object":
-            return {"result": "ok", "outcome": "nearby", "found": True,
+        if name == "go2_navigate":
+            receipt = {"result": "ok", "outcome": "nearby", "found": True,
+                    "confirmation": "visual_nearby",
                     "target": params["target"], "task_id": search_ids[-1], "stop": {"result": "ok"},
                     "cargo_location": deepcopy(cargo_location),
                     "evidence": deepcopy(search_evidence)}
+            if config.navigation_kind == 'metric':
+                receipt.pop('found')
+                receipt.pop('outcome')
+                receipt.update(confirmation='odom_stopped_and_visual_recheck', arrived=True)
+            if not config.cargo_evidence:
+                receipt.pop('cargo_location')
+                receipt.pop('evidence')
+            return receipt
         assert name == "go2_push_cargo"
         if config.directional:
             return {'result': config.push_result, 'delivered': False,
@@ -232,12 +243,12 @@ async def delivery_harness(monkeypatch):
             receipt = execute_physical(action="SET_STEADY", params=color, task_id=run_id)
             return {"result": "ok", "tool_results": [{"tool": "set_led_steady", "result": receipt}]}
         name = ("go2_push_cargo" if "go2_push_cargo" in allowed_tools else
-                "go2_find_object" if "go2_find_object" in allowed_tools else "go2_observe")
+                "go2_navigate" if "go2_navigate" in allowed_tools else "go2_observe")
         if name == "go2_push_cargo":
             params = dict(_kwargs["task_context"]()["parameters"])
             response = ("我已经朝指定标识的方向尝试推了一下并停稳，还没有确认货物送达。"
                         if config.directional else "同一货物已确认在指定标识附近，这单大致送到了。")
-        elif name == "go2_find_object":
+        elif name == "go2_navigate":
             params = {"target": _kwargs["task_context"]()["cargo"]}
             params = _kwargs["tool_declarations"][name].model_validate(params).model_dump()
             response = "我找到货物了，这单送去哪里？"
@@ -261,7 +272,8 @@ async def delivery_harness(monkeypatch):
         "cloud.go2.control": {"control_lease": SimpleNamespace(snapshot=lambda: None)},
         "cloud.go2.navigation.navigator": {"navigator": navigator},
         "cloud.go2.navigation.cargo_push": {"expect_cargo": expect_cargo},
-        "cloud.go2.tools.registry": {"get_tool_spec": lambda _name: SimpleNamespace(description="推物工具的当前契约")},
+        "cloud.go2.tools.registry": {"get_tool_spec": lambda _name: SimpleNamespace(description="推物工具的当前契约"),
+                                     "navigation_complete": navigation_complete},
         "cloud.go2.tools.executor": {"execute_tool": execute_tool},
         "cloud.space.activity": {"get_activity_store": lambda: SimpleNamespace(record_event=record,
             get=lambda _aid: {"end_reason": "user_intervention"})},
@@ -307,7 +319,7 @@ async def test_delivery_orders_find_report_destination_signal_and_real_push(deli
     h = delivery_harness
     h.config.destination = destination
     await push_delivery.GAME.execute(h.drive, h.event, "task_delivery")
-    ordered = [("decision", "lamp", "cargo", "cargo"), ("tool", "go2_find_object"),
+    ordered = [("decision", "lamp", "cargo", "cargo"), ("tool", "go2_navigate"),
                ("decision", "lamp", "destination", "destination"),
                ("physical", "SET_STEADY"), ("tool", "go2_push_cargo")]
     assert [h.trace.index(step) for step in ordered] == sorted(h.trace.index(step) for step in ordered)
@@ -325,6 +337,18 @@ async def test_delivery_orders_find_report_destination_signal_and_real_push(deli
     h.messenger.send_result.assert_called_once_with(
         "msg_delivery", "ok", task_id="task_delivery", reason="cargo_near_destination_confirmed")
     assert h.agent._peer_game_id is None
+
+
+@pytest.mark.parametrize('navigation_kind', ['nearby', 'metric'])
+async def test_delivery_accepts_original_navigation_evidence_without_exact_cargo_location(delivery_harness, navigation_kind):
+    h = delivery_harness
+    h.config.navigation_kind = navigation_kind
+    h.config.cargo_evidence = False
+    await push_delivery.GAME.execute(h.drive, h.event, 'task_delivery')
+    assert h.cargo_contexts[0]['reference'] == {'cargo': '地上的小纸盒', 'destination': '红色地垫'}
+    assert any(name == 'go2_push_cargo' for name, _ in h.calls)
+    h.messenger.send_result.assert_called_once_with(
+        'msg_delivery', 'ok', task_id='task_delivery', reason='cargo_near_destination_confirmed')
 
 
 async def test_game_finishes_a_directional_attempt_without_claiming_delivery(delivery_harness):

@@ -197,17 +197,22 @@ class MotionController:
             loc['turn_speed'] = speed
             loc['_turn_progress'] = TurnProgress(start['heading'], go2.odom_received_at,
                                                   sign * math.radians(angle_deg))
-        control_lease.acquire(context)
+        if contact is not None:
+            contact.check()
+            lease = control_lease.heartbeat_session(context.session_id, generation=contact.lease_generation)
+        else:
+            lease = control_lease.acquire(context)
         task = asyncio.current_task()
         self._begin("相对移动", context.session_id, task)
         receipt = await self.run_goal("相对移动", loc)
         owner = control_lease.snapshot()
-        if (owner is None or owner.owner_session_id != context.session_id
+        if (owner is None or (owner.owner_session_id, owner.generation) != (context.session_id, lease.generation)
                 or getattr(go2, "_odom_session_id", None) != session):
             stop = {"result": "accepted", "reason": "control_or_session_changed"}
         else:
             stop = await self.stop_and_confirm(owner_session_id=context.session_id,
-                                               _move_control=loc.get('_move_control'))
+                                               _move_control=loc.get('_move_control'),
+                                               lease_generation=lease.generation)
         final = self.last_trusted_pose if stop.get("result") == "ok" else receipt.get("last_trusted_pose")
         if not final or final.get("session_id") != session:
             final = None
@@ -254,9 +259,17 @@ class MotionController:
     async def run_goal(self, name: str, loc: dict | None = None, *, route=None) -> dict:
         task = asyncio.current_task()
         task_id = self.task_id
+        run_owner = self.owner_session_id
+        run_lease = control_lease.snapshot()
         velocity_profile = VelocityProfile()
         planning_task = None
         planning_pose = None
+
+        def owns_run_lease():
+            owner = control_lease.snapshot()
+            return run_lease is None or bool(owner and
+                (owner.owner_session_id, owner.generation) ==
+                (run_lease.owner_session_id, run_lease.generation))
 
         def stop_motion(reason):
             # Safety stops bypass smoothing; the next move ramps from rest.
@@ -265,7 +278,8 @@ class MotionController:
                                  phase='motion_paused', reason=reason,
                                  last_command=dict(zip(('vx', 'vy', 'yaw'), velocity_profile.velocity)))
             velocity_profile.reset()
-            go2.move_velocity(0, 0, 0)
+            if owns_run_lease():
+                go2.move_velocity(0, 0, 0)
 
         try:
             if loc is None:
@@ -342,7 +356,13 @@ class MotionController:
             motion_started = False
             async def send_motion(vx, vy, yaw, pose):
                 """Require progress in the dimension actually being commanded."""
-                nonlocal last_command, motion_started, last_control_stamp, motion_gap_since
+                nonlocal last_command, motion_started, last_control_stamp, motion_gap_since, run_lease
+                from cloud.go2.navigation.scope import check_navigation_motion
+                try:
+                    check_navigation_motion()
+                except ValueError as exc:
+                    stop_motion(str(exc))
+                    return {'reason': str(exc)}
                 stamp = getattr(go2, 'odom_received_at', None)
                 if (type(stamp) not in (int, float) or not math.isfinite(stamp)
                         or (last_control_stamp is not None and stamp <= last_control_stamp)):
@@ -421,20 +441,39 @@ class MotionController:
                     if started.get("result") not in {"ok", "accepted"}:
                         return {"reason": started.get("error") or "motion_start_rejected", "start": started}
                     motion_started = True
+                    run_lease = loc['_move_control']['lease']
                     admitted_first_frame = True
                     # Gateway calls yield; recheck sensor and task ownership
                     # before beginning the periodic stream of this same action.
                     _, changed = self._snapshot()
                     if changed or loc['session_id'] != getattr(go2, '_odom_session_id', None):
                         return {"reason": changed or "map_mismatch"}
-                    control_lease.heartbeat_session(self.owner_session_id)
+                    control_lease.heartbeat_session(run_owner,
+                        generation=run_lease.generation if run_lease else None)
                 stalled = progress.observe(pose, vx, vy, time.monotonic())
                 if stalled:
                     return {**stalled, 'last_command': last_command}
                 try:
                     command_at = time.monotonic()
                     if not admitted_first_frame:
+                        from cloud.go2.navigation.scope import (
+                            current_navigation_context, current_navigation_goal,
+                            navigation_started, navigation_preflight, mark_navigation_started,
+                        )
+                        navigation_context = current_navigation_context()
+                        if (navigation_context is not None and not navigation_started(
+                                navigation_context, current_navigation_goal(navigation_context))):
+                            # Admission of the original event is checked at the
+                            # first real velocity dispatch, not during perception.
+                            await navigation_preflight(navigation_context)
+                            _, changed = self._snapshot()
+                            if changed:
+                                stop_motion(changed)
+                                return {'reason': changed}
+                        check_navigation_motion()
                         go2.move_velocity(vx, vy, yaw, deadman_s=COMMAND_TTL_S, source='navigation')
+                        if navigation_context is not None and any((vx, vy, yaw)):
+                            mark_navigation_started(navigation_context)
                 except CommandBlocked as exc:
                     if str(exc) != '等待有效设备反馈':
                         raise
@@ -454,7 +493,8 @@ class MotionController:
                     loc['contact_push'].check()
                 if self.owner_session_id != "system":
                     try:
-                        control_lease.heartbeat_session(self.owner_session_id)
+                        control_lease.heartbeat_session(run_owner,
+                            generation=run_lease.generation if run_lease else None)
                     except LeaseConflict:
                         return self._finish("cancelled", "control_lease_lost", "运动租约已失效", task_id)
                 snapshot, reason = self._snapshot()
@@ -586,7 +626,8 @@ class MotionController:
                         return self._finish('blocked', 'map_mismatch', '定位会话已变化，导航已停止', task_id)
                     if self.owner_session_id != 'system':
                         try:
-                            control_lease.heartbeat_session(self.owner_session_id)
+                            control_lease.heartbeat_session(run_owner,
+                                generation=run_lease.generation if run_lease else None)
                         except LeaseConflict:
                             return self._finish('cancelled', 'control_lease_lost', '运动租约已失效', task_id)
                     if (math.hypot(odom['x']-planned_pose['x'], odom['y']-planned_pose['y']) > .10
@@ -920,10 +961,18 @@ class MotionController:
         finally:
             try:
                 owner = control_lease.snapshot() if loc and loc.get("relative_motion") else None
-                if not loc or not loc.get("relative_motion") or (
+                from cloud.go2.navigation.scope import current_navigation_context, check_navigation_lease
+                navigation_context = current_navigation_context()
+                owns_navigation = True
+                if navigation_context is not None:
+                    try:
+                        check_navigation_lease(navigation_context)
+                    except ValueError:
+                        owns_navigation = False
+                if owns_run_lease() and owns_navigation and (not loc or not loc.get("relative_motion") or (
                         owner and owner.owner_session_id == self.owner_session_id
                         and (not loc.get('_move_control') or self._owns_move_control(loc['_move_control']))
-                        and loc["session_id"] == getattr(go2, "_odom_session_id", None)):
+                        and loc["session_id"] == getattr(go2, "_odom_session_id", None))):
                     go2.move_velocity(0, 0, 0)
             except (RuntimeError, ValueError):
                 logger.warning("[Go2/Nav] stop packet could not be sent")
@@ -962,7 +1011,13 @@ class MotionController:
                     and scope['session'] == getattr(go2, '_odom_session_id', None))
 
 
-    async def stop_and_confirm(self, owner_session_id=None, *, _move_control=None):
+    async def stop_and_confirm(self, owner_session_id=None, *, _move_control=None, lease_generation=None):
+        expected = None
+        if lease_generation is not None:
+            expected = control_lease.snapshot()
+            if (expected is None or expected.generation != lease_generation
+                    or owner_session_id is not None and expected.owner_session_id != owner_session_id):
+                return {'result': 'blocked', 'status': 'blocked', 'reason': 'control_owner_mismatch'}
         if owner_session_id is not None and self.owner_session_id not in {None, owner_session_id}:
             return {"result": "blocked", "status": "blocked", "reason": "control_owner_mismatch"}
         if _move_control and not self._owns_move_control(_move_control):
@@ -975,7 +1030,7 @@ class MotionController:
             # Cancellation confirms rest wherever braking finished. Arrival
             # separately supplies its goal and heading below; the request pose
             # is not an arrival target and may change while the robot stops.
-            stopped = await self._confirm_stopped(None, None, _move_control=_move_control)
+            stopped = await self._confirm_stopped(None, None, _move_control=_move_control, _lease=expected)
             # Only the relative move that entered control may leave it. A
             # same-session command, new lease or reconnect invalidates scope.
             # Pose confirmation above does not manufacture a standing posture.
@@ -1047,7 +1102,7 @@ class MotionController:
 
     async def _confirm_stopped(self, goal, heading, arrival_tolerance=ARRIVAL_THRESHOLD,
                                heading_tolerance=HEADING_THRESHOLD,
-                               *, _move_control=None, _turn_progress=None):
+                               *, _move_control=None, _turn_progress=None, _lease=None):
         started = time.monotonic()
         self.last_stop_diagnostics = {"reason": "awaiting_fresh_pose", "samples": 0}
         go2.move_velocity(0, 0, 0)
@@ -1075,6 +1130,12 @@ class MotionController:
 
         while time.monotonic() < deadline and (samples < 3 or not standing_confirmed()):
             await asyncio.sleep(0.1)
+            if _lease is not None:
+                owner = control_lease.snapshot()
+                if (owner is None or (owner.owner_session_id, owner.generation) !=
+                        (_lease.owner_session_id, _lease.generation)):
+                    diagnostic('control_owner_changed')
+                    return False
             if _move_control and (not self._owns_move_control(_move_control)
                     or motion_epoch != getattr(go2, '_motion_epoch', None)):
                 diagnostic('control_owner_changed')
@@ -1152,6 +1213,8 @@ class MotionController:
             self.status, self.reason, self.message = status, reason, message
         if task_id in self.task_records:
             self.task_records[task_id] = result.copy()
+        from cloud.go2.navigation.scope import record_navigation_receipt
+        record_navigation_receipt(result)
         return result
 
 

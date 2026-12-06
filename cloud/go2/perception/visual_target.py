@@ -564,7 +564,8 @@ async def _capture_view(*, after_frame_id=None, after_received_at=None, high_res
 
 
 async def observe_target(target: str, *, after_frame_id=None,
-                         after_received_at=None, require_pose: bool = True) -> dict:
+                         after_received_at=None, require_pose: bool = True,
+                         reference: dict | None = None) -> dict:
     """Detect on one fresh image; absence only describes this view.
 
     No image bytes or point clouds are returned, so the result fits a bounded
@@ -575,6 +576,11 @@ async def observe_target(target: str, *, after_frame_id=None,
     capture = _capture_still if require_pose else _capture_view
     jpeg, frame, quality = await capture(after_frame_id=after_frame_id,
                                          after_received_at=after_received_at)
+    if reference is not None:
+        if not isinstance(reference, dict) or reference.get('target', target) != target:
+            raise TargetUnlocalized('target_reference_changed')
+        if reference.get('odom_session_id') not in {None, frame.get('odom_session_id')}:
+            raise TargetUnlocalized('odom_session_mismatch')
     pose_reason = None
     if not require_pose:
         # Pairing belongs before model latency. A fresh submitted image will
@@ -628,7 +634,8 @@ async def observe_target(target: str, *, after_frame_id=None,
             'observation': observation, 'quality': quality,
             'image_path': str(image_path) if image_path else None,
             'image_url': media_url, 'media_ref': media_url, 'frame_id': frame['frame_id'],
-            'received_at': frame['received_at']}
+            'received_at': frame['received_at'],
+            **({'target_reference': reference} if reference is not None else {})}
 
 
 async def locate_ground_target(target: str, calibration: dict, *,

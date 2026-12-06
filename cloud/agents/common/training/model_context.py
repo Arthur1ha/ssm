@@ -20,7 +20,24 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
                   proposal_id=None, transition_ids=(), event_ids=(), offset=0, limit=20):
     """Page current objects and scope detail reads by exact identifiers."""
     result = {key: deepcopy(snapshot[key]) for key in ('unit_id', 'space_id', 'cursor', 'status') if key in snapshot}
-    counts = {}
+    scoped = bool(teaching_id or policy_id or board_id or proposal_id or transition_ids or event_ids)
+    details = bool(details and scoped)
+    counts, has_more, missing = {}, {}, {}
+
+    def page_rows(field, rows, identity, selected):
+        if selected:
+            selected = list(dict.fromkeys(selected))
+            rows = [row for row in rows if row.get(identity) in selected]
+            found = {row[identity] for row in rows}
+            missing[field] = [key for key in selected if key not in found]
+        elif scoped:
+            rows = []
+        counts[field] = len(rows)
+        has_more[field] = not scoped and len(rows) > offset + limit
+        # Exact identifiers already bound the result; browsing offsets must not
+        # hide a requested object or a selected transition's complete schema.
+        return rows if scoped else rows[offset:offset + limit]
+
     for field, identity, selected, indexer in (
         ('behaviors', 'teaching_id', teaching_id, behavior_index),
         ('policies', 'policy_id', policy_id, policy_index),
@@ -32,10 +49,7 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
         if field == 'behaviors' and not selected:
             owned = {row.get('behavior_id') for row in snapshot.get('boards', [])}
             rows = [row for row in rows if row['teaching_id'] not in owned]
-        if selected:
-            rows = [row for row in rows if row.get(identity) == selected]
-        counts[field] = len(rows)
-        page = rows[offset:offset + limit]
+        page = page_rows(field, rows, identity, [selected] if selected else [])
         if details:
             result[field] = deepcopy(page)
         elif indexer:
@@ -50,21 +64,22 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
             'unit_id', 'hash', 'state_fields', 'bindings', 'color_matching') if key in catalog}
         for field, selected in (('transitions', transition_ids), ('events', event_ids)):
             rows = catalog.get(field, [])
-            if selected:
-                rows = [row for row in rows if row['id'] in selected]
-            counts[field] = len(rows)
+            if field == 'transitions' and not selected:
+                rows = [row for row in rows if row.get('trainable') is not False]
+            page = page_rows(field, rows, 'id', selected)
             if details:
-                result['catalog'][field] = deepcopy(rows[offset:offset + limit])
+                result['catalog'][field] = deepcopy(page)
             else:
-                keys = ('id', 'action', 'src', 'dst', 'state_field', 'selector_params', 'trainable', 'available')
+                keys = ('id', 'name', 'action', 'src', 'dst', 'completion_state', 'state_field',
+                        'selector_params', 'trainable', 'available')
                 result['catalog'][field] = [{key: deepcopy(row[key]) for key in keys if key in row}
-                                          for row in rows[offset:offset + limit]]
-        if details:
+                                          for row in page]
+        if details and (transition_ids or event_ids):
             for key in ('event_sources', 'presentation', 'limits'):
                 if key in catalog:
                     result['catalog'][key] = deepcopy(catalog[key])
     result['context_page'] = {'detail': 'full' if details else 'index', 'offset': offset,
-        'limit': limit, 'counts': counts,
-        'has_more': {key: count > offset + limit for key, count in counts.items()},
-        'instruction': '索引不含完整定义。查看或修改时用 list_training(details=true) 与确切 ID 读取；未列出不表示不存在。'}
+        'limit': limit, 'counts': counts, 'scoped': scoped, 'missing_ids': missing,
+        'has_more': has_more,
+        'instruction': '详情必须指定确切 ID；ID 查询不受分页影响，仅返回所选类别和对象，其他空列表不表示不存在。浏览索引按 offset/limit 分页；未列出不表示不存在。'}
     return result

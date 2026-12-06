@@ -1026,29 +1026,48 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         })
         return {**result, "goal_revision": session["goal_revision"]}
 
-    canonical = action.upper() if action.upper() in {"SPORT", "NAVIGATE", "VISUAL_NAVIGATE", "FIND_OBJECT", "RECOGNIZE_PERSON"} else action
+    canonical = action.upper() if action.upper() in {"SPORT", "NAVIGATE", "RECOGNIZE_PERSON"} else action
     ensure_go2_action(canonical)
-    session = await begin_user_goal(session, request_id or "cmd_" + uuid.uuid4().hex)
+    if canonical != "NAVIGATE":
+        session = await begin_user_goal(session, request_id or "cmd_" + uuid.uuid4().hex)
     if canonical == "SPORT":
         return await _internal_request("/api/go2/commands", "POST", session, {"cmd": params.get("cmd", ""), "params": params.get("params", {}),
                                        **({"prepare_standing": params["prepare_standing"]} if "prepare_standing" in params else {}), **correlation})
     if canonical == "NAVIGATE":
-        return await _internal_request("/api/go2/navigation/go", "POST", session, {"name": params.get("name", "")})
-    if canonical in {"VISUAL_NAVIGATE", "FIND_OBJECT"}:
         from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
-        target = params.get("target")
-        if not isinstance(target, str) or not target.strip() or len(target.strip()) > 100:
-            raise HTTPException(status_code=400, detail="visual navigation requires a target")
-        task_id = "go2_" + uuid.uuid4().hex
-        return await _internal_request("/api/go2/chat", "POST", session, {
-            "message": (f"在指定范围内寻找{target.strip()}并安全接近" if canonical == "FIND_OBJECT"
-                        else f"朝画面中的{target.strip()}安全接近，未确认到达前不要声称抵达"),
-            "skill_id": "go2_find_object" if canonical == "FIND_OBJECT" else "go2_visual_navigate",
-            "params": {"target": target.strip()},
+        from cloud.go2.tools.executor import validate_params
+        from cloud.go2.tools.registry import get_tool_spec
+        from cloud.go2.navigation.contract import validate_navigation_goal
+        navigation = dict(params)
+        expected_map = navigation.pop('expected_localization_session_id', None)
+        if "localization_session_id" in navigation:
+            raise HTTPException(status_code=400, detail="localization_session_id is read-only")
+        if navigation.get("target_type") == "coordinate":
+            from cloud.go2.connection import go2
+            if not isinstance(expected_map, str) or not expected_map or len(expected_map) > 128:
+                raise HTTPException(status_code=400, detail="coordinate navigation requires expected_localization_session_id")
+            current_map = go2.state_snapshot().get("localization_session_id")
+            if current_map != expected_map:
+                raise HTTPException(status_code=409, detail="localization_session_changed")
+            navigation["localization_session_id"] = current_map
+        elif expected_map is not None:
+            raise HTTPException(status_code=400, detail="map expectation is only valid for coordinate navigation")
+        try:
+            validate_navigation_goal(navigation, require_localization_session=True)
+            validate_params(get_tool_spec("go2_navigate").params_schema, navigation)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        task_id = str(request_id or "go2_" + uuid.uuid4().hex)
+        session = await begin_user_goal(session, task_id)
+        result = await _internal_request("/api/go2/chat", "POST", session, {
+            "message": "按指定目标导航，只有真实到达并停稳后才能报告完成：" + json.dumps(navigation, ensure_ascii=False),
+            "skill_id": "go2_navigate",
+            "params": navigation,
             "task_id": task_id,
             "deadline": min(float(session["expires_at"]), deadline or time.time() + SEARCH_SERVER_TIMEOUT_S,
                             time.time() + SEARCH_SERVER_TIMEOUT_S),
         })
+        return {**result, "goal_revision": session["goal_revision"]}
     if canonical == "RECOGNIZE_PERSON":
         return await _internal_request("/api/go2/identity/recognize", "POST", session, {})
     return await _internal_request("/api/go2/commands", "POST", session, {"action": action, "params": params, **correlation})
@@ -1302,7 +1321,7 @@ async def end_session(session: dict[str, Any], reason: str) -> None:
         # cleanup directly avoids a loopback HTTP dependency during expiry.
         from cloud.go2.router import cleanup_session_resources
 
-        cleanup_session_resources(session_id)
+        await cleanup_session_resources(session_id)
     except Exception:
         logger.warning("Failed to clean Go2 session %s", session_id)
     _events.emit(session_id, {"type": "session_ended", "reason": reason})

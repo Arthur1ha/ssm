@@ -57,7 +57,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 - 行为的执行定义在有序 `steps` 与完整行为 `graph` 中二选一。一个行为只有一个 ID、版本和启用/加载状态；不能将完整图的多条转换分别保存为独立教导。
 - 图的节点、转换和可选 `decisions` 以 [models.py](../cloud/agents/common/training/models.py) 的 `BehaviorGraph` 为准。节点引用 Card 状态，节点身份与实时设备姿态不同，同一姿态可以用于不同起点或结束点。转换引用已有动作转换及参数；同一步 `transition_ids` 是合法源状态备选，不是执行顺序。
-- 行为的可调用属性由后端确定，作者不填写 `reusable`。行为顶层不绑定启动事件、语义情境或情绪；图定义的 `steps=[]`，`origins` 与 `graph` 同级。外部响应策略从已声明入口启动整个行为，不指定后续内部路线。每条内部转换按自己的事件及准入条件决定是否执行；`trigger=null` 表示到达源节点后继续，非空表示等待新鲜事件。已消费事件不能再次推进后继转换；同一层内启动事件至多用于入口首次转换一次，跨层传递遵循下述行为调用语义。未声明决策的转换组多条同时满足时拒绝歧义，不按数组先后选择。
+- 行为的可调用属性由后端确定，作者不填写 `reusable`。行为顶层不绑定启动事件、语义情境或情绪；图定义的 `steps=[]`，`origins` 与 `graph` 同级。事件启动的主图及其调用行为须允许 `agent_autonomous` 来源；同时允许手动调用时保留 `user_delegated`。外部响应策略从已声明入口启动整个行为，不指定后续内部路线。每条内部转换按自己的事件及准入条件决定是否执行；`trigger=null` 表示到达源节点后继续，非空表示等待新鲜事件。已消费事件不能再次推进后继转换；同一层内启动事件至多用于入口首次转换一次，跨层传递遵循下述行为调用语义。未声明决策的转换组多条同时满足时拒绝歧义，不按数组先后选择。
 - 图内决策按精确 `source/trigger` 绑定同源转换组，选择模式沿用下文的固定、条件、智能三种语义。转换的 `conditions` 始终为硬准入条件；`instructions` 与分支 `situation` 只允许智能模式使用，不构成观察或权限。智能选择由原角色 Graph 从本组可用转换中选择，不能新增动作或改写参数；同次选择恢复时复用原结果，不重新抽选。不行动或信息不足结束本次响应，不表示设备物理状态变化。决策完成后、发布和执行前仍复核原目标、版本及连接归属。
 - 转换的执行内容在动作 `steps` 与行为引用 `behavior` 中二选一。引用按 `teaching_id` 指向同设备、同空间的已保存行为，不复制定义；进入子行为时解析当前可用版本，本次调用保留该确切版本。当次仍新鲜的调用事件可传入子行为默认入口，仅供首次转换匹配；保留原事件时间，不作为新外部启动，未匹配及后续等待仍须新的相应事件。子行为入口与调用源、完成状态与调用目标须相容，循环引用拒绝。`completion=return` 在子行为真实完成后返回调用目标并继续外层，`finish` 结束本次响应；执行中、失败或结果未知不能按完成返回或派发后续动作。父子共用原运行及其检查点，父链只能由服务端生成，浏览器、模型与内部 HTTP Header 不能声明；每步复核全部活动父层的版本、调用关系、授权及根响应策略，失效运行不能借进入或退出子行为恢复执行。
 - 图运行结果的 `root_teaching_id/root_revision` 标识根行为，`behavior_path` 按外到内列出 `{teaching_id,revision,node_id,transition_id}`。路径只定位流程位置，不替代真实设备状态或动作完成回执。
@@ -98,7 +98,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 响应策略与可复用行为
 
-行为库只保存多动作流程，各步业务参数完整；单个原生动作直接保存在白板主图转换的 `steps` 中，不创建独立行为。一个步骤的多个合法源状态候选以及动作前后状态不计为多个动作。行为名称使用简短的描述性用途名称，优先沿用用户称呼；动作清单、顺序、参数和结束方式属于说明及执行定义。行为独立保存，只在用户显式应用或响应策略选中时执行，不充当普通动作的全局约束或默认参数。策略按 `teaching_id` 引用行为，不复制或改写行为参数；多个策略可以引用同一行为，行为保存后所有引用自动跟随最新内容，无需逐个确认更新。候选 `revision` 是后端在读取、保存与选择时解析的当前行为版本，不固定旧版本；禁用、删除或能力不匹配的行为仍不可执行。删除策略保留行为。
+行为是可复用的多动作执行单元，定义可为动作链或含内部状态、等待与分支的图，各步业务参数完整；单个原生动作直接保存在白板图转换的 `steps` 中，不创建独立行为。一个步骤的多个合法源状态候选以及动作前后状态不计为多个动作。行为名称使用简短的描述性用途名称，优先沿用用户称呼；动作清单、顺序、参数和结束方式属于说明及执行定义。行为独立保存，可由用户显式应用，也可被一个或多个白板转换引用，不充当普通动作的全局约束或默认参数。响应策略承载白板的事件触发与选择，其独立记录属于后端执行实现。策略按 `teaching_id` 引用行为，不复制或改写行为参数；多个策略可以引用同一行为，行为保存后所有引用自动跟随最新内容，无需逐个确认更新。候选 `revision` 是后端在读取、保存与选择时解析的当前行为版本，不固定旧版本；禁用、删除或能力不匹配的行为仍不可执行。删除策略保留行为。
 
 策略定义与候选完整结构见 [responses/models.py](../cloud/agents/common/training/responses/models.py)，草案与保存后的策略共用选择规则。图候选的可选 `entry_node` 仅能引用该图的 `entry/entries`，普通动作链不允许指定；未指定时使用默认入口。同一行为的不同入口只允许在条件选择中作为不同候选，并按行为 ID 与入口联合去重；智能选择仍要求候选行为 ID 唯一，模型不能自行声明入口。`instructions` 与候选 `situation` 是仅供智能选择使用的额外文字偏好，其他模式留空；不构成观察或权限。
 
@@ -112,9 +112,9 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 统一教导草案包含 `behaviors`、`policies` 与 `boards`，至少一组非空；`boards` 直接提交白板主图及内部启动绑定，结构见 [models.py](../cloud/agents/common/training/models.py) 的 `TeachingBoardEdit`，与白板保存共用校验与事务。行为变更以草案内唯一 `key` 标识；策略候选用 `behavior_key` 引用本草案的行为，或以互斥的 `teaching_id/revision` 引用已保存行为。后端在预览、确认时解析候选当前 ID/版本并复核对象，原子保存全部变更；行为更新目标仍按 `expected_revision` 防止覆盖并发修改，任何对象或引用失效均不部分提交。单动作不进入 `behaviors`；事件响应通过白板编排提交。白板主图的转换可在 `behavior` 中以互斥的 `behavior_key` 或 `teaching_id` 引用本草案新建行为或已保存行为；局部 key 在预览和确认时由后端解析，保存及执行定义只含 `teaching_id`。草案预览分别列出三组对象的 `before/after`，白板内部主图与启动绑定的变更附服务端 `board_id`，不作为独立行为或策略展示；一次确认返回三组确切保存对象。修订保留已分配的对象身份与原版本，白板、主图及启动绑定任一冲突均不部分保存。
 
-编排白板按 `board_id` 保存同一设备的 `behavior_id` 主图、`policy_ids` 内部启动绑定与布局。主图由白板独立持有，普通状态转换直接保存在该图中，复合转换按原行为 ID 引用共享行为，不复制其定义。已有白板更新主图须匹配原 `behavior_id`；新白板或没有主图的白板保存时由后端新建，不能借此覆写其他共享行为。完整结构及坐标限制见 [models.py](../cloud/agents/common/training/models.py) 与 [workboards.py](../cloud/agents/common/training/workboards.py)。`owned_behavior_ids` 投影包含保留及已删除白板的主图 ID，标识白板内部资源，不作为独立行为库对象。布局不授予权限，也不能改变准入、目标代次或物理状态。
+白板按用户任务组织：一个任务对应一块白板，以完整状态机统一保存状态、事件分支、事件后的决策、动作及完成状态。同一任务的多个事件即使可独立发生，也保留在同一图中，相同设备状态可共用源节点；只有用户明确要求多个独立任务时才分为多块白板。修改决策、增加分支或调整动作仍修改原白板，不以事件、后端策略或动作数量划分白板。编排白板按 `board_id` 保存同一设备的 `behavior_id` 主图、`policy_ids` 内部启动绑定与布局。主图由白板独立持有，普通状态转换直接保存在该图中，复合转换按原行为 ID 引用共享行为，不复制其定义。已有白板更新主图须匹配原 `behavior_id`；新白板或没有主图的白板保存时由后端新建，不能借此覆写其他共享行为。完整结构及坐标限制见 [models.py](../cloud/agents/common/training/models.py) 与 [workboards.py](../cloud/agents/common/training/workboards.py)。`owned_behavior_ids` 投影包含保留及已删除白板的主图 ID，标识白板内部资源，不作为独立行为库对象。布局不授予权限，也不能改变准入、目标代次或物理状态。
 
-白板保存可附 `behavior` 主图定义及完整 `entries` 启动绑定，各入口指向主图已声明 `entry_node`。相同触发事件的绑定合并为同一内部策略：单入口固定启动，多入口按各入口真实状态字段唯一筛选；重载后的多个绑定可携带同一策略 ID，但预期版本及启用状态须一致，不能把一个策略 ID 同时写入不同事件组。策略仍被其他保留白板引用时，改变其触发事件或根行为/入口绑定须拒绝为冲突，不能覆盖其他白板的绑定。定时启动须使用独立入口阶段，该阶段不能同时绑定不同启动事件或配置非空事件出边；同一定时入口下的自动分支仍按图内决策选择。最终策略引用由服务端返回的 `board.policy_ids` 确定。主图、全部入口及白板元数据分别校验版本并在同一事务提交；任一失败均不部分保存。打开没有主图的既有记录不改写存储，显式保存后才建立主图与内部绑定。
+白板保存可附 `behavior` 主图定义及完整 `entries` 启动绑定，各入口指向主图已声明 `entry_node`。`entries` 仅负责后端将新鲜事件送入确切入口；同一状态的不同事件可指向同一入口，图内各事件转换仍保留相应 `trigger`，事件后的决策仍按 `source/trigger` 保存在 `graph.decisions`。入口绑定不能代替图内事件分支，也不要求用户另行组织响应策略。相同触发事件的绑定合并为同一内部策略：单入口固定启动，多入口按各入口真实状态字段唯一筛选；重载后的多个绑定可携带同一策略 ID，但预期版本及启用状态须一致，不能把一个策略 ID 同时写入不同事件组。策略仍被其他保留白板引用时，改变其触发事件或根行为/入口绑定须拒绝为冲突，不能覆盖其他白板的绑定。定时启动须使用独立入口阶段，该阶段不能同时绑定不同启动事件或配置非空事件出边；同一定时入口下的自动分支仍按图内决策选择。最终策略引用由服务端返回的 `board.policy_ids` 确定。主图、全部入口及白板元数据分别校验版本并在同一事务提交；任一失败均不部分保存。打开没有主图的既有记录不改写存储，显式保存后才建立主图与内部绑定。
 
 白板保存校验同空间设备、当前能力指纹及非删除策略引用。入口移除提交 `policy_removals:[{policy_id,expected_revision}]`；ID 不得重复、与入口更新冲突或仍在最终 `policy_ids` 中。已有白板只能移除原先引用的入口，新白板可按同分区确切 ID/版本移除原独立入口。完整入口集合移除了仍有效的原入口时，也须提供对应版本，不能遗留脱离白板的触发规则。入口更新及移除与主图、白板元数据同事务提交；入口的启用状态沿用策略保存语义，回执返回确切 `policies` 与实际删除的 `removed_policies`。
 
@@ -124,7 +124,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 配置与执行接口
 
-模型工具 `list_training` 默认返回分页索引；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。`details=true` 按确切对象、转换或事件 ID 读取详情；`context_page` 标记内容层级、分页总数和剩余页。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
+模型工具 `list_training` 默认返回分页索引，转换索引仅列可教导项；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。未指定 ID 时，即使 `details=true` 也只返回索引。指定确切对象、转换或事件 ID 时，仅返回所选类别及对象，忽略浏览用的 `offset/limit`；`details=true` 返回其完整详情，确切转换 ID 可读取不可教导项的属性。`context_page` 标记内容层级、查询是否限定 ID、分页总数和剩余页，`missing_ids` 按类别报告未找到的请求 ID。ID 查询中其他类别的空列表不表示该类没有对象。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
 
 读请求使用 Cookie 会话；下表配置写入均要求管理员 Cookie 和 CSRF，版本冲突拒绝。配置写入不派发物理动作；更新沿既有设备作用域 `training.updated` SSE 通知。
 
@@ -155,8 +155,10 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | 接口或技能 | 契约 |
 | --- | --- |
 | `go2_move/MOVE` | `direction` 加互斥的 `distance_m`（平移）或 `angle_deg`（沿指定方向的累计转角），可选 `speed`；参数范围以 Card schema 为准，不接受按 duration 推算位移；转向可在原任务内确认停稳后按有向累计残差纠偏；按里程计确认位移/转角且停稳才返回 ok，最终朝向相符不能代替指定方向的转角完成证据 |
-| `go2_navigate_coordinate/NAVIGATE_COORDINATE` | `x/y/localization_session_id`；会话可由 `catalog.bindings` 投影且不进入静态哈希；已有行为不静默重绑，失配返回 `localization_session_changed` |
-| 内部 `go2_push_cargo` | `operation=assess\|approach\|push`，缺省 assess；前两者成功返回 `final=false`。绑定原货物、目的地及首次定位来源；`directional_push_attempted=true`、`confirmation=directional_move_and_stop` 且 `stop.result=ok` 仅证明推送尝试，`delivered=false`。首次观察已在目的地附近可返回 `progress=already_near_destination/motion_performed=false`，不得声称本次推动 |
+| `go2_navigate/NAVIGATE` | 导航唯一公开技能与工具为 `go2_navigate`，`target_type` 必填，取值 `visual/location/coordinate`；完整参数与目标类型间互斥约束以 Card schema 为准。坐标会话由服务端当前快照或 `catalog.bindings` 绑定且不进入静态哈希，浏览器不能声明可信绑定；已有行为不静默重绑，失配返回 `localization_session_changed`。到达判定沿用相应执行器的既有容差与目标复核；视觉降级保留连续画面的附近判定和真实停稳，统一入口不改变各策略的精度要求。`max_advance_m` 仅表示用户限定的推进距离，到量不替代到达。回执保留 `target_type/target/task_id/arrived/stop`；地点及坐标的运动状态在 `navigation.status`，视觉保留相应完成证据。原请求通过 `request_id` 关联，内部物理任务身份保留在相应回执中；查询原任务，不换 ID 重发。策略切换沿用原目标、货物证据要求及期限 |
+| `POST /api/commands/go2`，`action=NAVIGATE` | 目标参数遵循上述导航契约，全部经同一 `go2_navigate` 任务执行；归位使用 `target_type=location,target=home`。坐标请求另带输入时的 `expected_localization_session_id`，仅用于与当前服务端定位会话比较；不匹配返回冲突，匹配后由服务端绑定，不能把旧地图坐标重新解释为新地图坐标。读取导航状态、停止及地点管理保留各自接口 |
+| 内部 `go2_push_cargo` | `operation=assess\|approach\|push`，缺省 assess；不论是否指定目的地，assess 只观察，approach 只接近，push 才执行接触推送；前两者成功返回 `final=false`，明确距离不能被估算静默替换。绑定原货物、目的地及首次定位来源；`directional_push_attempted=true`、`confirmation=directional_move_and_stop` 且 `stop.result=ok` 仅证明推送尝试，`delivered=false`。首次观察已在目的地附近可返回 `progress=already_near_destination/motion_performed=false`，不得声称本次推动；运动、停稳或避障恢复未知须暂停后续动作并保留原请求 |
+| `go2_observe` / `go2_recognize_person` | 工具 `result` 使用共享执行结果枚举，业务状态与失败原因独立保留；观察失败不能用普通成功文本代替，成功观察保留原画面身份、采集时间及连接归属，模型推理耗时不刷新观察时间 |
 | `POST /api/commands/go2`，`action=LIFE` | `params.action=request_rest\|wake\|start_explore\|stop_explore`，也接受直接 action；权限及真实状态门禁不变 |
 | 视频播放 | `GET /api/go2/video/config` 读取 ICE；Cookie＋CSRF `POST /api/go2/video/offer` 提交单个 recvonly 视频 offer，返回 `{sdp,type:"answer",viewer_id}`；同样认证 `DELETE /api/go2/video/viewers/{viewer_id}` 释放。拒绝上传媒体、音频及 data channel；每会话最多 2 个、全局 4 个播放器 |
 | 兼容视频 | 同源 `WS /api/go2/video/frames` 校验 Origin、Cookie 及会话有效性；每会话最多 2 个、全局 4 个连接。每帧二进制 JPEG 绘制后回复 `next` 才发送最新帧；不积压历史帧，不接受设备控制。失败降级 MJPEG/快照；隐藏、离开、断流或源连接变化释放资源 |

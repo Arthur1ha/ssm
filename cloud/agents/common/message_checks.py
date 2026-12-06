@@ -294,7 +294,7 @@ async def test_reply_wording_cannot_change_receipt_status_or_dispatch(monkeypatc
     monkeypatch.setattr("cloud.agents.common.replies.emit_agent_event", lambda *a, **k: None)
     receipt = {"result": "accepted", "task_id": "waiting"}
     current = run(status="accepted", decision_draft="我这就继续去找。",
-                  steps=[{"tool": "go2_find_object", "result": receipt}])
+                  steps=[{"tool": "go2_navigate", "result": receipt}])
     await finalize_reply(current, model=None, instructions="直接回复")
     assert current.response == "我这就继续去找。"
     assert current.status == "accepted" and current.steps[0]["result"] == receipt

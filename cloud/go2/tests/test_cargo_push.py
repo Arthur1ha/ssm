@@ -73,8 +73,8 @@ def nudge(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_basic_nudge_confirms_cargo_displacement_without_delivery_region(nudge):
     with use_context(nudge.context), push.expect_cargo(None, request_id='single-nudge'):
-        result = await push.push_cargo('眼前带白色图案的深色盒子')
-        repeated = await push.push_cargo('眼前带白色图案的深色盒子')
+        result = await push.push_cargo('眼前带白色图案的深色盒子', operation='push')
+        repeated = await push.push_cargo('眼前带白色图案的深色盒子', operation='push')
     assert result['result'] == 'ok' and result['progress'] == 'pushed'
     assert result['confirmation'] == 'measured_cargo_displacement_and_stop'
     assert result['cargo_forward_displacement_m'] == .15
@@ -100,8 +100,8 @@ async def test_incomplete_push_preserves_measured_motion_and_stop_certainty(nudg
         'stop': {'result': 'accepted' if uncertain else 'ok'},
         'message': '向前移动约0.05米，目标0.15米。未完成本次目标，已确认停稳。'}
     with use_context(nudge.context):
-        result = await push.push_cargo('盒子')
-    assert result['result'] == ('accepted' if uncertain else 'blocked')
+        result = await push.push_cargo('盒子', operation='push')
+    assert result['result'] == ('unknown' if uncertain else 'blocked')
     assert result['reason'] == 'cargo_move_unconfirmed'
     assert result['movement']['distance_m'] == .046
     assert result['delivered'] is False
@@ -117,7 +117,7 @@ async def test_robot_advance_does_not_prove_cargo_movement(nudge):
     for sample in nudge.samples[1:]:
         sample['cargo_location']['x'] = .65
     with use_context(nudge.context):
-        result = await push.push_cargo('盒子')
+        result = await push.push_cargo('盒子', operation='push')
     assert result['progress'] == 'approached'
     assert result['cargo_displacement_m'] == 0 and result['delivered'] is False
 
@@ -138,6 +138,30 @@ async def test_delivery_assessment_does_not_claim_movement_or_completion(nudge):
     assert nudge.observe.await_count == 1
     nudge.contact.assert_not_awaited()
     nudge.move.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_operation_contract_without_destination_retains_distance_and_unknown_receipt(nudge):
+    n = nudge
+    n.observe.side_effect = [deepcopy(n.samples[0]) for _ in range(3)]
+    with use_context(n.context), push.expect_cargo(None, request_id='observe-only'):
+        assessed = await push.push_cargo('盒子', operation='assess')
+    assert assessed['progress'] == 'assessed' and assessed['motion_performed'] is False
+    n.move.assert_not_awaited()
+    n.contact.assert_not_awaited()
+    with use_context(n.context), push.expect_cargo(None, request_id='explicit-approach'):
+        approached = await push.push_cargo('盒子', distance_m=.4, operation='approach')
+    assert approached['progress'] == 'approached' and approached['stop']['result'] == 'ok'
+    assert n.move.await_args.args[1]['distance_m'] == .4
+    n.contact.assert_not_awaited()
+    n.move.return_value = {'result': 'accepted', 'stop': {'result': 'accepted'}, 'distance_m': .03}
+    with use_context(n.context), push.expect_cargo(None, request_id='unknown-push'):
+        pending = await push.push_cargo('盒子', operation='push')
+        replay = await push.push_cargo('盒子', operation='push')
+    from cloud.agents.common.tool_results import task_result
+    assert task_result(pending, final=False)['result'] == 'unknown'
+    assert pending['request_id'] == replay['request_id'] == 'unknown-push'
+    assert replay['replayed'] and n.move.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -511,8 +535,8 @@ def visual_nudge(nudge, monkeypatch):
 async def test_visual_low_cargo_can_attempt_push_without_metric_cluster(visual_nudge, monkeypatch, distance):
     n = visual_nudge
     with use_context(n.context), push.expect_cargo(None, request_id='visual-low-box'):
-        result = await push.push_cargo('七厘米的小盒子', distance_m=distance)
-        repeated = await push.push_cargo('七厘米的小盒子', distance_m=distance)
+        result = await push.push_cargo('七厘米的小盒子', distance_m=distance, operation='push')
+        repeated = await push.push_cargo('七厘米的小盒子', distance_m=distance, operation='push')
     assert result['result'] == 'ok'
     assert result['progress'] in {'push_attempted', 'approached'}
     assert result['cargo_precision'] == 'approximate_visual'
@@ -525,17 +549,14 @@ async def test_visual_low_cargo_can_attempt_push_without_metric_cluster(visual_n
 
 
 @pytest.mark.asyncio
-async def test_visual_cargo_turns_toward_box_as_one_step(visual_nudge):
+async def test_visual_cargo_leaves_alignment_to_original_role_graph(visual_nudge):
     n = visual_nudge
     for sample in n.samples:
         sample['cargo_location']['y'] = .3
     with use_context(n.context):
-        result = await push.push_cargo('偏左的小盒子')
-    assert result['result'] == 'ok' and result['progress'] == 'aligned'
-    name, params = n.move.await_args.args
-    assert name == 'go2_move' and params['direction'] == 'turn_left'
-    assert params['angle_deg'] == pytest.approx(24.7751405688) and 'distance_m' not in params
-    assert 'speed' not in params
+        result = await push.push_cargo('偏左的小盒子', operation='push')
+    assert result['result'] == 'blocked' and result['reason'] == 'cargo_alignment_required'
+    n.move.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -543,7 +564,7 @@ async def test_visual_step_keeps_real_movement_when_cargo_reobservation_fails(vi
     n = visual_nudge
     n.observe.side_effect = [n.samples[0], TargetUnlocalized('cargo_ambiguous')]
     with use_context(n.context):
-        result = await push.push_cargo('小盒子')
+        result = await push.push_cargo('小盒子', operation='push')
     assert result['result'] == 'blocked' and result['reason'] == 'cargo_ambiguous'
     assert result['movement']['result'] == 'ok' and result['stop']['result'] == 'ok'
     assert result['delivered'] is False
@@ -554,8 +575,8 @@ async def test_visual_step_does_not_claim_push_or_delivery_for_unknown_motion(vi
     n = visual_nudge
     n.move.return_value = {'result': 'accepted', 'stop': {'result': 'accepted'}}
     with use_context(n.context):
-        result = await push.push_cargo('小盒子')
-    assert result['result'] == 'accepted' and result['reason'] == 'cargo_move_unconfirmed'
+        result = await push.push_cargo('小盒子', operation='push')
+    assert result['result'] == 'unknown' and result['reason'] == 'cargo_move_unconfirmed'
     assert result['delivered'] is False and 'progress' not in result
     assert n.observe.await_count == 1
 
@@ -645,7 +666,7 @@ async def test_failed_explicit_approach_cannot_fall_through_to_push(nudge, monke
     with use_context(n.context), push.expect_cargo(None, request_id='failed-approach'):
         result = await push.push_cargo('盒子', '蓝点', operation='approach')
         replay = await push.push_cargo('盒子', '蓝点', operation='approach')
-    assert result['result'] == ('accepted' if uncertain_stop else 'blocked')
+    assert result['result'] == ('unknown' if uncertain_stop else 'blocked')
     assert result['directional_push_attempted'] is False
     assert 'reobserve_after' not in result['reference']
     assert replay['replayed'] is True and n.move.await_count == n.observe.await_count == 1
@@ -675,7 +696,7 @@ async def test_explicit_push_keeps_motion_failure_and_uncertain_stop(visual_nudg
         'distance_m': .03, 'stop': {'result': 'accepted' if uncertain else 'ok'}}
     with use_context(n.context):
         result = await push.push_cargo('盒子', '蓝标', distance_m=.2, operation='push')
-    assert result['result'] == ('accepted' if uncertain else 'blocked')
+    assert result['result'] == ('unknown' if uncertain else 'blocked')
     assert result['directional_push_attempted'] is False and result['delivered'] is False
     assert result['movement']['distance_m'] == .03 and n.observe.await_count == 1
 

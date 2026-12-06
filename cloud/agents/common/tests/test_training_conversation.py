@@ -179,6 +179,151 @@ async def test_failed_teaching_cannot_become_saved_prose_from_an_old_query(tmp_p
     assert '记住啦' not in current.response and '紫色' not in current.response
 
 
+async def test_new_board_reference_repair_keeps_the_new_behavior_and_null_policy_identity(
+        behavior_graph, tmp_path, monkeypatch):
+    _, catalog, _, session = behavior_graph
+    monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
+    monkeypatch.setattr('cloud.agents.common.replies.emit_agent_event', lambda *a, **k: None)
+    goal = '学会可复用的迎接行为：走到人旁边再打招呼；再建一块看到人就调用迎接的白板'
+    session['training_source'] = service.UserText(session['session_id'], goal)
+    steps = [{'transition_ids': [next(edge['id'] for edge in catalog['transitions']
+        if edge['action'] == action and edge['src'] == 'standing')], 'defaults': params}
+        for action, params in (('NAVIGATE', {'target_type': 'visual', 'target': '人', 'decision_reason': '走到人旁边迎接'}), ('Hello', {}))]
+    original = {'unit_id': 'go2', 'behaviors': [{'key': 'welcome', 'operation': 'create',
+        'name': '迎接', 'definition': {'steps': steps, 'origins': ['user_delegated', 'agent_autonomous']}}],
+        'boards': [{'board_id': None, 'expected_revision': 0, 'name': '看到人迎接',
+            'behavior': {'behavior_key': 'welcome', 'completion': 'finish'},
+            'entries': [{'policy_id': None, 'expected_revision': 0, 'name': '看到人时迎接',
+                'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}}}]}]}
+    repaired = deepcopy(original)
+    repaired['boards'][0]['behavior'] = {'expected_revision': 0, 'name': '看到人迎接',
+        'definition': {'origins': ['user_delegated', 'agent_autonomous'], 'graph': {
+            'entry': 'ready', 'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}],
+            'transitions': [{'id': 'welcome', 'source': 'ready', 'target': 'ready',
+                'behavior': {'behavior_key': 'welcome', 'completion': 'finish'}}]}}}
+    repaired['boards'][0]['entries'][0]['entry_node'] = 'ready'
+    model = Model([call('propose_training', 'bad-root', **original),
+                   call('propose_training', 'fixed-root', **repaired)])
+    requests = []
+    async def api(path, payload, context, *, method):
+        requests.append(method)
+        return service.snapshot('go2', session) if method == 'GET' else service.propose(payload, session)
+    async def execute(name, args, identifier):
+        return {'result': 'ok', 'result_kind': 'training_proposal', **await tools.propose_training(
+            args, {'proposal_attempts': current.steps[:-1]}, api)}
+    current = GraphRun('board-repair', session['session_id'], goal, time.time() + 30, agent_id='go2')
+    await run_role_graph(current, model=model, tool_schemas={'propose_training': tools.ProposeTraining},
+        build_messages=lambda run: role_messages('新白板须有独立主图', run.goal), execute=execute,
+        finalize=lambda run: finalize_reply(run, model=None, instructions='依据真实回执'),
+        checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
+        effect_ledger=FileEffectLedger(tmp_path / 'effects'))
+    assert current.status == 'ok' and requests == ['GET', 'POST']
+    assert current.steps[0]['result']['dispatched'] is False
+    proposal, = service.snapshot('go2', session)['proposals']
+    child = proposal['behaviors'][0]['after']
+    board = proposal['boards'][0]['after']
+    assert board['behavior_id'] != child['teaching_id']
+    root = next(row['after'] for row in proposal['behaviors'] if row['after']['teaching_id'] == board['behavior_id'])
+    assert root['definition']['graph']['transitions'][0]['behavior']['teaching_id'] == child['teaching_id']
+    assert proposal['policies'][0]['after']['definition']['trigger'] == original['boards'][0]['entries'][0]['trigger']
+    assert store.list_records('go2', space_id='main') == []
+
+    # Null/missing identity equivalence must not allow replacing a real policy.
+    original['boards'][0]['entries'][0]['policy_id'] = 'existing-policy'
+    with pytest.raises(ValueError, match='training_board_bindings_changed_on_retry'):
+        tools._preserve_event_request(tools.ProposeTraining.model_validate(repaired).model_dump(exclude_none=True),
+            [{'tool': 'propose_training', 'params': original,
+              'result': current.steps[0]['result']}], catalog)
+    original['boards'][0]['entries'][0]['policy_id'] = None
+    repaired['boards'][0]['entries'][0]['policy_id'] = 'existing-policy'
+    repaired['boards'][0]['entries'][0]['expected_revision'] = 1
+    with pytest.raises(ValueError, match='training_board_bindings_changed_on_retry'):
+        tools._preserve_event_request(tools.ProposeTraining.model_validate(repaired).model_dump(exclude_none=True),
+            [{'tool': 'propose_training', 'params': original,
+              'result': current.steps[0]['result']}], catalog)
+
+
+async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edit(
+        behavior_graph, tmp_path, monkeypatch):
+    _, catalog, _, session = behavior_graph
+    monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
+    monkeypatch.setattr('cloud.agents.common.replies.emit_agent_event', lambda *a, **k: None)
+    goal = '以后可以模仿人，比如看到人蹲下你也坐下，人张掌你就挥手'
+    session['training_source'] = service.UserText(session['session_id'], goal)
+    graph = {'entry': 'standing', 'terminals': ['sitting'], 'nodes': [
+        {'id': value, 'field': 'body_state', 'value': value} for value in ('standing', 'sitting')],
+        'transitions': [], 'decisions': []}
+    entries = []
+    for action, event, where in (('Sit', 'vision.body_posture', {'posture': 'crouching'}),
+                                 ('Hello', 'vision.hand_gesture', {'gesture': 'Open_Palm'})):
+        edge = next(row for row in catalog['transitions'] if row['action'] == action and row['src'] == 'standing')
+        trigger = {'event_id': event, 'where': where}
+        graph['transitions'].append({'id': action, 'source': 'standing', 'target': edge['completion_state'],
+            'trigger': trigger, 'completion': 'finish', 'steps': [{'transition_ids': [edge['id']]}]})
+        graph['decisions'].append({'source': 'standing', 'trigger': trigger, 'mode': 'fixed'})
+        entries.append({'expected_revision': 0, 'name': action, 'entry_node': 'standing', 'trigger': trigger})
+    original = {'unit_id': 'go2', 'boards': [{'expected_revision': 0, 'name': '模仿人',
+        'behavior': {'expected_revision': 0, 'name': '模仿人',
+            'definition': {'graph': graph, 'origins': ['user_delegated']}}, 'entries': entries}]}
+    repaired = deepcopy(original)
+    for board in repaired['boards']:
+        board['behavior']['definition']['origins'].append('agent_autonomous')
+    model = Model([call('propose_training', 'bad-origin', **original),
+                   call('propose_training', 'fixed-origin', **repaired)])
+    requests = []
+    async def api(path, payload, context, *, method):
+        requests.append(method)
+        return service.snapshot('go2', session) if method == 'GET' else service.propose(payload, session)
+    async def execute(name, args, identifier):
+        return {'result': 'ok', 'result_kind': 'training_proposal', **await tools.propose_training(
+            args, {'proposal_attempts': current.steps[:-1]}, api)}
+    current = GraphRun('origin-repair', session['session_id'], goal, time.time() + 30, agent_id='go2')
+    await run_role_graph(current, model=model, tool_schemas={'propose_training': tools.ProposeTraining},
+        build_messages=lambda run: role_messages('保留两种事件响应', run.goal), execute=execute,
+        finalize=lambda run: finalize_reply(run, model=None, instructions='依据真实回执'),
+        checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
+        effect_ledger=FileEffectLedger(tmp_path / 'effects'))
+    assert current.status == 'ok' and requests == ['GET', 'POST']
+    issues = current.steps[0]['result']['validation_errors']
+    assert {tuple(issue['loc']) for issue in issues} == {
+        ('boards', 0, 'behavior', 'definition', 'origins')}
+    assert all('agent_autonomous' in issue['msg'] for issue in issues)
+    proposal, = service.snapshot('go2', session)['proposals']
+    assert len(proposal['boards']) == len(proposal['behaviors']) == 1
+    assert len(proposal['policies']) == 2  # Internal event bindings share one task graph.
+    assert {row['after']['definition']['trigger']['event_id'] for row in proposal['policies']} == {
+        'vision.body_posture', 'vision.hand_gesture'}
+    assert store.list_records('go2', space_id='main') == []
+    saved = service.confirm(proposal['proposal_id'], 0, session)
+    board, = saved['boards']
+    root, = saved['behaviors']
+    assert board['behavior_id'] == root['teaching_id']
+    assert {edge['source'] for edge in root['definition']['graph']['transitions']} == {'standing'}
+    assert {edge['target'] for edge in root['definition']['graph']['transitions']} == {'standing', 'sitting'}
+    index = await tools.list_training({'unit_id': 'go2'}, {}, api)
+    assert index['behaviors'] == [] and [row['board_id'] for row in index['boards']] == [board['board_id']]
+
+    # Editing the decision for one event keeps the task board, its shared
+    # state graph and the other event branch intact.
+    edit = deepcopy(repaired)
+    edit_board = edit['boards'][0]
+    edit_board.update(board_id=board['board_id'], expected_revision=board['revision'])
+    edit_board['behavior'].update(teaching_id=root['teaching_id'], expected_revision=root['revision'])
+    decision = edit_board['behavior']['definition']['graph']['decisions'][1]
+    decision.update(mode='agent', instructions='根据当前情境判断是否适合挥手，也可以不行动')
+    for entry in edit_board['entries']:
+        policy = next(row for row in saved['policies'] if row['definition']['trigger'] == entry['trigger'])
+        entry.update(policy_id=policy['policy_id'], expected_revision=policy['revision'])
+    session['training_source'] = service.UserText(session['session_id'], '模仿人的张掌分支改成由你判断是否适合挥手')
+    changed = await tools.propose_training(edit, {}, api)
+    updated = service.confirm(changed['proposal_id'], 0, session)
+    assert [row['board_id'] for row in updated['boards']] == [board['board_id']]
+    updated_root, = updated['behaviors']
+    assert updated_root['teaching_id'] == root['teaching_id']
+    assert updated_root['definition']['graph']['transitions'] == root['definition']['graph']['transitions']
+    assert [row['mode'] for row in updated_root['definition']['graph']['decisions']] == ['fixed', 'agent']
+
+
 @pytest.mark.parametrize('with_preference', [False, True])
 async def test_greet_then_sit_policy_keeps_one_behavior_and_repairs_only_conflicting_mode(
         behavior_graph, tmp_path, monkeypatch, with_preference):

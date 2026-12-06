@@ -495,8 +495,8 @@ async def test_natural_find_runs_real_search_graph_without_scope_and_returns_evi
     from cloud.go2 import connection, control, state as device_state
     from cloud.go2.navigation.navigator import navigator
     model = ScriptedModel([
-        AIMessage(content='', tool_calls=[{'name': 'go2_find_object',
-            'args': {'target': '白色猫头鹰'}, 'id': 'find-owl'}]),
+        AIMessage(content='', tool_calls=[{'name': 'go2_navigate',
+            'args': {'target_type': 'visual', 'target': '白色猫头鹰'}, 'id': 'find-owl'}]),
         AIMessage(content='找到附近啦，我已经站稳了。'),
     ])
     monkeypatch.setattr(go2_graph, 'get_text_llm', lambda: model)
@@ -527,7 +527,7 @@ async def test_natural_find_runs_real_search_graph_without_scope_and_returns_evi
             return {'observations': observation['frame_id'], 'unchecked_known_cells': 10}
     monkeypatch.setattr(search, 'DeviceSearch', SearchDevice)
     async def execute(name, params, *, context):
-        assert name == 'go2_find_object'
+        assert name == 'go2_navigate'
         return await search.run_search(params['target'], context=context)
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
     now = time.time()
@@ -551,11 +551,11 @@ async def test_natural_find_runs_real_search_graph_without_scope_and_returns_evi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('approach_tool', ['go2_find_object', 'go2_navigate_to_visible_target'])
+@pytest.mark.parametrize('approach_tool', ['go2_navigate'])
 async def test_composite_push_continues_after_successful_approach(entry, monkeypatch, approach_tool):
     model = ScriptedModel([
         AIMessage(content='', tool_calls=[{'name': approach_tool, 'id': 'approach',
-            'args': {'target': '眼前带白色图案的深色盒子', 'final': False}}]),
+            'args': {'target_type': 'visual', 'target': '眼前带白色图案的深色盒子', 'final': False}}]),
         AIMessage(content='', tool_calls=[{'name': 'go2_push_cargo', 'id': 'push',
             'args': {'cargo': '眼前带白色图案的深色盒子', 'distance_m': .15}}]),
         AIMessage(content='我试着前进了，盒子还没有确认移动。'),
@@ -658,7 +658,7 @@ async def test_visitor_cannot_dispatch_admin_tool_from_model(entry, monkeypatch)
 @pytest.mark.asyncio
 async def test_game_graph_exposes_only_allowed_tools_and_checks_live_guard(entry, monkeypatch):
     model = ScriptedModel([AIMessage(content="", tool_calls=[
-        {"name": "go2_navigate_to_visible_target", "args": {"target": "红杯子"},
+        {"name": "go2_navigate", "args": {"target_type": "visual", "target": "红杯子"},
          "id": "game-visual"},
     ]), AIMessage(content="需要先观察，尚未接近目标。")])
     monkeypatch.setattr(go2_graph, "get_text_llm", lambda: model)
@@ -674,13 +674,13 @@ async def test_game_graph_exposes_only_allowed_tools_and_checks_live_guard(entry
     result = await go2_graph.run_go2_loop(
         "peer_game", "寻找同色物品", context=context,
         run_id="game-restricted-tools",
-        allowed_tools=frozenset({"go2_observe", "go2_navigate_to_visible_target"}),
+        allowed_tools=frozenset({"go2_observe", "go2_navigate"}),
         tool_guard=lambda name, params: {"result": "blocked", "error": "observe_first"},
         task_context=lambda: "灯色 RGB=(255,0,0)", publish_reply=False)
     assert result["result"] == "blocked"
     assert dispatched == []
     assert {tool["function"]["name"] for tool in model.bound_tools} == {
-        "go2_observe", "go2_navigate_to_visible_target"}
+        "go2_observe", "go2_navigate"}
     assert any("灯色 RGB" in message.content for message in model.inputs[0])
     assert not any(kind == "agent_reply" for kind, _fields in entry)
 

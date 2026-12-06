@@ -33,3 +33,13 @@ async def test_identity_tools_return_structured_status(fake_identity):
     assert result["name"] == "陌生人"
     assert result["role"] == "stranger"
     assert go2_list_people()["people"][0]["role"] == "owner"
+
+
+def test_identity_disabled_and_busy_use_shared_tool_results():
+    from cloud.agents.common.tool_results import task_result
+    from cloud.go2.tools.tools import _identity_result
+    for status, expected in (('disabled', 'blocked'), ('searching', 'blocked')):
+        receipt = _identity_result(SimpleNamespace(status=status, error_code='not_configured' if status == 'disabled' else 'busy'))
+        normalized = task_result(receipt, final=False)
+        assert normalized['result'] == expected and normalized['status'] == status
+        assert normalized.get('error') != 'invalid_tool_result'

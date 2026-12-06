@@ -468,6 +468,17 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         .filter(key=>Object.hasOwn(t.params || {},key)).map(key=>[key,t.params[key]]));
       const params = t.control_params ? {...t.control_params,...fixedParams}
         : t.id ? fixedParams : (t.params || {});
+      if(unitId==='go2' && t.action==='NAVIGATE'){
+        const currentMap=runtimeState.localization_session_id || training.catalog?.bindings?.localization_session_id;
+        if(params.target_type==='coordinate' && (!currentMap || params.localization_session_id!==currentMap)){
+          finishControl({result:'blocked',message:'定位地图已变化，请重新设置坐标。'});
+          return;
+        }
+        // The native API binds its own live map token. Saved behavior
+        // definitions retain their original, server-validated map binding.
+        if(params.target_type==='coordinate')params.expected_localization_session_id=params.localization_session_id;
+        delete params.localization_session_id;
+      }
       const result = await commandBus.command(unitId, t.prepare_action || t.action,
         t.prepare_action ? {cmd:t.action,prepare_standing:true} : params);
       finishControl(result);

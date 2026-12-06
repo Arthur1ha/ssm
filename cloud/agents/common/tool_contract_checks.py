@@ -75,11 +75,10 @@ async def test_native_tools_carry_usage_and_parameters(role, tmp_path, monkeypat
         move = tools["go2_move"]
         assert "distance_m" in move["parameters"]["properties"]
         assert "stop.result" in move["description"]
-        assert "seen_not_reached" in tools["go2_find_object"]["description"]
         from cloud.go2.tools.registry import get_tool_spec
-        navigation = tools["go2_navigate_to_visible_target"]
-        assert navigation["description"] == get_tool_spec("go2_navigate_to_visible_target").description
-        assert "target" in navigation["parameters"]["required"]
+        navigation = tools["go2_navigate"]
+        assert navigation["description"] == get_tool_spec("go2_navigate").description
+        assert "target_type" in navigation["parameters"]["required"]
         assert "max_advance_m" in navigation["parameters"]["properties"]
         push = tools["go2_push_cargo"]
         assert push["description"] == get_tool_spec("go2_push_cargo").description

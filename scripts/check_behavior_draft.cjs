@@ -270,14 +270,14 @@ const saved=B.copy(plan);
 const incompatible=B.replaceStep(plan,0,group('Sit'),{},catalog);
 assert(B.definitionIssues(incompatible,catalog).some(issue=>issue.includes('接续')));
 assert.deepEqual(plan,saved,'Edits must not mutate the saved definition.');
-const coordinate=group('NAVIGATE_COORDINATE');
+const coordinate=group('NAVIGATE');
 assert(coordinate);
-const unbound=B.compatibleStep(coordinate,{field:'body_state',value:'standing'},{x:0,y:1});
+const unbound=B.compatibleStep(coordinate,{field:'body_state',value:'standing'},{target_type:'coordinate',x:0,y:1});
 assert(B.definitionIssues(B.definitionFor([unbound]),catalog).some(issue=>issue.includes('定位')));
 const boundCatalog={...catalog,bindings:{localization_session_id:'session-A'}};
 const boundGroups=B.capabilities(card,boundCatalog).skills.flatMap(item=>item.variants || [item]);
-const boundCoordinate=boundGroups.find(item=>item.action==='NAVIGATE_COORDINATE');
-const step=B.compatibleStep(boundCoordinate,{field:'body_state',value:'standing'},{x:0,y:1});
+const boundCoordinate=boundGroups.find(item=>item.action==='NAVIGATE');
+const step=B.compatibleStep(boundCoordinate,{field:'body_state',value:'standing'},{target_type:'coordinate',x:0,y:1});
 assert.equal(step.defaults.localization_session_id,'session-A');
 assert.deepEqual(B.definitionIssues(B.definitionFor([step]),boundCatalog),[]);
 assert.equal(B.graphFromRecord(card,{...boundCatalog,bindings:{localization_session_id:'session-B'}},

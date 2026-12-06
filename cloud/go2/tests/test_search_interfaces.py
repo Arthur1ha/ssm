@@ -22,34 +22,82 @@ def test_search_media_is_temporary_bounded_and_expiring(monkeypatch, tmp_path):
     assert activity_media.save_temporary_snapshot('../bad', 'frame', b'image') is None
 
 
-def test_search_requires_user_delegation_from_steward():
-    params = {'target': '猫头鹰'}
-    assert permits_skill('go2', 'go2_find_object', params, 'user_delegated', audience='steward')
-    assert not permits_skill('go2', 'go2_find_object', params, 'agent_autonomous', audience='steward')
-    assert not permits_skill('go2', 'go2_find_object', params, 'user_delegated', audience='peer')
+def test_navigation_keeps_delegation_and_peer_target_boundary():
+    visual = {'target_type': 'visual', 'target': '猫头鹰'}
+    assert permits_skill('go2', 'go2_navigate', visual, 'user_delegated', audience='steward')
+    assert permits_skill('go2', 'go2_navigate', visual, 'user_delegated', audience='peer')
+    assert not permits_skill('go2', 'go2_navigate', visual, 'agent_autonomous', audience='steward')
+    location = {'target_type': 'location', 'target': '门口'}
+    assert permits_skill('go2', 'go2_navigate', location, 'user_delegated', audience='steward')
+    assert not permits_skill('go2', 'go2_navigate', location, 'user_delegated', audience='peer')
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action,skill', [('FIND_OBJECT', 'go2_find_object'), ('VISUAL_NAVIGATE', 'go2_visual_navigate')])
-async def test_find_object_command_keeps_user_deadline_and_uses_long_task(monkeypatch, action, skill):
+@pytest.mark.parametrize('params', [
+    {'target_type': 'visual', 'target': '猫头鹰'},
+    {'target_type': 'location', 'target': '门口'},
+    {'target_type': 'coordinate', 'x': 1., 'y': 2., 'expected_localization_session_id': 'current-map'},
+])
+async def test_navigation_command_keeps_target_kind_deadline_and_readonly_session(monkeypatch, params):
     from cloud.api import intents
+    from cloud.go2.connection import go2
     calls = []
     async def dispatch(path, method, session, body):
         calls.append((path, method, body))
         return {'result': 'executing', 'task_id': body['task_id']}
     monkeypatch.setattr(intents, '_internal_request', dispatch)
+    async def begin(session, *_args, **_kwargs):
+        return {**session, 'goal_revision': 1}
+    monkeypatch.setattr(intents, 'begin_user_goal', begin)
+    monkeypatch.setattr(go2, 'state_snapshot', lambda: {'localization_session_id': 'current-map'})
     expires = time.time() + 80
-    result = await intents._dispatch_go2(action, {'target': '猫头鹰'},
+    result = await intents._dispatch_go2('NAVIGATE', params,
                                         {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': expires})
     assert result['result'] == 'executing'
     assert calls[0][0] == '/api/go2/chat'
-    assert calls[0][2]['skill_id'] == skill
+    assert calls[0][2]['skill_id'] == 'go2_navigate'
+    expected = {**{key: value for key, value in params.items() if key != 'expected_localization_session_id'},
+                **({'localization_session_id': 'current-map'} if params['target_type'] == 'coordinate' else {})}
+    assert calls[0][2]['params'] == expected
     assert calls[0][2]['deadline'] == expires
     earlier = time.time() + 20
-    await intents._dispatch_go2(action, {'target': '猫头鹰'},
+    await intents._dispatch_go2('NAVIGATE', params,
                                {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': expires},
                                deadline=earlier)
     assert calls[-1][2]['deadline'] == earlier
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action,params', [
+    ('FIND_OBJECT', {'target': '猫头鹰'}), ('VISUAL_NAVIGATE', {'target': '猫头鹰'}),
+    ('NAVIGATE_COORDINATE', {'x': 1., 'y': 2.}),
+    ('NAVIGATE', {'target_type': 'coordinate', 'x': 1., 'y': 2., 'localization_session_id': 'browser-map'}),
+])
+async def test_retired_actions_and_browser_localization_token_are_rejected_before_goal_changes(monkeypatch, action, params):
+    from cloud.api import intents
+    async def unexpected(*_args, **_kwargs):
+        pytest.fail('invalid command must not begin a new user goal or dispatch')
+    monkeypatch.setattr(intents, 'begin_user_goal', unexpected)
+    monkeypatch.setattr(intents, '_internal_request', unexpected)
+    with pytest.raises(HTTPException):
+        await intents._dispatch_go2(action, params,
+            {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': time.time() + 60})
+
+
+@pytest.mark.asyncio
+async def test_coordinate_request_rejects_map_changed_after_browser_check(monkeypatch):
+    from cloud.api import intents
+    from cloud.go2.connection import go2
+    async def unexpected(*_args, **_kwargs):
+        pytest.fail('an old-map coordinate must not admit a goal or dispatch')
+    monkeypatch.setattr(go2, 'state_snapshot', lambda: {'localization_session_id': 'new-map'})
+    monkeypatch.setattr(intents, 'begin_user_goal', unexpected)
+    monkeypatch.setattr(intents, '_internal_request', unexpected)
+    with pytest.raises(HTTPException) as error:
+        await intents._dispatch_go2('NAVIGATE', {'target_type': 'coordinate', 'x': 1., 'y': 2.,
+            'expected_localization_session_id': 'old-map'},
+            {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': time.time() + 60})
+    assert error.value.status_code == 409 and error.value.detail == 'localization_session_changed'
 
 
 @pytest.mark.asyncio
@@ -70,7 +118,7 @@ async def test_natural_chat_has_search_budget_and_keeps_explicit_deadline(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('skill', [None, 'go2_visual_navigate', 'go2_find_object'])
+@pytest.mark.parametrize('skill', [None, 'go2_navigate'])
 async def test_router_natural_chat_admits_long_search_without_explicit_skill(monkeypatch, skill):
     from cloud.go2 import router, tasks
     from cloud.agents.go2 import graph
@@ -88,7 +136,7 @@ async def test_router_natural_chat_admits_long_search_without_explicit_skill(mon
     monkeypatch.setattr(router.session_tasks, 'track', lambda *args: None)
     now = time.time()
     result = await router.go2_chat(router.ChatRequest(message='找白色猫头鹰', task_id='natural-search',
-                                                   skill_id=skill, params={'target': '白色猫头鹰'}),
+                                                   skill_id=skill, params={'target_type': 'visual', 'target': '白色猫头鹰'}),
         ExecutionContext('operator', 'admin', False, expires_at=int(now + 600)))
     assert result.status_code == 202
     assert now + SEARCH_SERVER_TIMEOUT_S <= captured['deadline'] <= time.time() + SEARCH_SERVER_TIMEOUT_S

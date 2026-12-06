@@ -52,8 +52,7 @@ class TestBuildGo2Card:
         skill_ids = {s["id"] for s in card["skills"]}
         assert skill_ids == {"go2_chat", "go2_sport", "go2_navigate", "go2_recognize_person",
                              "go2_move", "go2_observe", "go2_status", "go2_set_led",
-                             "go2_list_locations", "go2_tag_location", "go2_find_object",
-                             "go2_visual_navigate", "go2_navigate_coordinate", "go2_life"}
+                             "go2_list_locations", "go2_tag_location", "go2_life"}
 
     def test_identity_card_exposes_only_read_capability(self):
         card = self.router_mod._build_go2_card()
@@ -155,10 +154,9 @@ def test_card_whitelist_uses_tool_registry_schema():
         if tool_name is not None:
             from copy import deepcopy
             expected = deepcopy(get_tool_spec(tool_name).params_schema)
-            if skill_id == 'go2_navigate_coordinate':
-                # Public authored coordinates must bind their localization
-                # session; the internal tool can obtain it from trusted context.
-                expected['required'].append('localization_session_id')
+            if skill_id == 'go2_navigate':
+                from cloud.go2.navigation.contract import navigation_schema
+                expected = navigation_schema(require_localization_session=True)
             assert get_card_skill(skill_id)["params_schema"] == expected
     card, _ = _load_card_with_stub()
     assert all("tool_name" not in skill for skill in card._build_go2_card()["skills"])

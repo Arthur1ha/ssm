@@ -37,7 +37,7 @@ const invite = event('invite','message',{unit_id:'esp32_desk_led',message_id:'ms
   interaction_kind:'game_invite',text:'来玩找颜色吧？我亮一种颜色，你在周围找同色的东西。'});
 const accepted = event('accepted','message',{message_id:'msg_reply',reply_to:'msg_invite',reply_kind:'accepted',
   target_unit_id:'esp32_desk_led',text:'好呀，你出颜色，我来找！'});
-const planned = event('plan','action',{task_id:'task_game',action:'go2_navigate_to_visible_target',
+const planned = event('plan','action',{task_id:'task_game',action:'go2_navigate',
   trigger_message_id:'msg_invite',text:'准备安全接近蓝色物品',state_at_event:{status:'current',as_of:now-22,values:states.go2.state}});
 const running = event('run','action_progress',{task_id:'task_game',action:planned.action,status:'executing'});
 const result = event('result','action_result',{task_id:'task_game',action:planned.action,status:'timeout',

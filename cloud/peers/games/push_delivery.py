@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -55,12 +55,13 @@ def cargo_search_schema(cargo: str):
     class FindOrderCargo(BaseModel):
         """寻找并核对本单已指定的货物；目标由服务端绑定，无需重新填写。"""
         model_config = ConfigDict(extra="forbid")
+        target_type: SkipJsonSchema[Literal['visual']] = 'visual'
         target: SkipJsonSchema[str] = cargo
 
         @model_validator(mode="before")
         @classmethod
         def bind_order_target(cls, values):
-            return {**values, "target": cargo}
+            return {**values, "target_type": "visual", "target": cargo}
 
     return FindOrderCargo
 
@@ -317,42 +318,41 @@ async def _execute(drive, event: dict, task_id: str) -> dict:
         enter_stage("find_cargo")
         check()
         search_id = "delivery_" + invitation_id + "_cargo"
-        record("action", "", action="go2_find_object", arguments={"target": state["cargo"]}, task_id=search_id)
+        record("action", "", action="go2_navigate", arguments={"target_type": "visual", "target": state["cargo"]}, task_id=search_id)
 
         def guard(name, arguments):
-            if name != "go2_find_object" or arguments.get("target") == state["cargo"]:
+            if name != "go2_navigate" or (
+                    arguments.get("target_type") == "visual" and arguments.get("target") == state["cargo"]):
                 return None
             return {"result": "rejected", "error": "delivery_cargo_changed"}
 
         @contextmanager
         def tool_context(name, _arguments, step_id):
-            with search_request(step_id, deadline, require_cargo_measurement=name == "go2_find_object"):
+            with search_request(step_id, deadline, require_cargo_measurement=name == "go2_navigate"):
                 yield
 
-        def complete_find(name, _arguments, receipt):
-            if name != "go2_find_object":
+        def complete_find(name, arguments, receipt):
+            if name != "go2_navigate":
                 return receipt
-            complete = (receipt.get("result") == "ok" and receipt.get("outcome") == "nearby"
-                        and receipt.get("found") is True and (receipt.get("stop") or {}).get("result") == "ok"
-                        and receipt.get("target") == state["cargo"])
+            from cloud.go2.tools.registry import navigation_complete
+            complete = navigation_complete(receipt, arguments)
             return {**receipt, "final": complete or receipt.get("result") == "cancelled"}
 
         result = await run_device_task("go2", "寻找并核对本单货物：" + state["cargo"],
             context=context, run_id=search_id, deadline=deadline,
-            allowed_tools=frozenset({"go2_observe", "go2_find_object"}),
-            tool_declarations={"go2_find_object": cargo_search_schema(state["cargo"])},
+            allowed_tools=frozenset({"go2_observe", "go2_navigate"}),
+            tool_declarations={"go2_navigate": cargo_search_schema(state["cargo"])},
             tool_guard=guard, tool_context=tool_context, result_transform=complete_find,
             task_context=lambda: {"cargo": state["cargo"], "stage": "find_cargo"},
             instructions="只寻找同一货物，找货目标由服务端绑定，不用重新填写target；可先观察，明确失败时在本子任务内修正。"
                          "找到且确认停稳后结束本子任务，报告货物真实特征并等待指挥官指定目的地，不能自行配送。",
             availability=available, parent_run_id=invitation_id)
-        receipt = task_receipt(result, "go2_find_object")
+        receipt = task_receipt(result, "go2_navigate")
         record("action_result", receipt.get("message") or "", public_result=receipt,
-               action="go2_find_object", status=receipt.get("result", "unknown"),
+               action="go2_navigate", status=receipt.get("result", "unknown"),
                task_id=receipt.get("task_id") or search_id)
-        if (receipt.get("result") != "ok" or receipt.get("outcome") != "nearby"
-                or receipt.get("found") is not True or (receipt.get("stop") or {}).get("result") != "ok"
-                or receipt.get("target") != state["cargo"]):
+        from cloud.go2.tools.registry import navigation_complete
+        if not navigation_complete(receipt, {'target_type': 'visual', 'target': state['cargo']}):
             raise DeliveryStopped("cargo_search_unconfirmed:" + str(receipt.get("reason") or receipt.get("result")))
         check()
         return {"cargo_receipt": receipt, "search_response": result.get("response") or result.get("reply") or "",
@@ -452,8 +452,10 @@ async def _execute(drive, event: dict, task_id: str) -> dict:
                decision_basis=answer.get("decision_basis"))
         reference = state.get("cargo_reference") or {
             "cargo": state["cargo"], "destination": order["destination"],
-            "cargo_location": state["cargo_receipt"].get("cargo_location"),
-            "search_evidence": state["cargo_receipt"].get("evidence")}
+            **({'cargo_location': state['cargo_receipt']['cargo_location']}
+               if state['cargo_receipt'].get('cargo_location') else {}),
+            **({'search_evidence': state['cargo_receipt']['evidence']}
+               if state['cargo_receipt'].get('evidence') else {})}
         current_reference = reference
 
         def guard(name, arguments):

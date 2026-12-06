@@ -439,7 +439,7 @@ def validate_response_application(context, record, catalog, policies, records, *
 
 
 def _selected_application(records, card, catalog, current, action, params, context,
-                          response_policies=None):
+                          response_policies=None, *, navigation_continuation=False, navigation_started=False):
     if context.trigger_ref is not None or context.trigger_revision is not None:
         raise TrainingError('trigger_authorization_invalid')
     reference = context.training_ref
@@ -482,10 +482,11 @@ def _selected_application(records, card, catalog, current, action, params, conte
         try:
             policy = validate_response_application(
                 context, original, catalog, response_policies, records,
-                require_fresh=not (context.response_action_started or getattr(context, 'training_graph_started', False)))
+                require_fresh=not (navigation_started or context.response_action_started
+                                   or getattr(context, 'training_graph_started', False)))
             # Candidate conditions admit the whole chain. They are checked at
             # its first physical step, never imposed on all subsequent steps.
-            if not (context.response_action_started or getattr(context, 'training_graph_started', False)):
+            if not (navigation_started or context.response_action_started or getattr(context, 'training_graph_started', False)):
                 from cloud.agents.common.training.policy import evaluate_conditions
                 root = validate_training_ancestors(context, original, catalog, records)
                 from cloud.agents.common.training.responses.validation import selected_candidate
@@ -501,13 +502,14 @@ def _selected_application(records, card, catalog, current, action, params, conte
             try:
                 from cloud.agents.common.training.events import validate_trigger_event
                 validate_trigger_event(behavior_edge['trigger'], getattr(context, 'training_graph_event', None),
-                    catalog, now=time.time(), require_fresh=not context.response_action_started)
+                    catalog, now=time.time(), require_fresh=not (navigation_started or context.response_action_started))
             except ValueError as exc:
                 raise TrainingError(str(exc)) from exc
-        if index == 0:
+        if index == 0 and not navigation_started:
             from cloud.agents.common.training.policy import evaluate_conditions
             source = next(node for node in original['definition']['graph']['nodes'] if node['id'] == behavior_edge['source'])
-            if current.get(source['field']) != source['value']:
+            if (current.get(source['field']) != source['value'] and not (
+                    navigation_continuation and source['field'] == 'body_state' and source['value'] == 'standing')):
                 raise TrainingError('source_state_unavailable')
             reasons = evaluate_conditions(behavior_edge['conditions'],
                 {'state': current, 'state_fresh': True, 'requester': context.requester}, now=time.time())
@@ -518,7 +520,8 @@ def _selected_application(records, card, catalog, current, action, params, conte
         raise TrainingError('ambiguous_overrides')
     choices = [edge for edge in catalog['transitions']
                if edge['id'] in selected['definition']['steps'][index]['transition_ids']
-               and current.get(edge['state_field']) == edge['src']]
+               and (current.get(edge['state_field']) == edge['src'] or navigation_continuation
+                    and edge['state_field'] == 'body_state' and edge['src'] == 'standing')]
     if len(choices) != 1:
         raise TrainingError('source_state_unavailable' if not choices else 'transition_ambiguous')
     prepared = step_parameters(selected, catalog, index, overrides, transition_id=choices[0]['id'])
@@ -534,20 +537,30 @@ def evaluate_execution(card, current, action, params, context, records, completi
     if action == 'StopMove':
         return result
     catalog = catalog_for(card)
+    navigation_continuation = False
+    navigation_started = False
+    if action == 'NAVIGATE':
+        from cloud.go2.navigation.scope import current_navigation_goal, navigation_started as started
+        original_goal = current_navigation_goal(context)
+        navigation_started = started(context, params)
+        navigation_continuation = (current.get('body_state') == 'moving'
+                                   and original_goal is not None and original_goal == params)
     records = list(records)
     manual = getattr(context, 'manual_behavior', None)
     if manual and manual.get('transient') and manual.get('unit_id') == card['unit_id']:
         records.append(manual['record'])
     try:
         selected, selected_index = _selected_application(
-            records, card, catalog, current, action, params, context, response_policies)
+            records, card, catalog, current, action, params, context, response_policies,
+            navigation_continuation=navigation_continuation, navigation_started=navigation_started)
     except (TrainingError, ValueError) as exc:
         return {**result, 'allowed': False, 'reasons': [{'code': getattr(exc, 'code', str(exc))}]}
     if selected is not None:
         records = [selected if row['teaching_id'] == selected['teaching_id'] else row for row in records]
     action_edges = [edge for edge in catalog['transitions'] if edge['action'] == action
                     and all(params.get(key) == value for key, value in edge['selector_params'].items())]
-    current_edges = [edge for edge in action_edges if current.get(edge['state_field']) == edge['src']]
+    current_edges = [edge for edge in action_edges if current.get(edge['state_field']) == edge['src']
+                     or navigation_continuation and edge['state_field'] == 'body_state' and edge['src'] == 'standing']
     if len(current_edges) == 1 and not current_edges[0]['trainable'] and selected is None:
         return result
     candidates = [edge for edge in current_edges if edge['trainable']]
