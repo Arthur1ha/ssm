@@ -544,6 +544,22 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     }
     return previous;
   });
+  const addBranch=item=>{
+    const current=graphRef.current;
+    if(!canEdit || !current.behaviorGraph || current.kind==='base')return;
+    const id=uid('edge');
+    changeGraph(previous=>{
+      previous.edges.push({id,source:item.source,target:item.target,via:[],
+        definition:B.definitionFor([],item.definition?.trigger || null),
+        external_trigger:B.copy(item.external_trigger || null),conditions:[],situation:'',
+        completion:item.completion==='finish' || item.behavior?.completion==='finish'
+          || current.terminals?.includes(item.completionTarget || item.target)?'finish':'continue',
+        name:'新分支',editing:true,dirty:true,base:false});
+      return previous;
+    });
+    setSelected(id);setExpandedEdge(id);setError('');
+    setLayoutRequest({id:++layoutGeneration.current,markDirty:false});
+  };
   const updateDefinition=(id,definition,memoryUpdate,fields={})=>{
     const current=graphRef.current,original=current.edges.find(row=>row.id===id);
     if(!canEdit || current.kind==='base' || !original || original.readOnly)return;
@@ -1270,6 +1286,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(item.readOnly || item.observation || item.structural)return null;
     const status=factFor(item);
     const decision=graph.behaviorGraph?decisionFor(item):null;
+    const branches=decision && decision.mode!=='fixed'
+      ?graph.edges.filter(edge=>B.decisionKey(edge.source,edge.definition?.trigger)===B.decisionKey(item.source,item.definition?.trigger)):[];
+    const branchSource=graph.nodes.find(node=>node.id===item.source);
+    const branchActions=graph.behaviorGraph && !definition.steps.length && !item.behavior
+      ?capabilities.actions.concat(capabilities.skills).filter(material=>{
+        const step=B.compatibleStep(material,B.admissionState(branchSource),material.params);
+        return B.stepEdges(step,catalog).some(edge=>edge.state_field===branchSource?.field && edge.src===branchSource.value);
+      }):[];
     const childRecord=item.behavior?behaviorRecords.find(record=>record.teaching_id===item.behavior.teaching_id):null;
     const childOptions=behaviorRecords.filter(record=>record.teaching_id!==graph.behaviorIdentity?.teaching_id
       && record.desired_status==='enabled' && record.definition?.reusable
@@ -1292,7 +1316,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       data-transition-selected={selected===item.id?'true':'false'}
       data-transition-expanded={expanded?'true':'false'}
       data-teaching-id={item.teaching_id || undefined} data-proposal-id={item.proposal_id || undefined}
-      data-step-count={definition.steps.length} className={`behavior-transition${item.behavior?' behavior-transition--call':''}${item.behavior && childRecord?.definition?.steps?.length===1?' behavior-transition--single-call':''}${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
+      data-step-count={definition.steps.length} className={`behavior-transition${branches.length?' behavior-transition--branch':''}${item.behavior?' behavior-transition--call':''}${item.behavior && childRecord?.definition?.steps?.length===1?' behavior-transition--single-call':''}${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
       style={focused?undefined:{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={item.name}
       onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter' || event.key===' ')){event.preventDefault();selectEdge(item);}}} onPointerDown={event=>{if(!focused)startEventDrag(event,item);}}
       onClick={event=>{event.stopPropagation();if(ignoreCardClick.current)return;
@@ -1301,7 +1325,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       {!expanded && <BehaviorTransitionLabel eventLabel={eventLabelFor(item)}
         showEvent={!graph.behaviorGraph || (!decision || decision.mode==='fixed') && (!!triggerFor(item) || !!item.awaitingEventSelection)}
         actionLabel={item.behavior?`行为：${childRecord?.name || '原行为不可用'}`:behaviorTransitionActionLabel(definition,catalog,card)} remainingCount={Math.max(0,definition.steps.length-1)}/>}
-      {!expanded && decision && decision.mode!=='fixed' && (item.situation || item.conditions?.length>0) && <span className="behavior-branch-condition">{Statechart.branchLabel(item,catalog,decision.mode)}</span>}
+      {!expanded && branches.length>0 && <span className="behavior-branch-condition">{Statechart.branchLabel(item,catalog,decision.mode)}</span>}
       {!expanded && item.behavior && <div className="behavior-call-summary" data-behavior-call={item.behavior.teaching_id}>
         {childRecord && onOpenBehavior && <button type="button" onClick={event=>{event.stopPropagation();onOpenBehavior(childRecord.teaching_id,{transition_id:item.id});}}>展开子行为 ↘</button>}
       </div>}
@@ -1315,6 +1339,16 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         <label className="response-field"><span>后续选择方式</span><select aria-label="转换选择方式" value={decision?.mode || ''} disabled={!canEdit} onChange={event=>updateDecision(item,{mode:event.target.value})}>
           <option value="">唯一匹配的转换</option><option value="fixed">固定响应</option><option value="conditions">按条件选择</option><option value="agent">智能选择</option>
         </select></label>
+        {branches.length>0 && <section className="behavior-branches" aria-label="选择分支" onClick={event=>event.stopPropagation()}>
+          <div className="behavior-branches__heading"><span>分支 {branches.length}</span>{canEdit && <button type="button" className="behavior-icon-button" aria-label="添加分支" onClick={()=>addBranch(item)}>＋ 添加分支</button>}</div>
+          {branches.map(branch=><button key={branch.id} type="button" className="behavior-branches__item" aria-pressed={branch.id===item.id}
+            data-behavior-branch={branch.id} onClick={()=>selectEdge(branch)}>
+            <span>{branch.behavior?behaviorRecords.find(record=>record.teaching_id===branch.behavior.teaching_id)?.name || '选择行为':behaviorTransitionActionLabel(branch.definition,catalog,card)}</span>
+            <small>{Statechart.branchLabel(branch,catalog,decision.mode)}</small>
+          </button>)}
+        </section>}
+        {decision?.mode==='conditions' && <ResponseCandidateConditions catalog={catalog} value={item.conditions || []}
+          label="分支条件" mode="conditions" disabled={!canEdit} onChange={conditions=>updateEdge(item.id,{conditions})}/>}
         {decision?.mode==='agent' && <>
           <label className="response-field"><span>选择偏好</span><textarea aria-label="转换智能选择偏好" rows={2} maxLength={4000} value={decision.instructions || ''} disabled={!canEdit} onChange={event=>updateDecision(item,{instructions:event.target.value})}/></label>
           <label className="response-field"><span>本分支适用情境</span><textarea aria-label="本分支适用情境" rows={2} maxLength={2000} value={item.situation || ''} disabled={!canEdit} onChange={event=>updateEdge(item.id,{situation:event.target.value})}/></label>
@@ -1322,6 +1356,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         <label className="response-field"><span>执行内容</span><select aria-label="转换执行内容" value={item.behavior?'behavior':'steps'} disabled={!canEdit} onChange={event=>changeExecution(event.target.value)}>
           <option value="steps">直接动作</option><option value="behavior">引用已有行为</option>
         </select></label>
+        {!item.behavior && !definition.steps.length && <label className="response-field"><span>分支动作</span><select aria-label="分支动作" value="" disabled={!canEdit} onChange={event=>{
+          const material=branchActions.find(material=>material.id===event.target.value);if(!material)return;
+          const step=B.compatibleStep(material,B.admissionState(graph.nodes.find(node=>node.id===item.source)),material.params);
+          updateDefinition(item.id,{...B.copy(definition),steps:[step]});
+        }}><option value="" disabled>选择动作</option>{branchActions.map(material=><option key={material.id} value={material.id}>{BehaviorMaterials.label(material)}</option>)}</select></label>}
         {!item.behavior && <label className="response-field"><span>完成以后</span><select aria-label="动作完成方式" value={item.completion || 'continue'} disabled={!canEdit}
           onChange={event=>updateEdge(item.id,{completion:event.target.value})}>
           <option value="continue">继续编排，或等待下一事件</option><option value="finish">结束本次流程</option>
@@ -1388,7 +1427,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           onClick={()=>{selectEdge(item);setTab('actions');setCollapsed(false);setNotice('从能力栏选择动作，再点击这条转换接续。');}}>＋</button>}
       </div>}
       </div>
-      {expanded && graph.behaviorGraph && ((item.conditions || []).length || conditionEditor===item.id
+      {expanded && graph.behaviorGraph && decision?.mode!=='conditions' && ((item.conditions || []).length || conditionEditor===item.id
         ?<div className="behavior-transition-conditions">
           <ResponseCandidateConditions catalog={catalog} value={item.conditions || []} label="附加条件" mode="conditions" disabled={!canEdit}
             onChange={conditions=>{updateEdge(item.id,{conditions});if(!conditions.length)setConditionEditor(null);}}/>
@@ -1426,7 +1465,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const compositionHeader=typeof composition?.header==='function'?composition.header(compositionContext):composition?.header;
   const compositionScene=composition?.scene?.(compositionContext);
   const compositionInspector=typeof composition?.inspector==='function'?composition.inspector(compositionContext):composition?.inspector;
-  const presentDialog=element=>composition && compact?ReactDOM.createPortal(<div className="response-workspace workbench-modal-portal">{element}</div>,document.body):element;
+  const presentDialog=element=>composition && compact?ReactDOM.createPortal(<div className="response-workspace behavior-workspace workbench-modal-portal">{element}</div>,document.body):element;
   const graphFacts=graph.behaviorGraph?B.runFactsFor(graph.behaviorIdentity,Array.isArray(runFacts)?runFacts:[],liveState?.epoch):[];
   const flowRun=graph.runtime_graph_run_id || [...graphFacts].reverse().find(fact=>fact.flow_run_id)?.flow_run_id;
   const flowFact=flowRun?[...graphFacts].reverse().find(fact=>fact.flow_run_id===flowRun
@@ -1438,7 +1477,6 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     {composition?.showMaterials!==false && <section className="behavior-shelf" aria-label="设备能力">
       <div className="behavior-shelf__heading"><span>设备能力</span><button type="button" onClick={()=>setCollapsed(value=>!value)} aria-expanded={!collapsed}>{collapsed?'展开 ⌄':'收起 ⌃'}</button></div>
       <div hidden={collapsed}>
-        {graph.kind==='base' && <p className="behavior-rule-scope">设备声明的状态、事件、动作与技能；选择动作或技能查看手动控制。</p>}
         <div className="behavior-tabs" role="tablist" aria-label="设备能力分类" onKeyDown={event=>{
           if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
           event.preventDefault();const index=tabs.findIndex(item=>item.id===tab);

@@ -11,7 +11,7 @@ const Statechart = (() => {
       return `${field?.label || condition.field}：${labels.join(' / ')}${conditions.length>1?'…':''}`;
     }
     const text=candidate?.situation?.trim();
-    return text || (mode==='conditions'?'满足条件时':'适合此刻时');
+    return text || (mode==='conditions'?'不限条件':'未填适用情境');
   }
   function statechartProjection(board,policies,records,catalog) {
     const nodes=[],transitions=[],decisions=[],entries=[],terminals=[],bindings=[],issues=[];

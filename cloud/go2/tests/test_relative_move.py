@@ -77,7 +77,71 @@ def movement(monkeypatch):
     monkeypatch.setattr(tools, 'go2', robot)
     context = ExecutionContext('move-test', 'visitor', False, expires_at=time.time()+60)
     return SimpleNamespace(nav=nav, robot=robot, commands=commands, fault=fault,
-        start=start, context=context, gateway=executor.execute_action)
+        start=start, context=context, gateway=executor.execute_action, clock=clock)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('deceleration', [.6, 1.2])
+async def test_turn_brakes_from_measured_rotation_before_native_coasting(movement, monkeypatch, deceleration):
+    """The body coasts after StopMove rather than following commands instantly."""
+    from cloud.go2.tools.tools import go2_move
+    tick = asyncio.sleep
+    commanded, actual = [0.], [0.]
+    first_brake = []
+    turning = [False]
+
+    def move(vx, vy, yaw, **kwargs):
+        movement.commands.append((vx, vy, yaw))
+        if yaw:
+            turning[0] = True
+        elif turning[0] and not first_brake:
+            first_brake.append(abs(movement.robot.odom['heading'] - movement.start['heading']))
+        commanded[0] = yaw
+        return {'result': 'accepted'}
+
+    async def receive(delay):
+        previous = actual[0]
+        change = deceleration * delay
+        actual[0] += max(-change, min(change, commanded[0] - actual[0]))
+        heading = movement.robot.odom['heading'] + (previous + actual[0]) * .5 * delay
+        movement.robot.odom['heading'] = math.atan2(math.sin(heading), math.cos(heading))
+        await tick(delay)
+
+    movement.robot.move_velocity = move
+    monkeypatch.setattr(motion_module.asyncio, 'sleep', receive)
+    with use_context(movement.context):
+        result = await go2_move('turn_right', angle_deg=180)
+    assert result['result'] == 'ok', result
+    assert first_brake[0] < math.pi - motion_module.MOVE_ANGLE_TOLERANCE_RAD
+    assert result['angle_deg'] == pytest.approx(180, abs=math.degrees(.05))
+    assert all(vx == vy == 0 for vx, vy, _ in movement.commands)
+    assert movement.commands[-1] == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_control_period_includes_sensor_and_clearance_processing(movement, monkeypatch):
+    from cloud.go2.tools.tools import go2_move
+    original_snapshot = movement.nav._snapshot
+    original_move = movement.robot.move_velocity
+    sent_at = []
+
+    def snapshot():
+        movement.clock[0] += .025  # Sensor/map checks consume half the period.
+        return original_snapshot()
+
+    def move(vx, vy, yaw, **kwargs):
+        if any((vx, vy, yaw)):
+            sent_at.append(movement.clock[0])
+        return original_move(vx, vy, yaw, **kwargs)
+
+    monkeypatch.setattr(movement.nav, '_snapshot', snapshot)
+    movement.robot.move_velocity = move
+    with use_context(movement.context):
+        result = await go2_move('turn_right', angle_deg=180)
+    assert result['result'] == 'ok', result
+    gaps = [later - earlier for earlier, later in zip(sent_at, sent_at[1:])]
+    assert len(gaps) > 10
+    assert gaps[1:10] == pytest.approx([motion_module.CONTROL_INTERVAL_S] * 9)
 
 
 @pytest.mark.asyncio

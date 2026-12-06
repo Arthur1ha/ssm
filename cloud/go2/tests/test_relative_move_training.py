@@ -126,6 +126,61 @@ async def test_full_performance_continues_after_turns(taught_move, saved):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('converges', [True, False])
+async def test_performance_braking_overshoot_keeps_one_turn_and_ordered_receipts(taught_move, converges):
+    """Replay the 13:40 right-180 turn settling at 185.71 degrees."""
+    from cloud.agents.common.training.workflow import run_training_workflow
+    from cloud.go2.tools.executor import execute_tool
+    f = taught_move
+    params = {'direction': 'turn_right', 'angle_deg': 180}
+    prepared = f.prepare([('Stretch', {}), ('MOVE', params), ('Dance1', {}), ('Sit', {})])
+    first_heading = f.robot.odom['heading']
+    original_move = f.robot.move_velocity
+    braking = {'moving': False, 'stops': [], 'first_correction': None}
+
+    def move(vx, vy, yaw, **kwargs):
+        if yaw:
+            braking['moving'] = True
+            if yaw > 0 and braking['first_correction'] is None:
+                braking['first_correction'] = f.movement.nav.last_stop_diagnostics.copy()
+        elif braking['moving']:
+            braking['moving'] = False
+            if not braking['stops'] or not converges:
+                heading = first_heading - math.radians(185.71)
+                f.robot.odom['heading'] = math.atan2(math.sin(heading), math.cos(heading))
+                f.robot.odom['x'] += .15
+            braking['stops'].append(f.robot.odom['heading'])
+        return original_move(vx, vy, yaw, **kwargs)
+
+    f.robot.move_velocity = move
+    async def execute(action, params, context, request_id):
+        return await execute_tool('go2_move' if action == 'MOVE' else 'go2_sport',
+            params if action == 'MOVE' else {'cmd': action}, context=context, request_id=request_id)
+
+    result = await run_training_workflow(prepared, f.context, run_id='braking-performance',
+        snapshot=f.robot.state_snapshot, execute=execute)
+    commands = [call.args[0] for call in f.robot.send_command.await_args_list]
+    assert commands.count('Move') == commands.count('EnterMoveControl') == 1
+    assert braking['first_correction']['reason'] == 'confirmed'
+    assert braking['first_correction']['samples'] == 3
+    assert braking['first_correction']['still'] is True
+    assert f.movement.commands[-1] == (0, 0, 0)
+    if converges:
+        assert result['result'] == 'ok', result
+        assert result['step_count'] == result['total_steps'] == 4
+        assert commands == ['Stretch', 'EnterMoveControl', 'Move', 'Dance1', 'Sit']
+        receipt = result['steps'][1]['result']
+        assert receipt['angle_deg'] == pytest.approx(180, abs=math.degrees(.05))
+        assert receipt['confirmation'] == 'odometry_and_stop'
+    else:
+        assert result['result'] == 'blocked', result
+        assert result['reason'] == 'arrival_unconfirmed'
+        assert commands == ['Stretch', 'EnterMoveControl', 'Move']
+        assert result['last_step_result']['angle_deg'] == pytest.approx(185.71, abs=.01)
+        assert result['last_step_result']['stop']['result'] == 'ok'
+
+
+@pytest.mark.asyncio
 async def test_native_preparation_rechecks_current_behavior_at_both_dispatches(taught_move):
     from cloud.go2.tools.executor import _training_preflight, relative_move_context
     f = taught_move

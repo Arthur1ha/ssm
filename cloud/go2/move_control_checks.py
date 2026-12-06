@@ -207,7 +207,7 @@ async def test_admitted_move_and_navigation_share_no_reply_packets_without_move_
 
 
 @pytest.mark.asyncio
-async def test_admitted_move_has_same_deadman_when_no_navigation_refresh_follows(monkeypatch):
+async def test_admitted_move_has_same_deadman_when_no_navigation_refresh_follows(monkeypatch, caplog):
     from cloud.go2.connection import webrtc
     robot, rpc, packets = robot_at_stand()
     monkeypatch.setattr(webrtc, 'COMMAND_TTL_S', .02)
@@ -217,6 +217,8 @@ async def test_admitted_move_has_same_deadman_when_no_navigation_refresh_follows
             for call in packets.call_args_list] == [1008, 1003]
     assert robot._last_velocity_packet['source'] == 'watchdog'
     assert not robot._velocity_command_active
+    assert 'command_gap_s' in caplog.text and 'timer_late_s' in caplog.text
+    assert 'odom_age_s' in caplog.text and 'odom_interval_s' in caplog.text
     rpc.assert_not_awaited()
 
 

@@ -330,6 +330,14 @@ class MotionController:
             settled_heading_error = math.inf
             translation_heading = None
             translation_axis = None
+            iteration_started = time.monotonic()
+
+            async def next_control_tick():
+                # Processing time belongs inside the 50 ms period. Adding a
+                # full sleep after it slows feedback and consumes the watchdog
+                # budget on every iteration.
+                await asyncio.sleep(max(0., CONTROL_INTERVAL_S -
+                                        (time.monotonic() - iteration_started)))
 
             motion_started = False
             async def send_motion(vx, vy, yaw, pose):
@@ -441,6 +449,7 @@ class MotionController:
                 return None
 
             while time.monotonic() < deadline:
+                iteration_started = time.monotonic()
                 if loc.get('contact_push') is not None:
                     loc['contact_push'].check()
                 if self.owner_session_id != "system":
@@ -466,7 +475,7 @@ class MotionController:
                             logger.warning("[Go2/Nav] telemetry paused reason=%s diagnostics=%s",
                                            reason, getattr(go2, "sensor_diagnostics", None))
                         if now - sensor_gap_since < TELEMETRY_RECOVERY_S:
-                            await asyncio.sleep(CONTROL_INTERVAL_S)
+                            await next_control_tick()
                             continue
                     diagnostics = {
                         "sensor": getattr(go2, "sensor_diagnostics", None),
@@ -683,7 +692,7 @@ class MotionController:
                             return self._finish('failed', 'arrival_unconfirmed',
                                 '到点转向后位置超出容差，已停止', task_id,
                                 diagnostics=dict(self.last_stop_diagnostics))
-                        await asyncio.sleep(CONTROL_INTERVAL_S)
+                        await next_control_tick()
                         continue
                     arrival_heading = loc.get('heading')
                     if arrival_heading is None and loc.get('face_target') is not None:
@@ -697,7 +706,14 @@ class MotionController:
                             turn.observe(odom['heading'], go2.odom_received_at)
                         heading_error = (turn.remaining if turn is not None else
                                          _normalize_angle(arrival_heading - odom["heading"]))
-                        if abs(heading_error) > heading_tolerance:
+                        # Crossing the target must brake to rest before a
+                        # reverse correction, including a sample that skips
+                        # over the entire tolerance band.
+                        reversing_turn = (turn is not None and
+                                          velocity_profile.velocity[2] * heading_error < 0)
+                        braking_turn = turn is not None and turn.should_brake()
+                        if (abs(heading_error) > heading_tolerance
+                                and not reversing_turn and not braking_turn):
                             # Check the actual upcoming signed sweep. Wrapping
                             # a multi-turn endpoint would check the wrong arc.
                             sweep_heading = (odom['heading'] + math.copysign(
@@ -715,13 +731,39 @@ class MotionController:
                                                     "设备约束拒绝启动转向" if stalled.get("reason") else
                                                     "转向指令未产生可确认的转动，已停止", task_id,
                                                     diagnostics=stalled)
-                            await asyncio.sleep(CONTROL_INTERVAL_S)
+                            await next_control_tick()
                             continue
                     stop_goal = ((odom['x'], odom['y'], False) if loc.get('relative_motion')
                                  else arrival_stop_goal)
                     velocity_profile.reset()  # _confirm_stopped sends the immediate zero command.
-                    if await self._confirm_stopped(stop_goal, arrival_heading, arrival_tolerance,
-                                                   heading_tolerance):
+                    turn = loc.get('_turn_progress')
+                    stopped = await self._confirm_stopped(
+                        None if turn is not None else stop_goal,
+                        None if turn is not None else arrival_heading,
+                        arrival_tolerance, heading_tolerance,
+                        **({'_turn_progress': turn} if turn is not None else {}))
+                    if turn is not None and stopped:
+                        residual = abs(turn.remaining)
+                        if residual > heading_tolerance:
+                            # A native stop can coast past the requested angle.
+                            # Correct in this same task only after real rest,
+                            # retaining signed cumulative progress and the
+                            # original deadline. Never reverse a live stream.
+                            if residual < settled_heading_error - 1e-6:
+                                settled_heading_error = residual
+                                progress.reset()
+                                emit_agent_event('navigation.progress', task_id=task_id,
+                                    phase='arrival_heading_correction',
+                                    target_heading_rad=arrival_heading,
+                                    heading_error_rad=turn.remaining,
+                                    stop=dict(self.last_stop_diagnostics))
+                                await next_control_tick()
+                                continue
+                            return self._finish('failed', 'arrival_unconfirmed',
+                                '停稳后转角纠偏未收敛，已停止', task_id,
+                                diagnostics={**self.last_stop_diagnostics,
+                                    'heading_error_rad': turn.remaining})
+                    if stopped:
                         suffix = "停靠点" if goal[2] else f"「{name}」"
                         message = ('已完成相对转向并确认停稳' if loc.get('_turn_progress') is not None
                                    else '已完成相对移动并确认停稳' if loc.get('relative_motion')
@@ -732,8 +774,8 @@ class MotionController:
                     # Correct only a measured, improving angular residual from
                     # a confirmed stationary position, within the same task.
                     # An unchanged/worsening residual terminates rather than
-                    # oscillating forever. Explicit relative turns retain their
-                    # precise one-action receipt semantics.
+                    # oscillating forever. Relative turns above use their
+                    # cumulative residual instead of a wrapped endpoint.
                     if (not loc.get('relative_motion') and arrival_heading is not None
                             and diagnostics.get('near_goal') and diagnostics.get('still')
                             and diagnostics.get('heading_ok') is False):
@@ -852,7 +894,7 @@ class MotionController:
                                         "设备约束拒绝启动移动" if stalled.get("reason") else
                                         "运动指令未产生可确认的位移，已停止", task_id,
                                         diagnostics=stalled)
-                await asyncio.sleep(CONTROL_INTERVAL_S)
+                await next_control_tick()
             return self._finish(
                 "failed", "navigation_timeout", "导航超时，已停止", task_id,
                 diagnostics={
@@ -1005,7 +1047,7 @@ class MotionController:
 
     async def _confirm_stopped(self, goal, heading, arrival_tolerance=ARRIVAL_THRESHOLD,
                                heading_tolerance=HEADING_THRESHOLD,
-                               *, _move_control=None):
+                               *, _move_control=None, _turn_progress=None):
         started = time.monotonic()
         self.last_stop_diagnostics = {"reason": "awaiting_fresh_pose", "samples": 0}
         go2.move_velocity(0, 0, 0)
@@ -1017,7 +1059,8 @@ class MotionController:
         deadline = started + STOP_CONFIRMATION_S
         # Movement starts from observed standing. Reaching an odom goal alone
         # cannot finish before the body's own feedback has settled as well.
-        require_standing = runtime_for(go2) is not None and (goal is not None or _move_control is not None)
+        require_standing = runtime_for(go2) is not None and (
+            goal is not None or _move_control is not None or _turn_progress is not None)
 
         def standing_confirmed():
             runtime = runtime_for(go2)
@@ -1064,6 +1107,8 @@ class MotionController:
                 diagnostic("invalid_pose")
                 return False
             self.last_trusted_pose = pose.copy()
+            if _turn_progress is not None:
+                _turn_progress.observe(pose['heading'], stamp)
             if not previous_pose:
                 previous_stamp, previous_pose = stamp, pose
                 diagnostic("awaiting_stable_pose")
@@ -1074,10 +1119,18 @@ class MotionController:
             still = math.hypot(pose["x"] - previous_pose["x"],
                                pose["y"] - previous_pose["y"]) <= 0.02
             still = still and abs(_normalize_angle(pose["heading"] - previous_pose["heading"])) <= .03
+            if _turn_progress is not None:
+                # A small angle between samples is not a stationary angular
+                # velocity: .03 rad per .1 s still means .3 rad/s. Use the
+                # observed rate before allowing a reverse correction, with
+                # the same angular motion boundary as body telemetry.
+                still = still and abs(_turn_progress.angular_velocity) <= .08
             samples = min(3, samples + 1) if near_goal and heading_ok and still else 0
             diagnostic(("confirmed" if standing_confirmed() else "standing_unconfirmed")
                        if samples == 3 else "awaiting_stable_pose",
-                       near_goal=near_goal, heading_ok=heading_ok, still=still)
+                       near_goal=near_goal, heading_ok=heading_ok, still=still,
+                       **({'angular_velocity_rad_s': _turn_progress.angular_velocity}
+                          if _turn_progress is not None else {}))
             previous_stamp, previous_pose = stamp, pose
         confirmed = samples == 3 and standing_confirmed()
         if not confirmed:

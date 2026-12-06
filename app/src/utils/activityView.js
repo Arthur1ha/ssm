@@ -128,7 +128,7 @@ function activityReasonText(event) {
     newer_user_goal:'用户发出了新的安排，原规则已结束',
     training_interrupted:'本次规则执行已中断',
     training_execution_failed:'本次规则执行中断，具体结果见动作回执',
-    training_revision_changed:'规则已修改，本次按旧版本执行的链路已结束',
+    training_revision_changed:'规则已修改，本次按旧版本执行的流程已结束',
     training_not_enabled:'这条规则已停用或删除',
     capability_changed:'设备能力已变化，需要重新确认规则',
     source_state_unavailable:'当前姿态不满足下一步动作要求',

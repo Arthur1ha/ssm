@@ -1025,12 +1025,30 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         return {'result': 'blocked', 'physical_stop': 'unknown', 'reason': 'stop_unconfirmed'}
 
     def _expire_velocity(self):
+        now = time.monotonic()
+        timer = self._velocity_timer
+        packet = self._last_velocity_packet or {}
+        odom_at = self.odom_received_at
+        state_at = self._last_state_received_at
         self._velocity_timer = None
-        logger.warning('[Go2/Motion] velocity input watchdog expired; sending StopMove')
         try:
             self.move_velocity(0, 0, 0, source='watchdog')
         except (RuntimeError, ValueError):
             logger.warning("velocity stop could not be sent")
+        # Optional timing diagnostics must never delay or suppress the stop.
+        try:
+            diagnostics = {
+                'command_gap_s': round(now - packet['sent_at'], 4) if packet else None,
+                'timer_late_s': round(max(0., now - timer.when()), 4) if timer else None,
+                'odom_age_s': round(now - odom_at, 4) if odom_at is not None else None,
+                'odom_interval_s': self._odom_interval_s,
+                'body_feedback_age_s': round(now - state_at, 4) if state_at is not None else None,
+                'source': packet.get('source'),
+            }
+        except (AttributeError, KeyError, TypeError, ValueError):
+            diagnostics = {'reason': 'timing_diagnostics_unavailable'}
+        logger.warning('[Go2/Motion] velocity input watchdog expired; sending StopMove diagnostics=%s',
+                       diagnostics)
 
     async def balance_stand(self) -> None:
         return await self.send_command("BalanceStand")

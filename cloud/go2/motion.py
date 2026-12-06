@@ -20,17 +20,37 @@ class TurnProgress:
         self.heading, self.stamp = heading, stamp
         self.target = angle
         self.angle = 0.
+        self.angular_velocity = 0.
+        self.sample_interval = CONTROL_INTERVAL_S
 
     def observe(self, heading, stamp):
         if stamp is None or self.stamp is not None and stamp <= self.stamp:
             return
         delta = heading - self.heading
-        self.angle += math.atan2(math.sin(delta), math.cos(delta))
+        delta = math.atan2(math.sin(delta), math.cos(delta))
+        if self.stamp is not None:
+            self.sample_interval = stamp - self.stamp
+            self.angular_velocity = delta / self.sample_interval
+        self.angle += delta
         self.heading, self.stamp = heading, stamp
 
     @property
     def remaining(self):
         return self.target - self.angle
+
+    def should_brake(self):
+        """Use observed rotation, including feedback latency, to begin stopping.
+
+        The command ramp does not measure the body's speed. StopMove still
+        needs fresh stationary samples, then any residual is corrected from
+        rest using this same signed accumulator.
+        """
+        if self.remaining * self.angular_velocity <= 0:
+            return False
+        speed = abs(self.angular_velocity)
+        stopping_angle = speed * speed / (2 * ANGULAR_ACCELERATION)
+        stopping_angle += speed * max(CONTROL_INTERVAL_S, self.sample_interval)
+        return abs(self.remaining) <= stopping_angle
 
 
 def slew_velocity(current, target, dt):
@@ -59,8 +79,13 @@ def turn_velocity(error, limit, tolerance):
     The floor applies to the target, not the acceleration ramp. Short turns must
     not remain at ineffective tiny yaw inputs; all arrivals still need telemetry.
     """
-    speed = min(limit, max(min(MIN_TURN_TARGET, limit), math.sqrt(
-        2 * ANGULAR_ACCELERATION * max(0., abs(error) - tolerance))))
+    # Reserve one control interval before the deceleration distance. Merely
+    # bounding acceleration leaves the next observation's travel unaccounted
+    # for at the edge of the arrival tolerance.
+    reaction = ANGULAR_ACCELERATION * CONTROL_INTERVAL_S
+    speed = min(limit, max(min(MIN_TURN_TARGET, limit),
+        math.sqrt(reaction * reaction + 2 * ANGULAR_ACCELERATION *
+                  max(0., abs(error) - tolerance)) - reaction))
     return math.copysign(speed, error)
 
 
