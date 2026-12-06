@@ -1,4 +1,6 @@
 """Offline checks for map-gated visual approach; no physical commands are sent."""
+
+from cloud.go2 import movement as motion_module
 import math
 import os
 import stat
@@ -134,8 +136,8 @@ async def test_visual_approach_speed_limit_reaches_navigator_velocity(monkeypatc
         _odom_session_id="session", occupancy_grid=grid,
         move_velocity=lambda x, y, yaw, **kwargs: commands.append((x, y, yaw)),
     )
-    monkeypatch.setattr(nav_module, "go2", robot)
-    monkeypatch.setattr(nav_module, "NAV_TIMEOUT", 0.3)
+    monkeypatch.setattr(motion_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "NAV_TIMEOUT", 0.3)
     result = await nav_module.Navigator().go_to_coordinate(0.8, 0.0, speed_limit=0.15)
     assert result["reason"] == "navigation_timeout"
     assert any(0 < x <= 0.15 for x, _, _ in commands)
@@ -151,7 +153,7 @@ async def test_heading_only_turn_rejects_unmapped_body_clearance(monkeypatch):
     grid = SimpleNamespace(is_turn_clear=lambda *_: False)
     robot = SimpleNamespace(_odom_session_id="session",
                             move_velocity=lambda *args, **kwargs: commands.append(args))
-    monkeypatch.setattr(nav_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "go2", robot)
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, "_snapshot", lambda: ((pose, grid), None))
     monkeypatch.setattr(nav, "_plan_path", lambda *_: ([(0, 0)], grid, (0.0, 0.0, False)))

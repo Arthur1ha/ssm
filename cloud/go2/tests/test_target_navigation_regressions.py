@@ -1,4 +1,6 @@
 """Navigation regressions retained from the former RGB/LiDAR executor."""
+
+from cloud.go2 import movement as motion_module
 import math
 from types import SimpleNamespace
 import numpy as np
@@ -10,7 +12,7 @@ class StreamingRobot(SimpleNamespace):
     @property
     def odom_received_at(self):
         from cloud.go2.navigation import navigator as module
-        return module.time.monotonic()
+        return motion_module.time.monotonic()
 
 
 @pytest.mark.asyncio
@@ -31,7 +33,7 @@ async def test_visual_path_translates_sideways_when_turn_disk_has_unknown_floor(
         is_body_clear=lambda *args: True,
         is_turn_clear=lambda *args: False,
     )
-    monkeypatch.setattr(nav_module, "go2", StreamingRobot(
+    monkeypatch.setattr(motion_module, "go2", StreamingRobot(
         _odom_session_id="s", move_velocity=move))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, "_snapshot", lambda: ((pose.copy(), grid), None))
@@ -127,7 +129,7 @@ async def test_cargo_route_hint_is_not_a_live_motion_exclusion(monkeypatch):
             pose['x'] = 1.
     grid = SimpleNamespace(grid_to_odom=lambda x, y: (float(x), float(y)),
                            is_body_clear=lambda *_: True)
-    monkeypatch.setattr(module, 'go2', StreamingRobot(_odom_session_id='s', move_velocity=move))
+    monkeypatch.setattr(motion_module, 'go2', StreamingRobot(_odom_session_id='s', move_velocity=move))
     nav = module.Navigator()
     monkeypatch.setattr(nav, '_snapshot', lambda: ((pose.copy(), grid), None))
     monkeypatch.setattr(nav, '_plan_path', lambda *_: ([(0, 0), (1, 0)], grid, (1., 0., False)))
@@ -167,7 +169,7 @@ async def test_game_stop_cell_tolerance_checks_clearance_and_stillness(
     pose = {"x": 0.45, "y": 4.50, "heading": 1.8, "session_id": "s"}
     commands = []
     grid = SimpleNamespace(is_body_clear=lambda *_: body_clear)
-    monkeypatch.setattr(nav_module, "go2", StreamingRobot(
+    monkeypatch.setattr(motion_module, "go2", StreamingRobot(
         _odom_session_id="s", move_velocity=lambda *args, **kwargs: commands.append(args)))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, "_snapshot", lambda: ((pose.copy(), grid), None))
@@ -196,7 +198,7 @@ async def test_visual_navigation_stops_on_near_side_before_old_goal(monkeypatch)
 
     pose = {"x": 0.31, "y": 0.0, "heading": 0.0, "session_id": "s"}
     commands = []
-    monkeypatch.setattr(nav_module, "go2", StreamingRobot(
+    monkeypatch.setattr(motion_module, "go2", StreamingRobot(
         _odom_session_id="s", move_velocity=lambda *args, **kwargs: commands.append(args)))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, "_snapshot", lambda: ((pose.copy(), object()), None))
@@ -221,7 +223,7 @@ async def test_visual_navigation_accepts_stop_cell_without_last_centimeters(monk
     pose = {"x": 0.0, "y": 0.0, "heading": 0.0, "session_id": "s"}
     commands = []
     grid = object()
-    monkeypatch.setattr(nav_module, "go2", StreamingRobot(
+    monkeypatch.setattr(motion_module, "go2", StreamingRobot(
         _odom_session_id="s", move_velocity=lambda *args, **kwargs: commands.append(args)))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, "_snapshot", lambda: ((pose.copy(), grid), None))
@@ -260,7 +262,7 @@ async def test_navigation_stops_during_short_odom_gap_then_replans(monkeypatch):
     )
     robot = StreamingRobot(_odom_session_id="s", is_connected=True,
                             move_velocity=move, sensor_diagnostics={"pose": {"age_s": 1.2}})
-    monkeypatch.setattr(nav_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "go2", robot)
     nav = nav_module.Navigator()
 
     def snapshot():
@@ -298,7 +300,7 @@ async def test_short_observation_move_requires_real_progress_before_arrival(monk
             pose['x'] += .06
     grid = SimpleNamespace(grid_to_odom=lambda ix, iy: (ix * .05, 0.),
                            is_body_clear=lambda *_: True)
-    monkeypatch.setattr(nav_module, 'go2', StreamingRobot(
+    monkeypatch.setattr(motion_module, 'go2', StreamingRobot(
         _odom_session_id='s', move_velocity=move))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, '_snapshot', lambda: ((pose.copy(), grid), None))
@@ -323,14 +325,14 @@ async def test_unexecuted_motion_stops_without_waiting_for_navigation_timeout(mo
     tick = [100.]
     async def sleep(_):
         tick[0] += .1
-    monkeypatch.setattr(nav_module, 'time', SimpleNamespace(monotonic=lambda: tick[0], time=time.time))
-    monkeypatch.setattr(nav_module, 'asyncio', SimpleNamespace(
+    monkeypatch.setattr(motion_module, 'time', SimpleNamespace(monotonic=lambda: tick[0], time=time.time))
+    monkeypatch.setattr(motion_module, 'asyncio', SimpleNamespace(
         current_task=lambda: None, sleep=sleep, CancelledError=__import__('asyncio').CancelledError))
     pose = {'x': 0., 'y': 0., 'heading': 0., 'session_id': 's'}
     commands = []
     grid = SimpleNamespace(grid_to_odom=lambda ix, iy: (ix * .05, 0.),
                            is_body_clear=lambda *_: True)
-    monkeypatch.setattr(nav_module, 'go2', StreamingRobot(
+    monkeypatch.setattr(motion_module, 'go2', StreamingRobot(
         _odom_session_id='s', move_velocity=lambda *args, **kwargs: commands.append(args)))
     nav = nav_module.Navigator()
     monkeypatch.setattr(nav, '_snapshot', lambda: ((pose.copy(), grid), None))
@@ -364,10 +366,10 @@ def control_simulation(monkeypatch, *, goal=(.4, .4), on_tick=None, effective_mo
             if math.hypot(vx, vy) >= .24:
                 pose['x'] += vx * .1
                 pose['y'] += vy * .1
-    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: tick[0], time=time.time))
-    monkeypatch.setattr(module, 'asyncio', SimpleNamespace(current_task=lambda: None,
+    monkeypatch.setattr(motion_module, 'time', SimpleNamespace(monotonic=lambda: tick[0], time=time.time))
+    monkeypatch.setattr(motion_module, 'asyncio', SimpleNamespace(current_task=lambda: None,
                                                           sleep=sleep, CancelledError=asyncio.CancelledError))
-    monkeypatch.setattr(module, 'go2', StreamingRobot(_odom_session_id='s', move_velocity=move))
+    monkeypatch.setattr(motion_module, 'go2', StreamingRobot(_odom_session_id='s', move_velocity=move))
     grid = SimpleNamespace(grid_to_odom=lambda ix, iy: (ix * goal[0], iy * goal[1]),
                            is_body_clear=lambda *_: True, turn_sweep_details=lambda *_: {'clear': True})
     nav = module.Navigator()
@@ -407,8 +409,8 @@ async def test_motion_requires_new_packets_without_an_odometry_age_ttl(monkeypat
     nav, _, _, captured = control_simulation(monkeypatch,
         on_tick=receive, effective_motion=not freeze_after_first_command)
     commands = captured
-    robot[0] = SimpleNamespace(**vars(module.go2), odom_received_at=98.)
-    monkeypatch.setattr(module, 'go2', robot[0])
+    robot[0] = SimpleNamespace(**vars(motion_module.go2), odom_received_at=98.)
+    monkeypatch.setattr(motion_module, 'go2', robot[0])
     result = await nav.go_to_coordinate(.4, .4, holonomic=True, arrival_tolerance_m=.08,
                                         minimum_command_speed=.25, speed_limit=.3)
     active = [cmd for cmd in commands if any(cmd)]
@@ -486,11 +488,11 @@ async def test_planning_revalidates_session_control_and_keepout(monkeypatch, cha
     def heartbeat(_):
         if lost[0]:
             raise LeaseConflict('other-owner', 9999999999.)
-    monkeypatch.setattr(module, 'control_lease', SimpleNamespace(heartbeat_session=heartbeat))
+    monkeypatch.setattr(motion_module, 'control_lease', SimpleNamespace(heartbeat_session=heartbeat))
     def changed_plan(*args):
         result = plan(*args)
         if change == 'session':
-            module.go2._odom_session_id = 'new-session'
+            motion_module.go2._odom_session_id = 'new-session'
         elif change == 'lease':
             lost[0] = True
         else:

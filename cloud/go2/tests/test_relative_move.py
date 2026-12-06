@@ -1,4 +1,6 @@
 """Velocity/odom feedback tests. No network, models or physical robot."""
+
+from cloud.go2 import movement as motion_module
 import asyncio
 import math
 import time
@@ -28,7 +30,7 @@ def movement(monkeypatch):
              'minimum_linear_speed': 0.}
     start = pose.copy()
     clock = [time.monotonic()]
-    monkeypatch.setattr(nav_module, 'time', SimpleNamespace(
+    monkeypatch.setattr(motion_module, 'time', SimpleNamespace(
         monotonic=lambda: clock[0], time=time.time))
     grid = SimpleNamespace(frame_id='odom', session_id='map', observed_at=time.monotonic(),
         has_free_space_evidence=True, resolution=.05, grid=np.zeros((40, 40), dtype=bool),
@@ -63,13 +65,14 @@ def movement(monkeypatch):
             robot.odom_received_at = stamp
         robot.voxel_received_at = grid.observed_at = stamp
     monkeypatch.setattr(nav_module.asyncio, 'sleep', tick)
-    monkeypatch.setattr(nav_module, 'go2', robot)
-    monkeypatch.setattr(nav_module, 'runtime_for', lambda _: None)
-    monkeypatch.setattr(nav_module, 'control_lease', ControlLease())
+    monkeypatch.setattr(motion_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'runtime_for', lambda _: None)
+    monkeypatch.setattr(motion_module, 'control_lease', ControlLease())
     monkeypatch.setattr(nav_module, 'navigator', nav)
-    monkeypatch.setattr(nav_module, 'MOTION_PROGRESS_TIMEOUT_S', 1.)
-    monkeypatch.setattr(nav_module, 'TELEMETRY_RECOVERY_S', .3)
-    monkeypatch.setattr(nav_module, 'STOP_CONFIRMATION_S', 3.)
+    monkeypatch.setattr(motion_module, 'motion_controller', nav._motion)
+    monkeypatch.setattr(motion_module, 'MOTION_PROGRESS_TIMEOUT_S', 1.)
+    monkeypatch.setattr(motion_module, 'TELEMETRY_RECOVERY_S', .3)
+    monkeypatch.setattr(motion_module, 'STOP_CONFIRMATION_S', 3.)
     monkeypatch.setattr(executor, 'execute_action', AsyncMock(return_value={'result': 'accepted'}))
     monkeypatch.setattr(tools, 'go2', robot)
     context = ExecutionContext('move-test', 'visitor', False, expires_at=time.time()+60)
@@ -127,7 +130,7 @@ async def test_pause_between_preflight_and_stream_waits_for_body_feedback(moveme
     from cloud.go2.tools.tools import go2_move
     original_move, original_tick = movement.robot.move_velocity, nav_module.asyncio.sleep
     feedback = {'reason': None, 'active': 0, 'paused': False, 'ticks': 0}
-    monkeypatch.setattr(nav_module, 'TELEMETRY_RECOVERY_S', .3)
+    monkeypatch.setattr(motion_module, 'TELEMETRY_RECOVERY_S', .3)
     movement.robot.body_ready_reason = lambda: feedback['reason']
 
     def move(vx, vy, yaw, **kwargs):
@@ -187,12 +190,15 @@ async def test_real_body_rejection_preserves_reason_instead_of_claiming_disconne
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('direction', ['turn_left', 'turn_right'])
-async def test_turn_uses_measured_angle_without_translation(movement, direction):
+@pytest.mark.parametrize('angle', [90., 180.])
+async def test_turn_uses_measured_angle_without_translation(movement, direction, angle):
     from cloud.go2.tools.tools import go2_move
     with use_context(movement.context):
-        result = await go2_move(direction, angle_deg=90.)
+        result = await go2_move(direction, angle_deg=angle)
     assert result['result'] == 'ok', result
-    assert abs(result['angle_deg'] - 90) <= 3
+    assert abs(result['angle_deg'] - angle) <= 3
+    signed = sum(yaw * .1 for _, _, yaw in movement.commands)
+    assert signed == pytest.approx(math.radians(angle) * (1 if direction == 'turn_left' else -1), abs=.05)
     assert all(vx == vy == 0 for vx, vy, yaw in movement.commands)
 
 
@@ -214,7 +220,7 @@ async def test_explicit_cargo_approach_uses_measured_forward_motion_without_stat
         'near_destination': False, 'advance_distance_m': .6}
     sample['cargo_nearby'] = False
     monkeypatch.setattr(cargo_push, 'navigator', movement.nav)
-    monkeypatch.setattr(cargo_push, '_authorize', nav_module.control_lease.acquire)
+    monkeypatch.setattr(cargo_push, '_authorize', motion_module.control_lease.acquire)
     monkeypatch.setattr(cargo_push, 'observe_cargo', AsyncMock(return_value=sample))
     from cloud.go2.tools.tools import go2_move
     async def execute(name, params, **_kwargs):
@@ -411,7 +417,9 @@ async def test_turn_reaches_heading_through_native_packets(movement, angle_deg, 
         assert .35 <= max(abs(yaw) for _, _, yaw in movement.commands) <= .8
     else:
         assert all(yaw == 0 for _, _, yaw in movement.commands)
-    assert movement.commands[-1] == (0, 0, 0)
+    # An already-stationary heading inside the ordinary navigation tolerance
+    # needs fresh stop proof, but need not emit another native stop packet.
+    assert not movement.commands or movement.commands[-1] == (0, 0, 0)
     assert robot._move_control_active is False
 
 
@@ -428,11 +436,12 @@ async def test_explicit_turn_speed_uses_angular_axis_and_stop_feedback(movement)
 
 
 @pytest.mark.asyncio
-async def test_stalled_turn_still_stops_without_claiming_success(movement):
+@pytest.mark.parametrize('angle', [30, 180])
+async def test_stalled_turn_still_stops_without_claiming_success(movement, angle):
     from cloud.go2.tools.tools import go2_move
     movement.fault['stall'] = True
     with use_context(movement.context):
-        result = await go2_move('turn_right', angle_deg=30)
+        result = await go2_move('turn_right', angle_deg=angle)
     assert result['result'] == 'blocked'
     assert result['reason'] == 'motion_not_observed'
     assert result['angle_deg'] == 0
@@ -622,7 +631,7 @@ async def test_no_motion_never_counts_time_as_distance(movement):
 async def test_sideways_motion_does_not_count_as_forward_distance(movement, monkeypatch):
     from cloud.go2.tools.tools import go2_move
     from cloud.go2.navigation import navigator as nav_module
-    monkeypatch.setattr(nav_module, 'NAV_TIMEOUT', .05)
+    monkeypatch.setattr(motion_module, 'NAV_TIMEOUT', .05)
     movement.fault['sideways_only'] = True
     with use_context(movement.context):
         result = await go2_move('forward', distance_m=1.)

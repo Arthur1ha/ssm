@@ -232,7 +232,7 @@ async def test_relative_move_keeps_interaction_owned_through_stop_confirmation(d
     from cloud.go2.tools.executor import execute_tool
     robot, _ = device
     observed = []
-    from cloud.go2.navigation.navigator import navigator
+    from cloud.go2.movement import motion_controller as navigator
     async def move(*args, **kwargs):
         for stage in ('moving', 'stop_confirmed'):
             observed.append((stage, robot.runtime.data['life_state'], robot.runtime.data['life_owner']))

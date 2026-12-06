@@ -140,10 +140,11 @@ async def test_old_connection_sensor_callbacks_are_ignored(monkeypatch):
 @pytest.mark.asyncio
 async def test_rejected_navigation_does_not_leave_running_orphan(monkeypatch):
     import importlib
+    from cloud.go2 import movement as motion_module
     module = importlib.import_module('cloud.go2.navigation.navigator')
     robot = robot_at('lying')
     robot.runtime.request_rest()
-    monkeypatch.setattr(module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'go2', robot)
     navigator = module.Navigator()
     run = AsyncMock()
     monkeypatch.setattr(navigator, '_run_to', run)

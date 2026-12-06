@@ -28,8 +28,8 @@ function statechartParentLayout(record,callId,childBounds) {
     graphOrigin:{x:frame.x+32-(childBounds?.x || 0),y:frame.y+72-(childBounds?.y || 0)}};
 }
 
-function StatechartParentScene({layout,catalog,records,path,onBack,saveBehavior,startBehavior,dirty}) {
-  const C=Statechart,B=BehaviorDraft;
+function StatechartParentScene({layout,catalog,records,path,onBack}) {
+  const B=BehaviorDraft;
   const label=node=>catalog?.state_fields?.[node?.field]?.labels?.[node?.value] || node?.value || '状态';
   const groups=layout.decisions.filter(item=>item.mode!=='fixed').map((decision,index)=>{
     const source=layout.nodes.find(node=>node.id===decision.source);
@@ -60,11 +60,9 @@ function StatechartParentScene({layout,catalog,records,path,onBack,saveBehavior,
       style={{left:node.x-60,top:node.y-28}}><span>{label(node)}</span></div>)}
     {groups.map(group=><div key={group.key} className="behavior-shared-decision statechart-parent-decision" style={{left:group.x-24,top:group.y-24}}><span><small>{ResponsePolicies.modes[group.mode]}</small></span></div>)}
     <section className="statechart-composite-frame" data-statechart-composite={path[path.length-1]?.teaching_id} style={{left:frame.x,top:frame.y,width:frame.width,height:frame.height}}>
-      <header><div><nav aria-label="行为层级路径">{path.map((record,index)=><React.Fragment key={index}>{index>0?' / ':''}{index<path.length-1?<button type="button" onClick={()=>onBack(index)}>{record.name}</button>:record.name}</React.Fragment>)}</nav>
-        <small>{C.behaviorBoundary(path[path.length-1],catalog)}{dirty?' · 尚未保存':''}</small></div>
-        <div>{saveBehavior}{startBehavior}<button type="button" onClick={()=>onBack(-1)}>收起内部 ↑</button></div>
+      <header><div><nav aria-label="行为层级路径">{path.map((record,index)=><React.Fragment key={index}>{index>0?' / ':''}{index<path.length-1?<button type="button" onClick={()=>onBack(index)}>{record.name}</button>:record.name}</React.Fragment>)}</nav></div>
+        <div><button type="button" onClick={()=>onBack(-1)}>收起 ↑</button></div>
       </header>
-      <footer>编辑共享行为原资源 · 事件由子层优先处理，未处理时交给外层已配置转换</footer>
     </section>
   </div>;
 }

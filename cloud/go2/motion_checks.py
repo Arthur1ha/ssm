@@ -1,5 +1,7 @@
 """Shared motion dynamics and planner/control scheduling, without hardware."""
 
+from cloud.go2 import movement as motion_module
+
 import asyncio
 import math
 import threading
@@ -65,8 +67,8 @@ async def test_one_duplicate_pose_withholds_move_without_inserting_a_stop(monkey
     nav, _, _, captured = control_simulation(monkeypatch, goal=(.4, 0.),
         on_tick=receive, effective_motion=True)
     commands = captured
-    robot[0] = SimpleNamespace(**vars(module.go2), odom_received_at=98.)
-    monkeypatch.setattr(module, 'go2', robot[0])
+    robot[0] = SimpleNamespace(**vars(motion_module.go2), odom_received_at=98.)
+    monkeypatch.setattr(motion_module, 'go2', robot[0])
     result = await nav.go_to_coordinate(.4, 0., holonomic=True, arrival_tolerance_m=.08,
                                         minimum_command_speed=.25, speed_limit=.3)
     assert result['status'] == 'succeeded' and duplicates, result
@@ -94,9 +96,9 @@ async def test_periodic_planning_does_not_block_validated_motion(monkeypatch):
             release.wait(2.)
         return [(i, 0) for i in range(11)], grid, (10., 0., False)
 
-    monkeypatch.setattr(module, 'go2', StreamingRobot(
+    monkeypatch.setattr(motion_module, 'go2', StreamingRobot(
         _odom_session_id='s', is_connected=True, move_velocity=move))
-    monkeypatch.setattr(module, 'REPLAN_INTERVAL', .05)
+    monkeypatch.setattr(motion_module, 'REPLAN_INTERVAL', .05)
     nav = module.Navigator()
     monkeypatch.setattr(nav, '_snapshot', lambda: ((pose.copy(), grid), None))
     monkeypatch.setattr(nav, '_plan_path', plan)

@@ -1,4 +1,6 @@
 """Movement cleanup uses real leases and body facts; no live device I/O."""
+
+from cloud.go2 import movement as motion_module
 import asyncio
 from dataclasses import replace
 
@@ -17,7 +19,7 @@ def owned_motion(movement, monkeypatch):
     runtime.connection('online')
     runtime.body('standing', confirmation='observed')
     h.runtime = runtime
-    h.lease = module.control_lease
+    h.lease = motion_module.control_lease
     h.robot.runtime = runtime
     h.robot.body_state = 'standing'
     h.robot.pending_action = None
@@ -25,7 +27,7 @@ def owned_motion(movement, monkeypatch):
     h.robot._move_control_active = False
     h.robot._motion_epoch = 0
     h.released = []
-    monkeypatch.setattr(module, 'runtime_for', lambda _: runtime)
+    monkeypatch.setattr(motion_module, 'runtime_for', lambda _: runtime)
     original_move = h.robot.move_velocity
 
     def move(vx, vy, yaw, **kwargs):

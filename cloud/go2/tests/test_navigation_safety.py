@@ -1,4 +1,6 @@
 """Offline navigation safety boundaries; no robot connection is used."""
+
+from cloud.go2 import movement as motion_module
 import asyncio
 import time
 from types import SimpleNamespace
@@ -211,7 +213,7 @@ def test_navigation_failure_never_sends_forward(monkeypatch, failure):
         robot.occupancy_grid = None
     elif failure == "wrong_frame":
         robot.voxel_frame_id = "map"
-    monkeypatch.setattr(nav_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "go2", robot)
 
     async def location(_name):
         return {"name": "door", "x": 2.0 if failure == "outside_goal" else 0.8,
@@ -236,7 +238,7 @@ def test_navigation_failure_never_sends_forward(monkeypatch, failure):
 
 def test_old_location_cannot_be_used_after_reconnect(monkeypatch):
     commands = []
-    monkeypatch.setattr(nav_module, "go2", SimpleNamespace(
+    monkeypatch.setattr(motion_module, "go2", SimpleNamespace(
         _odom_session_id="new", move_velocity=lambda *args, **kwargs: commands.append(args)))
 
     async def location(_name):
@@ -287,9 +289,9 @@ def test_navigation_velocity_has_deadman_and_timeout_stops(monkeypatch):
     values = vars(_synthetic_robot(commands)).copy()
     values.pop('odom_received_at')
     robot = StreamingRobot(**values)
-    monkeypatch.setattr(nav_module, "go2", robot)
-    monkeypatch.setattr(nav_module, "NAV_TIMEOUT", 0.25)
-    monkeypatch.setattr(nav_module, "MAP_STALE_S", 10.0)
+    monkeypatch.setattr(motion_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "NAV_TIMEOUT", 0.25)
+    monkeypatch.setattr(motion_module, "MAP_STALE_S", 10.0)
     result = asyncio.run(nav_module.Navigator().go_to_coordinate(0.8, 0.0))
     assert result["reason"] == "navigation_timeout"
     assert any(x > 0 and kw.get("deadman_s") == 0.3 for x, _, _, kw in commands)
@@ -302,7 +304,7 @@ def test_navigation_rejects_turn_without_body_clearance(monkeypatch):
     robot.odom["heading"] = np.pi / 2
     robot.occupancy_grid.is_body_clear = lambda *_: True
     robot.occupancy_grid.is_turn_clear = lambda *_: False
-    monkeypatch.setattr(nav_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "go2", robot)
     result = asyncio.run(nav_module.Navigator().go_to_coordinate(0.8, 0.0))
     assert result["status"] == "blocked"
     assert result["reason"] == "turn_clearance_unavailable"
@@ -314,11 +316,11 @@ def test_stop_cancels_navigation_and_sends_zero(monkeypatch):
     from cloud.space.execution import ExecutionContext
     lease = ControlLease()
     lease.acquire(ExecutionContext("owner", "visitor", False, expires_at=int(time.time()) + 60))
-    monkeypatch.setattr(nav_module, "control_lease", lease)
+    monkeypatch.setattr(motion_module, "control_lease", lease)
     commands = []
     robot = _synthetic_robot(commands)
-    monkeypatch.setattr(nav_module, "go2", robot)
-    monkeypatch.setattr(nav_module, "MAP_STALE_S", 10.0)
+    monkeypatch.setattr(motion_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "MAP_STALE_S", 10.0)
 
     async def scenario():
         nav = nav_module.Navigator()
@@ -342,8 +344,8 @@ def test_stop_cancels_navigation_and_sends_zero(monkeypatch):
 def test_single_pose_frame_cannot_confirm_arrival(monkeypatch):
     commands = []
     robot = _synthetic_robot(commands)
-    monkeypatch.setattr(nav_module, "go2", robot)
-    monkeypatch.setattr(nav_module, "MAP_STALE_S", 10.0)
+    monkeypatch.setattr(motion_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "MAP_STALE_S", 10.0)
     result = asyncio.run(nav_module.Navigator().go_to_coordinate(0.0, 0.0))
     assert result["status"] == "failed"
     assert result["reason"] == "arrival_unconfirmed"
@@ -353,7 +355,7 @@ def test_single_pose_frame_cannot_confirm_arrival(monkeypatch):
 def test_arrival_confirmation_waits_for_deceleration_then_fresh_stable_pose(monkeypatch):
     commands = []
     robot = _synthetic_robot(commands)
-    monkeypatch.setattr(nav_module, "go2", robot)
+    monkeypatch.setattr(motion_module, "go2", robot)
 
     async def scenario():
         async def odom_updates():
@@ -436,7 +438,7 @@ def test_stop_confirmation_recovers_short_pose_gap_without_using_stale_samples(m
     commands = []
     robot = _synthetic_robot(commands)
     robot.odom_received_at = time.monotonic() - 5
-    monkeypatch.setattr(nav_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'go2', robot)
 
     async def scenario():
         nav = nav_module.Navigator()
@@ -461,8 +463,8 @@ def test_stop_confirmation_recovers_short_pose_gap_without_using_stale_samples(m
 def test_stop_confirmation_reports_stale_pose_without_claiming_stop(monkeypatch):
     robot = _synthetic_robot([])
     robot.odom_received_at = time.monotonic() - 5
-    monkeypatch.setattr(nav_module, 'go2', robot)
-    monkeypatch.setattr(nav_module, 'STOP_CONFIRMATION_S', .15)
+    monkeypatch.setattr(motion_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'STOP_CONFIRMATION_S', .15)
     result = asyncio.run(nav_module.Navigator().stop_and_confirm())
     assert result['result'] == 'accepted'
     assert result['reason'] == 'stop_unconfirmed'
@@ -473,7 +475,7 @@ def test_stop_confirmation_reports_stale_pose_without_claiming_stop(monkeypatch)
 def test_stop_confirmation_rejects_changed_coordinate_session(monkeypatch):
     robot = _synthetic_robot([])
     robot._odom_session_id = 'first'
-    monkeypatch.setattr(nav_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'go2', robot)
 
     async def scenario():
         async def reconnect():
@@ -493,8 +495,8 @@ def test_stop_confirmation_rejects_changed_coordinate_session(monkeypatch):
 @pytest.mark.parametrize('arrival', [False, True])
 def test_braking_drift_can_confirm_stop_but_not_arrival(monkeypatch, arrival):
     robot = _synthetic_robot([])
-    monkeypatch.setattr(nav_module, 'go2', robot)
-    monkeypatch.setattr(nav_module, 'STOP_CONFIRMATION_S', .85)
+    monkeypatch.setattr(motion_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'STOP_CONFIRMATION_S', .85)
     async def scenario():
         async def feed():
             for x in (.20, .40, .44, .44, .44, .44):

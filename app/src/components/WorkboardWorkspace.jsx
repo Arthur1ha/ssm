@@ -44,9 +44,13 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     initialized.current=scope;initialBoard.current=JSON.parse(JSON.stringify(next));initialPolicies.current=inputs;
     rootSnapshot.current=null;dirtyRoot.current=false;setRootDirty(false);setChildDirty(false);setEntryDirty(false);
     setBoard(next);setRootRecord(root);setRootDraft(null);setEntryBindings(entries);setEntryOverrides({});setProjectionIssues(issues);
-    setChildPath([]);setPending(null);setMenu(null);setError('');setNotice('');setEditorNonce(value=>value+1);
+    setChildPath([]);setPending(null);setMenu(selection.action==='delete'?'delete':null);setError('');setNotice('');setEditorNonce(value=>value+1);
   },[scope,catalog,workboards.loaded,policies.loaded,currentBoard,records]);
   useEffect(()=>{onDirtyChange?.(dirty);return()=>onDirtyChange?.(false);},[dirty,onDirtyChange]);
+  useEffect(()=>{
+    if(!notice)return;
+    const timer=setTimeout(()=>setNotice(''),2000);return()=>clearTimeout(timer);
+  },[notice]);
   useEffect(()=>{
     const before=event=>{if(dirty){event.preventDefault();event.returnValue='';}};
     window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before);
@@ -141,14 +145,14 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
         setRootRecord({...receipt.behavior,external_entries:nextEntries});setEntryBindings(nextEntries);setEntryOverrides({});initialPolicies.current=receipt.policies || [];
         rootSnapshot.current=null;setRootDraft(null);setChildPath([]);setChildDirty(false);setEditorNonce(value=>value+1);
       }
-      setNotice('白板状态图与外部入口已一起保存；保存不执行动作。');setError('');onBoardSaved?.(saved);
+      setNotice('已保存');setError('');onBoardSaved?.(saved);
       return receipt.behavior;
     }catch(error){if(owner.current===token)setError(apiErrorText(error,'白板未保存，请检查图和入口。'));throw error;}
   };
   const saveChild=async payload=>{
     const token=editorKey,saved=await onSaveBehavior(payload);
     if(!saved?.teaching_id)throw new Error('未取得行为保存回执。');
-    if(editorOwner.current===token){setChildDirty(false);setNotice('共享行为已保存，引用自动跟随最新内容。');}
+    if(editorOwner.current===token){setChildDirty(false);setNotice('已保存');}
     return saved;
   };
   const deleteBoard=async()=>{
@@ -162,11 +166,11 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
   const transitionInspector=({item,graph})=>{
     const trigger=item.external_trigger || item.definition?.trigger;if(!trigger)return null;
     const allowed=[graph.entry,...(graph.entries || [])].includes(item.source);
-    if(!allowed)return <p className="behavior-call-boundary">内部等待事件。可在源状态菜单将此阶段设为外部入口。</p>;
+    if(!allowed)return null;
     const key=B.decisionKey(item.source,trigger),triggerKey=B.decisionKey('',trigger),entry=authoredEntries.find(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key);
-    return <div className="statechart-entry-settings"><span>此转换也是白板的外部启动入口</span>
+    return <div className="statechart-entry-settings">
       <label><input type="checkbox" aria-label="启用外部入口" checked={(entry?.desired_status || 'enabled')==='enabled'} disabled={!canEdit || workboards.busy}
-        onChange={event=>{setEntryOverrides(previous=>({...previous,[triggerKey]:{...previous[triggerKey],desired_status:event.target.checked?'enabled':'disabled'}}));setEntryDirty(true);}}/>启用此事件的外部入口</label>
+        onChange={event=>{setEntryOverrides(previous=>({...previous,[triggerKey]:{...previous[triggerKey],desired_status:event.target.checked?'enabled':'disabled'}}));setEntryDirty(true);}}/>事件启动</label>
     </div>;
   };
   const parent=currentRoot();
@@ -181,28 +185,22 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
         onDraftChange={childMode?value=>{if(active && editorOwner.current===editorKey)onBehaviorDraftChange?.(value);}:captureRoot}
         onDirtyChange={value=>{if(childMode && editorOwner.current===editorKey)setChildDirty(value);}}
         composition={{title:board.name,showBehavior:true,showMaterials:true,
-          header:({startBehavior,saveBehavior})=><div className="response-canvas-heading statechart-heading"><div><span className="response-eyebrow">状态 · 转换 · 层级行为</span>
-            <input aria-label="白板名称" value={board.name} disabled={!canEdit || workboards.busy} maxLength={120} onChange={event=>setBoard(previous=>({...previous,name:event.target.value}))}/></div>
-            {actions(<><button type="button" className="response-text-button" onClick={()=>setMenu(menu==='entries'?null:'entries')}>外部入口 {authoredEntries.length}</button>
-              {canEdit && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || stale || childDirty || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={childDirty?'请先保存共享行为':rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存白板</button>}
-              {!childMode && (board.behavior_id?startBehavior:<span className="statechart-save-first">保存后可手动启动</span>)}{childMode && <button type="button" className="response-text-button" onClick={()=>goBack(-1)}>返回主图</button>}
-              {canEdit && <button type="button" className="response-text-button" disabled={childDirty || workboards.busy} onClick={()=>setMenu('delete')}>删除白板</button>}
-            </>)}</div>,
+          header:({saveBehavior})=><div className="response-canvas-heading statechart-heading"><div>
+            {childMode?<nav className="statechart-heading-path" aria-label="行为层级路径"><button type="button" onClick={()=>goBack(-1)}>{board.name}</button><span>/</span><span>{child?.name}</span></nav>
+              :<input aria-label="白板名称" value={board.name} disabled={!canEdit || workboards.busy} maxLength={120} onChange={event=>setBoard(previous=>({...previous,name:event.target.value}))}/>}</div>
+            {actions(childMode?saveBehavior:canEdit && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>)}</div>,
           transitionInspector:childMode?null:transitionInspector,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} catalog={catalog} records={records}
-            path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}
-            saveBehavior={context.saveBehavior} startBehavior={context.startBehavior} dirty={childDirty}/>:null,
+            path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,
         }}/>
       {(error || notice || stale || projectionIssues.length>0) && <div className="response-canvas-feedback" role={error || stale || projectionIssues.length?'alert':'status'}>{error || (stale?'白板已有新版本，当前草稿已保留，请重新打开。':projectionIssues.join('；')) || notice}</div>}
-      {menu && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label={menu==='entries'?'白板外部入口':'删除白板'} onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
-        <section><header><strong>{menu==='entries'?'白板外部入口':'删除白板'}</strong><button type="button" aria-label="关闭配置" onClick={()=>setMenu(null)}>×</button></header>
-          {menu==='entries'?<><p>在状态菜单设置入口，在线上配置启动事件。内部事件仅在当前阶段接续，不会并行启动另一份状态图。</p>
-            {authoredEntries.length?authoredEntries.map((entry,index)=><p key={index}>{trainingSharedEventText(entry.trigger,catalog)} · {entry.desired_status==='disabled'?'已停用':'已启用'}</p>):<p>尚无外部启动事件，可先拖入状态并连接转换。</p>}</>
-            :<><p>同时移除独有触发规则；共享行为及其它白板保留。</p><button type="button" className="btn btn--danger" onClick={deleteBoard}>确认删除白板</button></>}
+      {menu==='delete' && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="删除白板" onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
+        <section><header><strong>删除“{board.name}”？</strong><button type="button" aria-label="关闭配置" onClick={()=>setMenu(null)}>×</button></header>
+          <button type="button" className="btn btn--danger" disabled={workboards.busy || policies.busy} onClick={deleteBoard}>确认删除白板</button>
         </section>
       </div>}
-      {pending && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="共享行为尚未保存"><section><h3>共享行为尚未保存</h3><p>请先保存，或放弃当前共享行为修改后切换层级。</p>
+      {pending && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="共享行为尚未保存"><section><h3>共享行为尚未保存</h3>
         <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPending(null)}>继续编辑</button><button type="button" className="btn" onClick={()=>perform(pending)}>放弃修改并继续</button></div></section></div>}
     </>}
   </section>;

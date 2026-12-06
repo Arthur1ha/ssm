@@ -6,6 +6,8 @@ import logging
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from cloud.agents.common.runner import invoke_blocking
 from cloud.agents.common.tool_results import model_error_details
@@ -17,6 +19,36 @@ from cloud.space.execution import ExecutionContext, current_context, use_context
 from cloud.go2.tools.registry import get_tool_spec
 
 logger = logging.getLogger(__name__)
+_relative_move = ContextVar('go2_relative_move', default=None)
+
+
+@contextmanager
+def relative_move_context(context, params):
+    """Bind native movement preparation to this task's original measured goal."""
+    token = _relative_move.set((asyncio.current_task(), context, dict(params)))
+    try:
+        yield
+    finally:
+        _relative_move.reset(token)
+
+
+def _relative_move_goal(command, params, context):
+    scope = _relative_move.get()
+    if scope is None or command not in {'EnterMoveControl', 'Move'}:
+        return None
+    task, owner, goal = scope
+    if task is not asyncio.current_task() or owner != context:
+        raise ValueError('relative_move_context_changed')
+    if command == 'Move':
+        from cloud.go2.actions import resolve_move_speed
+        direction = goal['direction']
+        axis = {'forward': 'x', 'backward': 'x', 'left': 'y', 'right': 'y',
+                'turn_left': 'z', 'turn_right': 'z'}[direction]
+        limit = resolve_move_speed(direction, goal.get('speed'))
+        if any(abs(params.get(key, 0.)) > (limit + 1e-9 if key == axis else 0.)
+               for key in ('x', 'y', 'z')):
+            raise ValueError('relative_move_velocity_mismatch')
+    return goal
 
 
 def _audit(name: str, context: ExecutionContext, result: dict, elapsed_ms: int = 0) -> dict:
@@ -190,10 +222,18 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                     origin_kind=context.origin_kind,
                     trigger_ref=record['teaching_id'] if record['definition']['trigger'] else None,
                     exclude_identity=effect[1])
+            # MOVE is the saved finite goal. EnterMoveControl and the first
+            # velocity packet implement it; neither is a new behavior step.
+            # Revalidate the original goal at both physical dispatches rather
+            # than comparing native x/y/z to direction/distance/angle.
+            goal = _relative_move_goal(command, params, context)
             checked = service.evaluate_execution(
-                card, current, command, params, context, data['records'].values(), history,
+                card, current, 'MOVE' if goal is not None else command,
+                goal if goal is not None else params, context, data['records'].values(), history,
                 state_fresh=(bool(go2.is_connected) if command == 'LIFE' else fresh_body),
                 response_policies=data['response_policies'])
+            if goal is not None:
+                checked = {**checked, 'params': params}
             if checked['allowed'] and reserve:
                 if command != 'LIFE':
                     check_direct_motion(command if command in ACTIONS else 'Move',
@@ -210,7 +250,7 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
                         'dispatch_params': checked['params'],
                         'response_policy_id': context.response_policy_id,
                         'response_policy_revision': context.response_policy_revision},
-                        **({'delegated': True} if delegated else {}))
+                        **({'delegated': True} if delegated or goal is not None else {}))
             return checked
 
 
@@ -271,7 +311,10 @@ async def execute_action(command: str, params: dict | None = None, *,
     original_params = params
     params = checked['params']
     from cloud.go2.service import prepare_user_interaction, drive
-    if command != "StopMove" and context.origin_kind != "agent_autonomous":
+    if (command != "StopMove" and context.origin_kind != "agent_autonomous"
+            and _relative_move_goal(command, params, context) is None):
+        # The enclosing tool already settled prior motion. Repeating handoff
+        # here would stop the Navigator currently starting this same goal.
         await prepare_user_interaction(context)
     check_direct_motion(command, params, context, dispatch_only=dispatch_only)
     if context.origin_kind == "user_delegated" and context.expires_at > time.time():

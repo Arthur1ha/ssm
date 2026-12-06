@@ -76,6 +76,9 @@ def _can_start_observation(grid, odom, target, bounds, plans):
     """Preview Navigator's first action without acquiring control or moving."""
     from cloud.go2.navigation.navigator import (
         Navigator, _find_lookahead_on_path, _normalize_angle,
+    )
+    from cloud.go2.movement import (
+        MotionController,
         ARRIVAL_THRESHOLD, HEADING_THRESHOLD, PATH_HEADING_RELEASE,
         WALK_SPEED, MIN_LINEAR_VEL,
     )
@@ -91,13 +94,13 @@ def _can_start_observation(grid, odom, target, bounds, plans):
     if distance < ARRIVAL_THRESHOLD:
         error = _normalize_angle(target.heading-odom['heading'])
         return (abs(error) <= HEADING_THRESHOLD
-                or Navigator._turn_details(grid, odom, target.heading)['clear'])
+                or MotionController._turn_details(grid, odom, target.heading)['clear'])
     x, y = _find_lookahead_on_path(path, route_grid, odom['x'], odom['y'],
                                   odom['heading'], {'x': goal[0], 'y': goal[1]},
                                   front_only=True)
     error = _normalize_angle(math.atan2(y-odom['y'], x-odom['x'])-odom['heading'])
     if abs(error) > PATH_HEADING_RELEASE:
-        return Navigator._turn_details(grid, odom, odom['heading']+error)['clear']
+        return MotionController._turn_details(grid, odom, odom['heading']+error)['clear']
     speed = min(WALK_SPEED, max(MIN_LINEAR_VEL, distance*.8))
     body_clear = getattr(grid, 'is_body_clear', None)
     return bool(callable(body_clear)

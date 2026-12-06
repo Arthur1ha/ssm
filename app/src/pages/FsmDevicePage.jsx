@@ -98,7 +98,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         const policyId=navigation.policyId;
         const boardId=navigation.id;
         setResponseSelection({workboard:true,board_id:boardId || null,policy_id:policyId || null,
-          projection:!boardId && !!policyId,nonce:++navigationSequence.current});
+          projection:!boardId && !!policyId,action:navigation.action,nonce:++navigationSequence.current});
       }
       return;
     }
@@ -671,9 +671,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       && targetedProposal.after?.teaching_id===confirmedTargetId && Number.isInteger(targetedProposal.after?.revision)
       && targetedProposal.after.revision>0 && targetedProposal.after.definition ? targetedProposal.after : null);
   openedTeaching.current=workspaceRecord?.teaching_id || workspaceProposal?.teaching_id || workspaceProposal?.after?.teaching_id || null;
-  const editingBehaviorId=openedTeaching.current;
-  const behaviorUsers=editingBehaviorId ? (responsePolicies.policies || []).filter(policy=>policy.desired_status!=='removed'
-    && policy.definition?.candidates?.some(candidate=>candidate.teaching_id===editingBehaviorId)) : [];
   const removeTeaching=async record=>{
     const scope=controlScope.current;
     const removed=await training.remove(record);
@@ -755,12 +752,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
                 onClick={()=>navigateWorkspace({kind:'record',id:item.id,behaviorPath:workspacePath.slice(0,index)})}>{item.name}</button><span aria-hidden="true">/</span>
             </React.Fragment>)}<span>{currentDraftName}</span>
           </nav>}
-          {behaviorUsers.length>0 && <aside className="behavior-reference-usage" aria-label="使用此行为的事件响应">
-            <span>{actor==='admin'?'保存此行为后，以下事件响应会跟随更新：':'以下事件响应引用此行为：'}</span>
-            <div>{behaviorUsers.map(policy=><button type="button" key={policy.policy_id} data-behavior-response={policy.policy_id}
-              onClick={()=>{const board=workboards.boards.find(board=>board.policy_ids.includes(policy.policy_id));navigateWorkspace({kind:'board',id:board?.board_id,policyId:policy.policy_id,projection:!board});}}>
-              {policy.name}{policy.desired_status==='disabled'?'（已停用）':''}</button>)}</div>
-          </aside>}
           <BehaviorWorkspace key={unitId} card={card} catalog={training.catalog}
             behaviorRecords={workboards.loaded?training.records.filter(record=>!workboards.ownedBehaviorIds.includes(record.teaching_id)):[]}
             onOpenBehavior={id=>navigateWorkspace({kind:'record',id,behaviorPath:[...workspacePath,
@@ -798,7 +789,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           {pendingNavigation && <div className="teaching-navigation-confirm" onKeyDown={event=>{
             if(event.key==='Escape'){event.stopPropagation();setPendingNavigation(null);}
           }}><section ref={navigationDialog} role="dialog" aria-modal="true" aria-labelledby="teaching-navigation-title">
-            <h3 id="teaching-navigation-title">当前编排尚未保存</h3><p>切换不会自动保存当前修改。</p>
+            <h3 id="teaching-navigation-title">当前编排尚未保存</h3>
             <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPendingNavigation(null)}>继续编辑</button>
               <button type="button" className="btn" onClick={()=>openWorkspace(pendingNavigation)}>放弃修改并切换</button></div>
           </section></div>}

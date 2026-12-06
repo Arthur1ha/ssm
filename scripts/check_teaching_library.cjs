@@ -33,11 +33,16 @@ const policies={catalog,policies:[policy('welcome','欢迎响应',['greeting']),
   policy('missing','缺失引用',['absent']),
   policy('paused-link','备用响应',['paused']),
   {...policy('retired','退役响应',['greeting']),desired_status:'removed'}]};
-const workboards={loaded:true,boards:[{board_id:'board-main',name:'主人互动',policy_ids:['welcome']}]};
+training.records.push({...behavior('root','白板内部主图','hello'),definition:{graph:{transitions:[
+  {behavior:{teaching_id:'greeting'}},{behavior:{teaching_id:'greeting'}},
+  {behavior:{teaching_id:'dance'}},{behavior:{teaching_id:'absent'}},{behavior:{teaching_id:'removed'}}]}}});
+const workboards={loaded:true,ownedBehaviorIds:['root'],boards:[
+  {board_id:'board-main',name:'主人互动',policy_ids:['welcome']},
+  {board_id:'board-graph',name:'互动流程',behavior_id:'root',policy_ids:[]}]};
 const props={training,policies,workboards,canEdit:true,onNavigate(){}};
 const render=extra=>renderToStaticMarkup(React.createElement(context.window.TeachingLibrary,{...props,...extra}));
 const markup=render({target:{teaching_id:'greeting'}});
-for(const text of ['基础状态机','我的白板','新建白板','行为库','新建行为','日常问候','备用问候','台灯照明变为常亮','用于 2 个白板'])
+for(const text of ['基础状态机','我的白板','新建白板','行为库','新建行为','日常问候','备用问候','互动流程'])
   assert(markup.includes(text),'The resource rail exposes '+text);
 assert(!markup.includes('data-teaching-library-item="removed"'));
 assert(!markup.includes('data-workboard-policy-projection="retired"'));
@@ -48,7 +53,15 @@ assert(markup.includes('data-workboard-library-item="board-main"'));
 assert(markup.includes('data-workboard-policy-projection="smart"'),
   'Existing unassigned policies appear as read-only single-entry board projections');
 assert(markup.includes('data-teaching-library-item="paused"'),'Disabled behaviors stay manageable');
-assert(markup.includes('data-behavior-workboard-link="policy:smart"'),'Behavior references navigate complete boards');
+assert(markup.includes('data-workboard-behavior-link="greeting"'),'Boards list their referenced behaviors');
+assert(!markup.includes('data-teaching-library-item="root"'),'Board roots remain internal resources');
+assert(!markup.includes('data-behavior-workboard-link') && !markup.includes('用于 '),'Behavior rows do not list boards');
+const boardMarkup=markup.split('data-workboard-library-row="board-graph"')[1].split('data-workboard-library-row=')[0];
+assert.equal((boardMarkup.match(/data-workboard-behavior-link="greeting"/g) || []).length,1,'Repeated calls show one behavior');
+assert(boardMarkup.includes('data-workboard-behavior-link="dance"'),'Statechart references are listed even without event policies');
+const libraryMarkup=markup.split('aria-label="行为资源"')[1];
+assert(!libraryMarkup.includes('teaching-library__relations') && !libraryMarkup.includes('teaching-library__summary'),
+  'The behavior library contains plain behavior entries');
 assert(!markup.includes('>absent<'),'Internal identifiers do not replace unavailable descriptions');
 assert(markup.includes('teaching-library is-expanded')&&markup.includes('aria-label="收起编排资源"'));
 assert(!markup.includes('data-teaching-delete='),'Deletion stays behind an explicit management menu');
@@ -64,7 +77,7 @@ const draft=render({target:{draft:true},draftName:'新的问候动作'});
 assert(draft.includes('新的问候动作')&&draft.includes('data-teaching-library-draft="true"'));
 const visitor=render({canEdit:false});
 assert(!visitor.includes('新建')&&!visitor.includes('teaching-library__more')&&visitor.includes('备用问候'));
-assert(visitor.includes('data-behavior-workboard-link="board-main"'),'Visitors can inspect relationships');
+assert(visitor.includes('data-workboard-behavior-link="greeting"'),'Visitors can inspect board behaviors');
 assert(/teaching-library__base is-selected/.test(render()),'Base selection remains independent of linked resources');
 assert(!/teaching-library__base is-selected/.test(render({activeView:'response',responseSelection:{workboard:true,board_id:'board-main'}})));
 const savedBefore=JSON.stringify(training.records);
@@ -77,9 +90,9 @@ const pendingTraining={...training,proposals:[{...training.proposals[0],behavior
   {key:'new',operation:'create',expected_revision:0,after:pendingNew}]}]};
 const pendingProps={training:pendingTraining,target:{proposal_id:'draft',behavior_id:'greeting'}};
 const pendingMarkup=render(pendingProps);
-assert(pendingMarkup.includes('次数 3'),'A pending update summarizes its new parameters');
-assert(pendingMarkup.includes('次数 5'),'A pending create summarizes its definition before saving');
-assert.equal(JSON.stringify(training.records),savedBefore,'Draft summaries never mutate saved records');
+assert(pendingMarkup.includes('更新后的问候') && pendingMarkup.includes('新的组合'),'Pending behavior names remain visible');
+assert(!pendingMarkup.includes('次数 3') && !pendingMarkup.includes('次数 5'),'The library omits action descriptions');
+assert.equal(JSON.stringify(training.records),savedBefore,'Rendering never mutates saved records');
 
 // Exercise exact-ID navigation without API or persistence side effects.
 const cells=[];let cursor=0,navigation=[];
@@ -99,5 +112,16 @@ find(tree,p=>p['data-workboard-library-item']==='board-main').props.onClick();
 assert.deepEqual(normalize(navigation.pop()),{kind:'board',id:'board-main'});
 find(tree,p=>p['data-teaching-library-item']==='greeting').props.onClick();
 assert.deepEqual(normalize(navigation.pop()),{kind:'record',id:'greeting'});
+find(tree,p=>p['data-workboard-behavior-link']==='dance').props.onClick();
+assert.deepEqual(normalize(navigation.pop()),{kind:'record',id:'dance'});
+find(tree,p=>p['aria-label']==='管理白板：主人互动').props.onClick({currentTarget:{getBoundingClientRect:()=>({right:170,top:100})}});
+tree=read();
+find(tree,p=>p['data-workboard-delete']==='board-main').props.onClick();
+assert.deepEqual(normalize(navigation.pop()),{kind:'board',id:'board-main',action:'delete'});
+tree=read();
+find(tree,p=>p['aria-label']==='管理白板：按场景回应').props.onClick({currentTarget:{getBoundingClientRect:()=>({right:170,top:100})}});
+tree=read();
+find(tree,p=>p['data-workboard-delete']==='policy:smart').props.onClick();
+assert.deepEqual(normalize(navigation.pop()),{kind:'board',policyId:'smart',projection:true,action:'delete'});
 assert.equal(JSON.stringify({training,policies,workboards}),original,'Reading and navigating never migrates or duplicates records');
-console.log('PASS: base/workboard/behavior navigation, existing-policy board projections, exact shared references, drafts and read-only organization.');
+console.log('PASS: board behavior lists, plain behavior library, board menu deletion, exact navigation, drafts and read-only organization.');

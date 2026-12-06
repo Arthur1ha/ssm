@@ -1,3 +1,5 @@
+
+from cloud.go2 import movement as motion_module
 import asyncio
 import math
 import sys
@@ -29,7 +31,7 @@ def mock_memory():
 def test_go_to_unknown_location(mock_go2, mock_memory):
     from cloud.go2.navigation import navigator as nav_module
     mock_memory.find_location = AsyncMock(return_value=None)
-    with patch.object(nav_module, "go2", mock_go2), \
+    with patch.object(motion_module, "go2", mock_go2), \
          patch.object(nav_module, "spatial_memory", mock_memory):
         nav = nav_module.Navigator()
         result = asyncio.run(nav.go_to("不存在"))
@@ -39,7 +41,7 @@ def test_go_to_unknown_location(mock_go2, mock_memory):
 
 def test_stop_cancels_navigation_task(mock_go2, mock_memory):
     from cloud.go2.navigation import navigator as nav_module
-    with patch.object(nav_module, "go2", mock_go2), \
+    with patch.object(motion_module, "go2", mock_go2), \
          patch.object(nav_module, "spatial_memory", mock_memory):
         nav = nav_module.Navigator()
         mock_task = MagicMock()
@@ -60,7 +62,7 @@ def test_normalize_angle():
 
 def test_state_reflects_mode_and_target(mock_go2, mock_memory):
     from cloud.go2.navigation import navigator as nav_module
-    with patch.object(nav_module, "go2", mock_go2), \
+    with patch.object(motion_module, "go2", mock_go2), \
          patch.object(nav_module, "spatial_memory", mock_memory):
         nav = nav_module.Navigator()
         nav.target = "窗边"

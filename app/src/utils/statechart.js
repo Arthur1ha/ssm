@@ -13,17 +13,6 @@ const Statechart = (() => {
     const text=candidate?.situation?.trim();
     return text || (mode==='conditions'?'满足条件时':'适合此刻时');
   }
-  function behaviorBoundary(record,catalog) {
-    const definition=record?.definition;
-    const name=node=>node?catalog?.state_fields?.[node.field]?.labels?.[node.value] || node.value:'待配置';
-    if(definition?.graph){
-      const graph=definition.graph;
-      return `入口：${name(graph.nodes.find(node=>node.id===graph.entry))} · 出口：${graph.terminals.length?graph.terminals.map(id=>name(graph.nodes.find(node=>node.id===id))).join(' / '):'等待事件，直到停止'}`;
-    }
-    const steps=definition?.steps || [],first=catalog?.transitions?.find(edge=>steps[0]?.transition_ids?.includes(edge.id));
-    const last=catalog?.transitions?.find(edge=>steps[steps.length-1]?.transition_ids?.includes(edge.id));
-    return `入口：${name(first?{field:first.state_field,value:first.src}:null)} · 出口：${name(last?{field:last.state_field,value:last.completion_state || last.dst}:null)}`;
-  }
   function statechartProjection(board,policies,records,catalog) {
     const nodes=[],transitions=[],decisions=[],entries=[],terminals=[],bindings=[],issues=[];
     const layouts=[];
@@ -79,6 +68,6 @@ const Statechart = (() => {
     return {record:{name:board.name,definition:{steps:[],graph,origins:['user_delegated','agent_autonomous']},layout:{nodes:layouts,edges:[]},external_entries:bindings},entries:bindings,issues};
   }
   const copyPolicyTrigger=trigger=>JSON.parse(JSON.stringify(trigger));
-  return {branchLabel,behaviorBoundary,statechartProjection};
+  return {branchLabel,statechartProjection};
 })();
 window.Statechart=Statechart;

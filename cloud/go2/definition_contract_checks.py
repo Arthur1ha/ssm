@@ -116,7 +116,7 @@ async def test_relative_move_omitted_speed_uses_the_changed_declaration(monkeypa
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from cloud.go2.tools import tools, executor
-    from cloud.go2.navigation.navigator import navigator
+    from cloud.go2.movement import motion_controller as navigator
     monkeypatch.setitem(actions.VELOCITY_LIMITS, "x", .2)
     monkeypatch.setattr(tools, "go2", SimpleNamespace(is_connected=True))
     move = AsyncMock(return_value={"result": "ok", "distance_m": 1.})

@@ -13,6 +13,26 @@ COMMAND_TTL_S = .3
 MIN_TURN_TARGET = .35  # target floor; not a measured guarantee of hardware motion
 
 
+class TurnProgress:
+    """Unwrap successive odometry samples into a signed, cumulative angle."""
+
+    def __init__(self, heading, stamp, angle):
+        self.heading, self.stamp = heading, stamp
+        self.target = angle
+        self.angle = 0.
+
+    def observe(self, heading, stamp):
+        if stamp is None or self.stamp is not None and stamp <= self.stamp:
+            return
+        delta = heading - self.heading
+        self.angle += math.atan2(math.sin(delta), math.cos(delta))
+        self.heading, self.stamp = heading, stamp
+
+    @property
+    def remaining(self):
+        return self.target - self.angle
+
+
 def slew_velocity(current, target, dt):
     """Bound vector acceleration; an explicit all-zero target stops immediately.
 

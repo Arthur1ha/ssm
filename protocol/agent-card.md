@@ -154,7 +154,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 | 接口或技能 | 契约 |
 | --- | --- |
-| `go2_move/MOVE` | `direction` 加互斥的 `distance_m`（平移 0.1–5 米）或 `angle_deg`（转向 5–180 度），可选 `speed`；不接受按 duration 推算位移；到量且停稳才返回 ok |
+| `go2_move/MOVE` | `direction` 加互斥的 `distance_m`（平移）或 `angle_deg`（沿指定方向的累计转角），可选 `speed`；参数范围以 Card schema 为准，不接受按 duration 推算位移；按里程计确认位移/转角且停稳才返回 ok，最终朝向相符不能代替指定方向的转角完成证据 |
 | `go2_navigate_coordinate/NAVIGATE_COORDINATE` | `x/y/localization_session_id`；会话可由 `catalog.bindings` 投影且不进入静态哈希；已有行为不静默重绑，失配返回 `localization_session_changed` |
 | 内部 `go2_push_cargo` | `operation=assess\|approach\|push`，缺省 assess；前两者成功返回 `final=false`。绑定原货物、目的地及首次定位来源；`directional_push_attempted=true`、`confirmation=directional_move_and_stop` 且 `stop.result=ok` 仅证明推送尝试，`delivered=false`。首次观察已在目的地附近可返回 `progress=already_near_destination/motion_performed=false`，不得声称本次推动 |
 | `POST /api/commands/go2`，`action=LIFE` | `params.action=request_rest\|wake\|start_explore\|stop_explore`，也接受直接 action；权限及真实状态门禁不变 |

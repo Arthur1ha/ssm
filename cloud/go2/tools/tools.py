@@ -46,8 +46,8 @@ async def go2_sport(cmd: str) -> dict | str:
 
 async def go2_move(direction: str, distance_m: float | None = None,
                    angle_deg: float | None = None, speed: float | None = None) -> dict:
-    from cloud.go2.tools.executor import validate_params
-    from cloud.go2.navigation.navigator import navigator
+    from cloud.go2.tools.executor import relative_move_context, validate_params
+    from cloud.go2.movement import motion_controller
     params = {"direction": direction, **{key: value for key, value in {
         "distance_m": distance_m, "angle_deg": angle_deg, "speed": speed}.items()
         if value is not None}}
@@ -56,8 +56,9 @@ async def go2_move(direction: str, distance_m: float | None = None,
     from cloud.go2.actions import resolve_move_speed
     speed = resolve_move_speed(direction, speed)
     context = current_context()
-    return await navigator.move_relative(direction, distance_m=distance_m,
-        angle_deg=angle_deg, speed=speed, context=context)
+    with relative_move_context(context, params):
+        return await motion_controller.move_relative(direction, distance_m=distance_m,
+            angle_deg=angle_deg, speed=speed, context=context)
 
 
 _OBSERVE_SYSTEM_PROMPT = (

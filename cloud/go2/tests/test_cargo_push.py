@@ -1,4 +1,6 @@
 """Push receipts and delivery separation using fake camera, LiDAR and motion."""
+
+from cloud.go2 import movement as motion_module
 import time
 import asyncio
 from copy import deepcopy
@@ -196,12 +198,13 @@ async def test_unscoped_movements_keep_shared_map_obstacle_checks(nudge, monkeyp
         refresh()
     robot.move_velocity = move
     refresh()
-    monkeypatch.setattr(nav_module, 'go2', robot)
+    monkeypatch.setattr(motion_module, 'go2', robot)
     monkeypatch.setattr(nav_module, 'navigator', nav)
-    monkeypatch.setattr(nav_module, 'runtime_for', lambda _: None)
+    monkeypatch.setattr(motion_module, 'motion_controller', nav._motion)
+    monkeypatch.setattr(motion_module, 'runtime_for', lambda _: None)
     lease = ControlLease()
     lease.acquire(nudge.context)
-    monkeypatch.setattr(nav_module, 'control_lease', lease)
+    monkeypatch.setattr(motion_module, 'control_lease', lease)
     monkeypatch.setattr(nav_module.asyncio, 'sleep', tick)
     monkeypatch.setattr(executor, 'execute_action', AsyncMock(return_value={'result': 'accepted'}))
     with use_context(nudge.context):

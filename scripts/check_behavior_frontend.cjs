@@ -307,12 +307,25 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[data-workboard-policy-projection="greeting"]');
       const canvas='.device-workspace-panel:not([hidden])';
       await page.waitForFunction(()=>document.querySelectorAll('.device-workspace-panel:not([hidden]) [data-behavior-node]').length>=3);
+      assert.deepEqual(await page.$$eval(`${canvas} .behavior-board__heading button`,nodes=>nodes.map(node=>node.textContent)),['保存'],
+        'The board header contains only its name and save action');
+      assert.deepEqual(await page.$$eval('[data-workboard-library-row="policy:greeting"] [data-workboard-behavior-link]',nodes=>nodes.map(node=>node.textContent)),['礼貌致意','安静陪伴']);
+      assert.equal(await page.$('[aria-label="行为资源"] .teaching-library__relations'),null);
+      assert.equal(await page.$(`${canvas} .response-eyebrow,${canvas} .statechart-save-first`),null);
       assert.equal(await page.$(`${canvas} [data-response-candidate]`),null,'Statechart branches are transitions and composite regions rather than candidate cards');
       assert.equal(await page.$(`${canvas} [data-response-node="event"]`),null,'Triggers are attached to state transitions');
       assert.equal(await page.evaluate(()=>__writes.length),0,'Opening an existing statechart never executes or rewrites it');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-board[aria-busy="true"]'));
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
         await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-desktop.png')});}
+      await page.setViewport({width:390,height:844});
+      const mobileHeader=await page.$eval(`${canvas} .behavior-board__heading`,node=>{
+        const input=node.querySelector('input').getBoundingClientRect(),save=node.querySelector('button').getBoundingClientRect();
+        return {inputRight:input.right,saveLeft:save.left,saveRight:save.right};
+      });
+      assert(mobileHeader.inputRight<=mobileHeader.saveLeft && mobileHeader.saveRight<=390,'The mobile header keeps the name and save button separate and visible');
+      if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-mobile.png')});
+      await page.setViewport({width:1440,height:1000});
       await page.$eval(`${canvas} [data-behavior-call="wave"] button`,node=>node.click());
       await page.waitForSelector(`${canvas} [data-statechart-composite="wave"]`);
       assert((await page.$$(`${canvas} [data-parent-state]`)).length>=3,
@@ -320,8 +333,28 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-board[aria-busy="true"]'));
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-child.png')});
       assert.equal(await page.evaluate(()=>__writes.length),0,'Expanding a child never executes or rewrites it');
+      assert.equal(await page.$$eval(`${canvas} .behavior-save`,nodes=>nodes.length),1,'A shared behavior has one save button');
+      assert.equal(await page.$(`${canvas} .statechart-composite-frame footer,${canvas} .behavior-call-boundary`),null);
+      await page.click(`${canvas} .behavior-save`);
+      await page.waitForFunction(()=>__writes.some(write=>write.url==='/api/training/board/save'));
+      assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body.teaching_id),'wave',
+        'The visible save button saves the edited shared behavior');
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-save:disabled'));
+      await page.click(`${canvas} .statechart-heading-path button`);
+      await page.waitForSelector(`${canvas} [aria-label="白板名称"]`);
+      await page.click('[data-workboard-library-row="policy:greeting"] .teaching-library__more');
+      await page.click('[data-workboard-delete="policy:greeting"]');
+      await page.waitForSelector('[role="dialog"][aria-label="删除白板"]');
+      assert.equal(await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/response-policies/')).length),0,
+        'Opening the deletion confirmation does not delete anything');
+      await page.click('[role="dialog"][aria-label="删除白板"] .btn--danger');
+      await page.waitForFunction(()=>!document.querySelector('[data-workboard-library-item="policy:greeting"]'));
+      assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/response-policies/greeting').body.expected_revision),1);
+      assert.equal(await page.evaluate(()=>__records.some(record=>record.teaching_id==='wave' && record.desired_status!=='removed')),true,
+        'Removing a board projection retains shared behaviors');
+      assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);
       assert.deepEqual(errors,[]);
-      console.log('PASS: native statechart and shared-child expansion retain state/transition structure without the retired response template.');
+      console.log('PASS: plain behavior library, board behavior lists, compact mobile/desktop headers, one shared-behavior save and sidebar board deletion without execution.');
       return;
     }
     if(process.argv.includes('--teaching-bundle')) {
@@ -747,7 +780,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$('.teaching-library input,.teaching-library select,.teaching-library__scrim'),null);
       const railText=await page.$eval('.teaching-library',node=>node.textContent);
       assert.doesNotMatch(railText,/等待加载|已加载|筛选|搜索|自动应用|v1/);
-      assert.match(railText,/已停用/,'Disabled behavior status remains visible beside its action summary');
+      assert.match(railText,/已停用/,'Disabled behavior status remains visible beside its name');
       await page.click('[aria-label="打开行为：夜间见面教导"]');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       assert.ok(await page.$('.teaching-library'),'Navigation stays visible beside every teaching');

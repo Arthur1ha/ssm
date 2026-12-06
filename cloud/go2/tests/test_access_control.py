@@ -226,7 +226,7 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
     from cloud.go2.tools import tools
     from cloud.go2.connection import go2
     from cloud.go2.state import Go2State
-    from cloud.go2.navigation.navigator import navigator
+    from cloud.go2.movement import motion_controller as navigator
 
     move_started = asyncio.Event()
     commands = []

@@ -948,16 +948,17 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     setSubmitting(true);setError('');
     try{
       if(graph.behaviorGraph){
-        const signature=JSON.stringify([payload.name,payload.definition,payload.layout]);
+        const signature=JSON.stringify([payload.name,B.authorDefinition(payload.definition),payload.layout]);
         pendingSaveEdge.current={id:saveEdge.id,saving:true};
         const saved=await callbacks.current.onSave(payload);
         setGraph(previous=>{const dirty=previous.edges.some(item=>item.awaitingEventSelection)
-            || JSON.stringify([previous.name || '新的行为',B.graphDefinition(previous),layoutFor()])!==signature;
+            || JSON.stringify([previous.name || '新的行为',B.authorDefinition(B.graphDefinition(previous)),layoutFor()])!==signature;
           return {...previous,behaviorIdentity:B.recordIdentity(saved),behaviorDefinition:B.copy(saved.definition),kind:'saved',dirty,
             edges:previous.edges.map(row=>({...row,...B.recordIdentity(saved),dirty}))};});
         return;
       }
-      const signatureFor=(items,layout)=>JSON.stringify({edges:items.map(item=>[item.id,item.definition,item.name,item.response_trigger,item.response_policy]),layout});
+      // Compare authored content; receipts can add derived fields and defaults.
+      const signatureFor=(items,layout)=>JSON.stringify({edges:items.map(item=>[item.id,B.authorDefinition(item.definition),item.name,item.response_trigger,item.response_policy]),layout});
       const signature=signatureFor(connections,payload.layout);
       pendingSaveEdge.current={id:saveEdge.id,saving:true};
       const saved=await callbacks.current.onSave(payload);
@@ -1286,8 +1287,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         showEvent={!graph.behaviorGraph || (!decision || decision.mode==='fixed') && (!!triggerFor(item) || !!item.awaitingEventSelection)}
         actionLabel={item.behavior?`行为：${childRecord?.name || '原行为不可用'}`:behaviorTransitionActionLabel(definition,catalog,card)} remainingCount={Math.max(0,definition.steps.length-1)}/>}
       {!expanded && decision && decision.mode!=='fixed' && (item.situation || item.conditions?.length>0) && <span className="behavior-branch-condition">{Statechart.branchLabel(item,catalog,decision.mode)}</span>}
-      {!expanded && item.behavior && <div className="behavior-call-summary" data-behavior-call={item.behavior.teaching_id} title={Statechart.behaviorBoundary(childRecord,catalog)}>
-        <span>{Statechart.behaviorBoundary(childRecord,catalog)}</span><span>{item.behavior.completion==='finish'?'完成后结束本次响应':'完成后返回外层'}</span>
+      {!expanded && item.behavior && <div className="behavior-call-summary" data-behavior-call={item.behavior.teaching_id}>
         {childRecord && onOpenBehavior && <button type="button" onClick={event=>{event.stopPropagation();onOpenBehavior(childRecord.teaching_id,{transition_id:item.id});}}>展开子行为 ↘</button>}
       </div>}
       <div className="behavior-transition__fields" hidden={!expanded}>
@@ -1315,10 +1315,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           </select></label>
           <label className="response-field"><span>完成以后</span><select aria-label="子行为完成方式" value={item.behavior.completion} disabled={!canEdit}
             onChange={event=>updateEdge(item.id,{behavior:{...item.behavior,completion:event.target.value}})}><option value="return">返回外层，继续执行</option><option value="finish">结束本次响应</option></select></label>
-          <p className="behavior-call-boundary">{Statechart.behaviorBoundary(childRecord,catalog)}</p>
-          <p className="behavior-call-boundary">事件先由子层处理，未处理时交给外层已配置的转换。</p>
           {childRecord && onOpenBehavior && <button type="button" className="response-text-button" aria-label="展开引用行为"
-            onClick={()=>{setExpandedEdge(null);onOpenBehavior(childRecord.teaching_id,{transition_id:item.id});}}>展开并编辑此行为 ↘</button>}
+            onClick={()=>{setExpandedEdge(null);onOpenBehavior(childRecord.teaching_id,{transition_id:item.id});}}>展开行为 ↘</button>}
         </>}
       </section>}
       {!item.behavior && <div className="behavior-sequence" aria-label="按顺序执行的动作">
@@ -1397,10 +1395,10 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       onChange={next=>setShelfValues(previous=>({...previous,[item.id || item.key]:next}))}
       onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>;
   };
-  const saveBehavior=canEdit && saveEdge && (teachingEdit?graph.dirty || saveEdge.dirty:saveEdge.dirty) && <button type="button" className="btn behavior-save" aria-label="保存状态机"
+  const saveBehavior=canEdit && saveEdge && (composition || (teachingEdit?graph.dirty || saveEdge.dirty:saveEdge.dirty)) && <button type="button" className="btn behavior-save" aria-label="保存状态机"
     disabled={busy || submitting || !selectedPayload?.complete || !!graph.materials.length || !onSave}
     title={selectedPayload?.issues?.[0] || (proposal?.proposal_id?'一起保存这份教导中的全部行为与响应策略，不执行动作。':'')}
-    onClick={save}>{submitting?'保存中…':proposal?.proposal_id?'确认并保存教导':composition?'保存行为':'保存'}</button>;
+    onClick={save}>{submitting?'保存中…':proposal?.proposal_id?'确认并保存教导':'保存'}</button>;
   const startBehavior=graph.behaviorGraph && <button type="button" className="btn behavior-run" aria-label="启动完整行为" disabled={busy || submitting || !onExecute || !selectedPayload?.complete}
     title={selectedPayload?.issues?.[0] || '从行为起点启动，内部按事件与条件继续'} onClick={executeWhole}>▶ 启动行为</button>;
   const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,startBehavior,
@@ -1583,7 +1581,6 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           onPointerDown={event=>event.stopPropagation()} onWheel={event=>event.stopPropagation()}>
           {compositionInspector}
         </div>)}
-        {showBehavior && !compositionScene && !graph.nodes.length && !graph.materials.length && <p className="behavior-board__empty">从能力栏拖入组件，或在对话中描述要教给设备的行为。</p>}
         <div className="behavior-board__tools" role="group" aria-label="画布工具" onPointerDown={event=>event.stopPropagation()}>
           <button type="button" onClick={organize} disabled={!!layoutRequest} aria-label="自动整理白板">整理</button>
           <button type="button" onClick={()=>zoom(1/1.2)} aria-label="缩小白板">−</button>

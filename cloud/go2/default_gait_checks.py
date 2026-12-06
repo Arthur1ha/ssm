@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from cloud.go2 import movement as motion_module
 
 from cloud.go2.move_control_checks import robot_at_stand
 from cloud.go2.tests.test_relative_move import movement
@@ -20,7 +21,7 @@ async def test_coordinate_navigation_prepares_gait_before_streaming(movement, co
     movement.robot.prepare_motion = robot.prepare_motion
     original = movement.robot.move_velocity
     sent_at = []
-    clock = module.time.monotonic
+    clock = motion_module.time.monotonic
 
     def move(vx, vy, yaw, **kwargs):
         if vx or vy or yaw:
