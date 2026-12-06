@@ -220,8 +220,8 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                         'response_decision': insufficient('response_context_expired')}
             publish_decision(agent._find_led_unit(), occurrence, response.get('policy'), decision,
                              publish=publish)
-            selected = next((item for item in response['candidates']
-                             if item['teaching_id'] == decision.get('teaching_id')), None)
+            from cloud.agents.common.training.responses.runtime import chosen_intent
+            selected = chosen_intent(response['candidates'], decision)
             if decision['choice'] != 'select' or selected is None or time.time() >= occurrence['deadline']:
                 return {'status': 'ok', 'call': None, 'response_decision': decision}
             return {'sense': {**state['sense'], 'training_intent': selected},
@@ -325,10 +325,12 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 trigger_observation_id=trigger_event['id'] if trigger_event else None,
                 goal_revision=intent.get('goal_revision', 0),
                 response_policy_id=response['policy']['policy_id'] if response else None,
-                response_policy_revision=response['policy']['revision'] if response else None)
+                response_policy_revision=response['policy']['revision'] if response else None,
+                response_entry_node=intent.get('entry_node') if response else None)
             if response:
                 prepared.update(response_policy_id=context.response_policy_id,
-                                response_policy_revision=context.response_policy_revision)
+                                response_policy_revision=context.response_policy_revision,
+                                response_entry_node=context.response_entry_node)
             graph_run_id = None
             if intent.get('graph_resume'):
                 from cloud.agents.common.training.graph_runtime import prepare_event_resume

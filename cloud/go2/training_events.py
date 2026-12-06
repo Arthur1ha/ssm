@@ -396,8 +396,8 @@ class _ObservationTeachingListener:
                     config, durability='sync'), timeout=max(.1, event['deadline'] - time.time()))
             except asyncio.TimeoutError:
                 state = {'event_decision': 'defer', 'decision_reason': 'event_expired'}
-            intent = next((candidate for candidate in candidates
-                           if candidate['teaching_id'] == state.get('selected_teaching_id')), None)
+            from cloud.agents.common.training.responses.runtime import chosen_intent
+            intent = chosen_intent(candidates, state.get('response_decision') or {})
             if response['matched'] and state.get('event_decision') != 'accept':
                 self.last_result = {'result': 'ok', 'response_decision': state.get('response_decision')
                                     or response.get('decision') or {
@@ -424,10 +424,13 @@ class _ObservationTeachingListener:
                         or (refreshed['policy']['policy_id'], refreshed['policy']['revision'])
                         != (policy['policy_id'], policy['revision'])
                         or not any(item['teaching_id'] == intent['teaching_id']
-                                   and item['revision'] == intent['revision'] for item in refreshed['candidates'])):
+                                   and item['revision'] == intent['revision']
+                                   and item.get('entry_node') == intent.get('entry_node')
+                                   for item in refreshed['candidates'])):
                     return
                 context = replace(context, response_policy_id=policy['policy_id'],
-                                  response_policy_revision=policy['revision'], trigger_event=occurrence)
+                                  response_policy_revision=policy['revision'], trigger_event=occurrence,
+                                  response_entry_node=intent.get('entry_node'))
             record = next((row for row in list_records('go2', space_id=context.space_id)
                            if row['teaching_id'] == intent['teaching_id']
                            and row['revision'] == intent['revision']), None)
@@ -449,7 +452,7 @@ class _ObservationTeachingListener:
                 if response['matched']:
                     prepared.update(response_policy_id=context.response_policy_id,
                                     response_policy_revision=context.response_policy_revision,
-                                    trigger_event=occurrence)
+                                    response_entry_node=context.response_entry_node, trigger_event=occurrence)
                 # The fresh event starts one whole behavior. Presence is no
                 # longer a continuing condition; takeover and device checks are.
                 run_id = response_run_id('go2', event['event_id'])

@@ -278,10 +278,13 @@
     const endpoints=new Set(edges.flatMap(edge=>[edge.source,edge.completionTarget || edge.target]));
     return {...reusableDefinition(board.behaviorDefinition || definitionFor([])),steps:[],graph:{
       entry:board.entry || '',terminals:copy(board.terminals || []),
+      ...((board.entries || board.behaviorDefinition?.graph?.entries)?.length?{entries:copy(board.entries || board.behaviorDefinition.graph.entries)}:{}),
+      ...((board.decisions || board.behaviorDefinition?.graph?.decisions)?.length?{decisions:copy(board.decisions || board.behaviorDefinition.graph.decisions)}:{}),
       nodes:(board.nodes || []).filter(node=>!node.editorOwner || endpoints.has(node.id)).map(({id,field,value})=>({id,field,value})),
       transitions:edges.map(edge=>({
         id:edge.id,source:edge.source,target:edge.completionTarget || edge.target,
         trigger:copy(edge.definition.trigger || null),conditions:copy(edge.conditions || []),steps:copy(edge.definition.steps || []),
+        ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
       })),
     }};
   }
@@ -408,10 +411,13 @@
       const identity=recordIdentity(record),name=record.name || record.after?.name || '新的行为';
       const edges=spec.transitions.map(edge=>({id:edge.id,source:edge.source,target:edge.target,via:[],
         definition:definitionFor(edge.steps,edge.trigger),conditions:copy(edge.conditions || []),
+        ...((record.external_entries || []).find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer')
+          ?{external_trigger:copy(record.external_entries.find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer').trigger)}:{}),
+        ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
         name,base:false,editing:true,dirty:false,...identity}));
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
-        entry:spec.entry,terminals:copy(spec.terminals || []),dirty:false},layout);
+        entry:spec.entry,entries:copy(spec.entries || []),terminals:copy(spec.terminals || []),decisions:copy(spec.decisions || []),dirty:!!record.draft_dirty},layout);
     }
     const definition = copy(record?.definition || record?.after?.definition);
     if (!definition?.steps?.length) return baseGraph(card, catalog);
@@ -511,11 +517,12 @@
     }
     return unique(issues);
   }
-  function definitionIssues(definition, catalog) {
+  function definitionIssues(definition, catalog, records=null) {
     if(definition?.graph){
       const graph=definition.graph,nodes=graph.nodes || [],edges=graph.transitions || [],issues=[];
       const ids=new Set(nodes.map(node=>node.id));
       if(!ids.has(graph.entry))issues.push('请在状态菜单中设置行为起点。');
+      for(const id of graph.entries || [])if(!ids.has(id))issues.push('外部入口状态已删除，请重新配置。');
       if((graph.terminals || []).includes(graph.entry))issues.push('行为起点不能同时作为结束节点。');
       if(!edges.length)issues.push('请连接行为的状态与动作。');
       if(ids.size!==nodes.length || new Set(edges.map(edge=>edge.id)).size!==edges.length)issues.push('行为节点或转换标识重复。');
@@ -526,13 +533,32 @@
         if(!from || !to){issues.push('请连接转换的输入与输出状态。');continue;}
         const nested=definitionFor(edge.steps || [],edge.trigger);
         if(edge.trigger?.event_id==='system.timer')issues.push('定时事件请在外部事件规则中配置，用于启动整个行为。');
-        issues.push(...definitionIssues(nested,catalog));
+        if(edge.behavior){
+          if(edge.steps?.length)issues.push('同一转换只能选择直接动作或引用行为。');
+          if(!edge.behavior.teaching_id)issues.push('请选择要执行的已有行为。');
+          if(!['return','finish'].includes(edge.behavior.completion))issues.push('请选择子行为完成后的继续方式。');
+          if(Array.isArray(records)){
+            const record=records.find(record=>record.teaching_id===edge.behavior.teaching_id);
+            if(!record || record.desired_status!=='enabled')issues.push('引用行为已不可用，请重新选择。');
+            else if(!callableBetween(record,from,to,catalog))issues.push('引用行为的入口或完成状态与当前转换不一致。');
+          }
+        }else issues.push(...definitionIssues(nested,catalog));
         const first=stepEdges(nested.steps[0],catalog),end=stepEnd(nested.steps[nested.steps.length-1],catalog);
-        if(!first.some(row=>row.state_field===from.field && row.src===from.value))issues.push('动作不能从转换的输入状态执行。');
-        if(end && (end.field!==to.field || end.value!==to.value))issues.push('动作完成状态与转换的输出状态不一致。');
+        if(!edge.behavior && !first.some(row=>row.state_field===from.field && row.src===from.value))issues.push('动作不能从转换的输入状态执行。');
+        if(!edge.behavior && end && (end.field!==to.field || end.value!==to.value))issues.push('动作完成状态与转换的输出状态不一致。');
         if((graph.terminals || []).includes(edge.source))issues.push('结束节点不能再连接后续转换。');
       }
-      const reached=new Set(ids.has(graph.entry)?[graph.entry]:[]);
+      const decisionKeys=new Set();
+      for(const decision of graph.decisions || []){
+        const key=decisionKey(decision.source,decision.trigger);
+        if(decisionKeys.has(key))issues.push('同一状态与事件只能设置一种选择方式。');decisionKeys.add(key);
+        const branches=edges.filter(edge=>decisionKey(edge.source,edge.trigger)===key);
+        if(!branches.length)issues.push('决策对应的转换已删除，请移除决策或重新连接。');
+        if(decision.mode==='fixed' && branches.length!==1)issues.push('固定响应只能连接一条分支。');
+        if(!['fixed','conditions','agent'].includes(decision.mode))issues.push('请选择有效的决策方式。');
+        if(decision.mode!=='agent' && (decision.instructions?.trim() || branches.some(edge=>edge.situation?.trim())))issues.push('智能选择偏好与适用情境仅用于智能选择。');
+      }
+      const reached=new Set([graph.entry,...(graph.entries || [])].filter(id=>ids.has(id)));
       for(let count=0;count<nodes.length;count++)for(const edge of edges)if(reached.has(edge.source))reached.add(edge.target);
       if(nodes.some(node=>!reached.has(node.id)))issues.push('还有无法从起点到达的状态。');
       const visiting=new Set(),visited=new Set();
@@ -572,6 +598,36 @@
     }
     return unique(issues);
   }
+  function decisionKey(source,trigger) {
+    const ordered=value=>Array.isArray(value)?value.map(ordered):value && typeof value==='object'
+      ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,ordered(value[key])])):value;
+    return `${source}:${JSON.stringify(ordered(trigger || null))}`;
+  }
+  function runFactsFor(identity,facts=[],epoch=null) {
+    if(!identity?.teaching_id || !identity.revision)return [];
+    return facts.flatMap(fact=>{
+      if(epoch && fact.device_epoch && fact.device_epoch!==epoch)return [];
+      const result=fact.public_result || {};
+      const frame=(result.behavior_path || []).find(frame=>frame.teaching_id===identity.teaching_id && frame.revision===identity.revision);
+      const direct=(result.teaching_id || fact.teaching_id)===identity.teaching_id
+        && (result.revision || fact.revision || fact.version || fact.training_revision)===identity.revision;
+      if(!frame && !direct)return [];
+      return [{...fact,flow_node_id:frame?frame.node_id:result.node_id,
+        flow_transition_id:frame?frame.transition_id:fact.training_transition_id,
+        flow_run_id:fact.training_graph_run_id || result.training_graph_run_id}];
+    });
+  }
+  function callableBetween(record,source,target,catalog) {
+    if(!record?.definition || !source || !target)return false;
+    const definition=record.definition;
+    if(definition.graph){
+      const graph=definition.graph,entry=graph.nodes.find(node=>node.id===graph.entry);
+      return entry?.field===source.field && entry.value===source.value && !!graph.terminals?.length
+        && graph.terminals.every(id=>{const node=graph.nodes.find(node=>node.id===id);return node?.field===target.field && node.value===target.value;});
+    }
+    const first=stepEdges(definition.steps?.[0],catalog),end=stepEnd(definition.steps?.[definition.steps.length-1],catalog);
+    return first.some(edge=>edge.state_field===source.field && edge.src===source.value) && end?.field===target.field && end.value===target.value;
+  }
   function stepGroup(card, catalog, step) {
     const edge = stepEdges(step, catalog)[0];
     if (!edge) return null;
@@ -606,7 +662,7 @@
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
     capabilities, capabilityLabel, schemaDefaults, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
-    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,
+    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,runFactsFor,callableBetween,
     parameterIssues, definitionIssues, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

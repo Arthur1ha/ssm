@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cloud.api.auth import require_csrf, require_session, session_is_active
 from cloud.api.policy import audit_event, ensure_go2_action, ensure_instant_action
@@ -189,9 +189,15 @@ async def _internal_request(
 class TrainingSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     unit_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    transition_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    transition_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     teaching_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     proposal_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+    @model_validator(mode='after')
+    def selected_object_or_transition(self):
+        if self.teaching_id is None and self.transition_id is None:
+            raise ValueError('selection_requires_teaching_or_transition')
+        return self
 
 
 def validate_training_selection(selection, session, *, unit_id=None):
@@ -205,7 +211,12 @@ def validate_training_selection(selection, session, *, unit_id=None):
             raise ValueError('selection_unit_mismatch')
         viewer = {**session, 'space_id': session.get('space_id', DEFAULT_SPACE_ID)}
         snapshot = service.snapshot(selected['unit_id'], viewer)
-        if not any(e['id'] == selected['transition_id'] and e['trainable'] for e in snapshot['catalog']['transitions']):
+        transition_id = selected.get('transition_id')
+        # A behavior is selectable even when it only calls other behaviors.
+        # If present, transition_id remains a Card transition identity, never
+        # a graph edge or a transition borrowed from a referenced child.
+        if transition_id is not None and not any(
+                e['id'] == transition_id and e['trainable'] for e in snapshot['catalog']['transitions']):
             raise ValueError('invalid_selection_transition')
         if selected.get('proposal_id'):
             # A proposal reserves identities before any behavior is saved. Bind
@@ -224,7 +235,7 @@ def validate_training_selection(selection, session, *, unit_id=None):
                        and row['after']['capability_hash'] == snapshot['catalog']['hash']
                        and row['after']['desired_status'] == 'enabled'
                        and row['after']['revision'] == row['expected_revision'] + 1
-                       and selected['transition_id'] in definition_transition_ids(row['after']['definition'])
+                       and (transition_id is None or transition_id in definition_transition_ids(row['after']['definition']))
                        and (not selected.get('teaching_id') or row['after']['teaching_id'] == selected['teaching_id'])]
             if len(members) != 1:
                 raise ValueError('invalid_selection_proposal_member')
@@ -234,7 +245,7 @@ def validate_training_selection(selection, session, *, unit_id=None):
             and record['desired_status'] == 'enabled'
             and record['unit_id'] == selected['unit_id'] and record['space_id'] == viewer['space_id']
             and record['capability_hash'] == snapshot['catalog']['hash']
-            and selected['transition_id'] in definition_transition_ids(record['definition'])
+            and (transition_id is None or transition_id in definition_transition_ids(record['definition']))
             for record in snapshot['records']):
             raise ValueError('invalid_selection_teaching')
         return selected

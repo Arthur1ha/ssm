@@ -14,6 +14,14 @@ class ResponsePolicyError(ValueError):
         self.code, self.status_code, self.details = code, status_code, details
 
 
+def selected_candidate(policy, teaching_id, entry_node=None):
+    matches = [row for row in policy['definition']['candidates']
+               if row['teaching_id'] == teaching_id and row.get('entry_node') == entry_node]
+    if len(matches) != 1:
+        raise ResponsePolicyError('response_candidate_not_selected', 409)
+    return matches[0]
+
+
 def resolve_policy_references(policy, records):
     """Project references onto current behaviors without editing policy history.
 
@@ -49,9 +57,23 @@ def validate_policy_definition(definition, records, catalog):
             # A rule starts the whole behavior. Internal graph events remain
             # part of that behavior and never become rule-selected paths.
             checked_behavior = validate_definition(behavior, catalog)
+            entry_node = candidate.get('entry_node')
+            graph = checked_behavior.get('graph')
+            if entry_node is not None and (graph is None or entry_node not in {
+                    graph['entry'], *graph.get('entries', [])}):
+                raise ValueError('response_entry_unavailable')
             if checked_behavior.get('graph'):
+                from cloud.agents.common.training.graph_definition import validate_behavior_references
+                validate_behavior_references(record, indexed, catalog)
                 from cloud.agents.common.training.graph_definition import project_transition
-                projected = project_transition(record, checked_behavior['graph']['transitions'][0]['id'])
+                direct = next((edge for edge in checked_behavior['graph']['transitions']
+                               if edge.get('behavior') is None), None)
+                if direct is None:
+                    from cloud.agents.common.training.policy import validate_trigger_definition
+                    validate_trigger_definition(trigger, catalog)
+                    _conditions_valid(candidate['conditions'], catalog)
+                    continue
+                projected = project_transition(record, direct['id'])
                 probe_behavior = projected['definition']
             else:
                 projected = record

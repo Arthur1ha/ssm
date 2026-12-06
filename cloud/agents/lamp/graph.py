@@ -219,7 +219,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             from dataclasses import replace
             from cloud.agents.common.runner import invoke_blocking
             from cloud.agents.common.training.responses.runtime import (
-                claim_choice, commit_choice, publish_decision, response_run_id,
+                claim_choice, commit_choice, publish_decision, response_run_id, chosen_intent,
             )
             from cloud.agents.lamp.workflows.reactive import select_response
             from cloud.space.context import get_space_context
@@ -240,12 +240,12 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             if not peer_turn_available():
                 return {'result': 'cancelled', 'error': 'peer_context_superseded', 'final': True}
             publish_decision(unit_id, occurrence, policy, decision)
-            intent = next((item for item in response_turn['candidates']
-                           if item['teaching_id'] == decision.get('teaching_id')), None)
+            intent = chosen_intent(response_turn['candidates'], decision)
             if decision['choice'] != 'select' or intent is None:
                 return {'result': 'ok', 'response_decision': decision, 'final': True}
             trusted = replace(context, response_policy_id=policy['policy_id'],
-                              response_policy_revision=policy['revision'], trigger_event=occurrence)
+                              response_policy_revision=policy['revision'], trigger_event=occurrence,
+                              response_entry_node=intent.get('entry_node'))
             try:
                 prepared = await prepare_training_application({'unit_id': unit_id,
                     'teaching_id': intent['teaching_id'], 'revision': intent['revision'],

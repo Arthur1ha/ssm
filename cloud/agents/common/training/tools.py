@@ -56,7 +56,9 @@ class ProposeTraining(BaseModel):
     行为名称概括完整动作或互动，effect_text 说明实际流程与结束方式；
     外部触发条件由策略表达，不复制进纯行为名称或说明。内部等待可正常说明。
     外部启动事件放 policy.definition.trigger；选择模式为 fixed/conditions/agent，
-    智能偏好放 policy.definition.instructions，候选适用情境放 candidate.situation。
+    用户只要求遇到事件执行指定行为时用 fixed，候选为完整行为而不是其中一个动作。
+    只有额外语义判断才用 agent；智能偏好放 policy.definition.instructions，
+    候选适用情境放 candidate.situation，不复述 trigger；fixed/conditions 的这两个字段留空。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
     非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
     节点与转换必须来自目录；动作参数放每步 defaults，观察条件放 trigger.where。
@@ -152,7 +154,7 @@ def _preserve_behavior_request(arguments, attempts, catalog):
         if before.get('graph'):
             previous_graph, current_graph = before['graph'], definition.get('graph')
             if (not current_graph or any(key in previous_graph and not _preserves_fragment(
-                    previous_graph[key], current_graph.get(key)) for key in ('entry', 'terminals', 'nodes'))):
+                    previous_graph[key], current_graph.get(key)) for key in ('entry', 'entries', 'terminals', 'nodes'))):
                 raise ValueError('training_graph_changed_on_retry: preserve the requested states, entry and endings')
             previous_edges = previous_graph.get('transitions', [])
             current_edges = current_graph.get('transitions', [])
@@ -228,10 +230,12 @@ def _preserve_event_request(arguments, attempts, catalog):
             for candidate in prior.get('candidates', []):
                 if not isinstance(candidate, dict):
                     continue
-                reference = {key: candidate[key] for key in ('behavior_key', 'teaching_id', 'revision')
+                reference = {key: candidate[key] for key in ('behavior_key', 'teaching_id', 'revision', 'entry_node')
                              if key in candidate}
+                reference['entry_node'] = candidate.get('entry_node')
                 updated = next((row for row in current.get('candidates', [])
-                                if _preserves_fragment(reference, row)), None)
+                                if isinstance(row, dict) and _preserves_fragment(reference,
+                                    {**row, 'entry_node': row.get('entry_node')})), None)
                 if updated is None or not _preserves_conditions(candidate.get('conditions', []), updated.get('conditions', [])):
                     raise ValueError('response_candidate_changed_on_retry')
                 if 'situation' in candidate and candidate['situation'] != updated.get('situation', ''):
@@ -436,6 +440,7 @@ async def prepare_training_application(
             raise ValueError('response_behavior_parameters_fixed')
         response_context = {'response_policy_id': trusted.response_policy_id,
                             'response_policy_revision': trusted.response_policy_revision,
+                            'response_entry_node': trusted.response_entry_node,
                             'trigger_event': deepcopy(trusted.trigger_event)}
     return {'unit_id': args['unit_id'], 'record': record, 'catalog': catalog,
             'steps': definition['steps'],

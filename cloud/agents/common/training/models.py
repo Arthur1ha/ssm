@@ -1,6 +1,7 @@
 """Strict serializable teaching definition and proposal contracts."""
-from typing import Annotated, Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+from typing import Annotated, Any, Generic, Literal, TypeVar
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 from cloud.agents.common.emotions import EMOTIONS
 
@@ -36,20 +37,43 @@ class BehaviorNode(StrictModel):
     value: StrictStr
 
 
+class BehaviorCall(StrictModel):
+    teaching_id: Identifier
+    completion: Literal['return', 'finish'] = 'return'
+
+
 class BehaviorTransition(StrictModel):
     id: Identifier
     source: Identifier
     target: Identifier
     trigger: Trigger | None = None
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
-    steps: list[Step] = Field(min_length=1, max_length=12)
+    situation: StrictStr = Field(default='', max_length=2000)
+    steps: list[Step] = Field(default_factory=list, max_length=12)
+    behavior: BehaviorCall | None = None
+
+    @model_validator(mode='after')
+    def one_transition_execution(self):
+        if bool(self.steps) == (self.behavior is not None):
+            raise ValueError('transition_requires_steps_or_behavior')
+        return self
+
+
+class BehaviorDecision(StrictModel):
+    source: Identifier
+    trigger: Trigger | None = None
+    mode: Literal['fixed', 'conditions', 'agent']
+    instructions: StrictStr = Field(default='', max_length=4000)
 
 
 class BehaviorGraph(StrictModel):
     entry: Identifier
+    entries: list[Identifier] = Field(default_factory=list, max_length=64,
+        description='可由响应策略选择的额外入口；entry仍是手动启动默认起点')
     terminals: list[Identifier] = Field(default_factory=list, max_length=64)
     nodes: list[BehaviorNode] = Field(min_length=1, max_length=64)
     transitions: list[BehaviorTransition] = Field(min_length=1, max_length=64)
+    decisions: list[BehaviorDecision] = Field(default_factory=list, max_length=64)
 
 
 class Definition(StrictModel):
@@ -276,8 +300,11 @@ class DraftResponseCandidate(StrictModel):
     behavior_key: Identifier | None = None
     teaching_id: Identifier | None = None
     revision: StrictInt | None = Field(default=None, ge=1)
+    entry_node: Identifier | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='仅完整状态图可选；必须是graph.entry或graph.entries中的确切节点，不指定则用默认入口')
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
-    situation: StrictStr = Field(default='', max_length=2000)
+    situation: StrictStr = Field(default='', max_length=2000,
+        description='仅agent模式的候选适用偏好，不复述trigger；固定响应留空')
 
     @model_validator(mode='after')
     def exact_reference(self):
@@ -289,11 +316,42 @@ class DraftResponseCandidate(StrictModel):
         return self
 
 
-class DraftResponseDefinition(StrictModel):
+ResponseCandidateT = TypeVar('ResponseCandidateT')
+
+
+class ResponseSelectionDefinition(StrictModel, Generic[ResponseCandidateT]):
+    """One selection contract for authored and resolved behavior references."""
     trigger: Trigger
-    mode: Literal['fixed', 'conditions', 'agent']
-    candidates: list[DraftResponseCandidate] = Field(min_length=1, max_length=12)
-    instructions: StrictStr = Field(default='', max_length=4000)
+    mode: Literal['fixed', 'conditions', 'agent'] = Field(description=(
+        'fixed：事件触发后选择唯一完整行为；conditions：按结构化条件唯一选择；'
+        'agent：结合文字偏好判断，允许不行动。只要求遇到事件执行指定行为时用fixed，'
+        '不要额外添加智能判断。instructions或候选situation非空时必须用agent。'))
+    candidates: list[ResponseCandidateT] = Field(min_length=1, max_length=12)
+    instructions: StrictStr = Field(default='', max_length=4000,
+        description='仅agent模式的额外选择偏好；不要复述trigger或行为动作，未要求时留空')
+
+    @model_validator(mode='after')
+    def compatible_selection(self):
+        # Locate a conflicting selector at mode, rather than invalidating the
+        # whole policy. Retry repair may then change this representation while
+        # preserving the trigger, every candidate and all authored preferences.
+        errors = []
+        if self.mode == 'fixed' and len(self.candidates) != 1:
+            errors.append({'type': PydanticCustomError('fixed_response_requires_one_candidate',
+                '固定响应只能选择一个完整行为；保留全部候选，按选择需求修正mode。'),
+                'loc': ('mode',), 'input': self.mode})
+        if self.mode != 'agent' and (self.instructions.strip() or any(
+                item.situation.strip() for item in self.candidates)):
+            errors.append({'type': PydanticCustomError('semantic_preferences_require_agent_mode',
+                '文字选择偏好需要agent模式；保留instructions和候选situation，将mode修正为agent。'),
+                'loc': ('mode',), 'input': self.mode})
+        if errors:
+            raise ValidationError.from_exception_data(type(self).__name__, errors)
+        return self
+
+
+class DraftResponseDefinition(ResponseSelectionDefinition[DraftResponseCandidate]):
+    pass
 
 
 class TeachingPolicyEdit(StrictModel):
@@ -360,6 +418,7 @@ class Partition(StrictModel):
     unit_id: Identifier
     records: dict[Identifier, Record] = Field(default_factory=dict, max_length=500)
     response_policies: dict[Identifier, dict[str, Any]] = Field(default_factory=dict, max_length=500)
+    workboards: dict[Identifier, dict[str, Any]] = Field(default_factory=dict, max_length=500)
     confirmed_proposals: dict[Identifier, Record] = Field(default_factory=dict)
     teaching_proposals: dict[Identifier, dict[str, Any]] = Field(default_factory=dict)
     teaching_receipts: dict[Identifier, dict[str, Any]] = Field(default_factory=dict)
@@ -369,6 +428,12 @@ class Partition(StrictModel):
     @model_validator(mode='after')
     def valid_partition(self):
         from cloud.agents.common.training.responses.models import ResponsePolicy
+        from cloud.agents.common.training.workboards import Workboard
+        for key, value in self.workboards.items():
+            board = Workboard.model_validate(value)
+            if key != board.board_id or (board.unit_id, board.space_id) != (self.unit_id, self.space_id):
+                raise ValueError('workboard partition identity mismatch')
+            self.workboards[key] = board.model_dump()
         for key, value in self.response_policies.items():
             policy = ResponsePolicy.model_validate(value)
             if key != policy.policy_id or (policy.unit_id, policy.space_id) != (self.unit_id, self.space_id):

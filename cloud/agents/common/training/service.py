@@ -377,10 +377,48 @@ def resolve_training_step(record, catalog, step_index, current_state, overrides=
     return {**prepared, 'transition_id': matching[0]['id'], 'skip': False}
 
 
+def validate_training_ancestors(context, record, catalog, records):
+    """Recheck every saved parent/call/version at the physical boundary."""
+    ancestors = getattr(context, 'training_ancestors', None)
+    if not ancestors:
+        return record
+    if not isinstance(ancestors, list) or len(ancestors) > 16:
+        raise TrainingError('behavior_ancestry_invalid')
+    indexed = dict(records) if isinstance(records, dict) else {row['teaching_id']: row for row in records}
+    manual = getattr(context, 'manual_behavior', None)
+    if manual and manual.get('transient') and manual.get('unit_id') == catalog['unit_id']:
+        indexed[manual['record']['teaching_id']] = manual['record']
+    from cloud.agents.common.run_index import FileRunIndex
+    pointer = FileRunIndex().active_behavior(catalog['unit_id'], context.space_id)
+    if pointer is None or pointer.get('graph_run_id') != context.training_graph_run_id:
+        raise TrainingError('behavior_run_cancelled')
+    seen, root = {record['teaching_id']}, None
+    for position, ancestor in enumerate(ancestors):
+        if not isinstance(ancestor, dict):
+            raise TrainingError('behavior_ancestry_invalid')
+        parent = indexed.get(ancestor.get('teaching_id'))
+        if (parent is None or parent['teaching_id'] in seen
+                or parent['revision'] != ancestor.get('revision')
+                or parent['desired_status'] != 'enabled'
+                or (parent['unit_id'], parent['space_id']) != (catalog['unit_id'], context.space_id)
+                or context.origin_kind not in parent['definition']['origins']):
+            raise TrainingError('behavior_ancestor_changed')
+        _check_catalog(parent, catalog)
+        child_id = (ancestors[position + 1].get('teaching_id') if position + 1 < len(ancestors)
+                    else record['teaching_id'])
+        edge = graph_transition(parent, ancestor.get('transition_id'))
+        if (edge.get('behavior') or {}).get('teaching_id') != child_id:
+            raise TrainingError('behavior_ancestry_invalid')
+        seen.add(parent['teaching_id'])
+        root = root or parent
+    return root
+
+
 def validate_response_application(context, record, catalog, policies, records, *, require_fresh=True):
     """Validate a server-selected policy against the caller's locked partition."""
     if context.response_policy_id is None and context.response_policy_revision is None:
         return None
+    record = validate_training_ancestors(context, record, catalog, records)
     from cloud.agents.common.training.responses.service import validate_admission
     occurrence = getattr(context, 'training_graph_start_event', None) or context.trigger_event
     if (not context.response_policy_id or type(context.response_policy_revision) is not int
@@ -394,7 +432,8 @@ def validate_response_application(context, record, catalog, policies, records, *
     return validate_admission(
         context.response_policy_id, context.response_policy_revision,
         record['teaching_id'], record['revision'], occurrence,
-        catalog, policies, records, now=time.time(), require_fresh=require_fresh)
+        catalog, policies, records, now=time.time(), require_fresh=require_fresh,
+        entry_node=context.response_entry_node)
 
 
 def _selected_application(records, card, catalog, current, action, params, context,
@@ -419,6 +458,7 @@ def _selected_application(records, card, catalog, current, action, params, conte
     if type(revision) is not int or selected['revision'] != revision:
         raise TrainingError('training_revision_changed', 409)
     _check_catalog(selected, catalog)
+    validate_training_ancestors(context, selected, catalog, records)
     original = selected
     behavior_edge = None
     if is_graph(selected['definition']):
@@ -445,8 +485,9 @@ def _selected_application(records, card, catalog, current, action, params, conte
             # its first physical step, never imposed on all subsequent steps.
             if not (context.response_action_started or getattr(context, 'training_graph_started', False)):
                 from cloud.agents.common.training.policy import evaluate_conditions
-                candidate = next(row for row in policy['definition']['candidates']
-                                 if row['teaching_id'] == reference)
+                root = validate_training_ancestors(context, original, catalog, records)
+                from cloud.agents.common.training.responses.validation import selected_candidate
+                candidate = selected_candidate(policy, root['teaching_id'], context.response_entry_node)
                 reasons = evaluate_conditions(candidate['conditions'],
                     {'state': current, 'state_fresh': True, 'requester': context.requester}, now=time.time())
                 if reasons:

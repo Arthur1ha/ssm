@@ -94,11 +94,14 @@ async def test_selection_cannot_mix_member_proposal_unit_or_authority(client, se
 
 
 @pytest.mark.asyncio
-async def test_another_authenticated_session_cannot_select_the_proposal(client, selection_api):
+@pytest.mark.parametrize('behavior_level', [False, True])
+async def test_another_authenticated_session_cannot_select_the_proposal(client, selection_api, behavior_level):
     env = selection_api
     headers = await login_admin(client)
     draft = await propose(client, headers, env, behaviors=[env.behavior('dance', 'Dance1', '跳舞')])
     selected = selection(env, draft)
+    if behavior_level:
+        selected.pop('transition_id')
     client.cookies.clear()
     other_headers = await login_admin(client)
     response = await chat(client, other_headers, selected)
@@ -108,11 +111,15 @@ async def test_another_authenticated_session_cannot_select_the_proposal(client, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('inactive', ['confirmed', 'cancelled', 'superseded', 'expired', 'capability_changed'])
-async def test_inactive_or_capability_stale_proposals_cannot_reenter_chat(client, selection_api, monkeypatch, inactive):
+@pytest.mark.parametrize('behavior_level', [False, True])
+async def test_inactive_or_capability_stale_proposals_cannot_reenter_chat(
+        client, selection_api, monkeypatch, inactive, behavior_level):
     env = selection_api
     headers = await login_admin(client)
     draft = await propose(client, headers, env, behaviors=[env.behavior('dance', 'Dance1', '跳舞')])
     selected = selection(env, draft)
+    if behavior_level:
+        selected.pop('transition_id')
     if inactive == 'confirmed':
         await confirm(client, headers, env, draft)
     elif inactive == 'cancelled':
@@ -133,7 +140,9 @@ async def test_inactive_or_capability_stale_proposals_cannot_reenter_chat(client
 
 
 @pytest.mark.asyncio
-async def test_changed_base_revision_rejects_draft_selection_even_when_identity_exists(client, selection_api):
+@pytest.mark.parametrize('behavior_level', [False, True])
+async def test_changed_base_revision_rejects_draft_selection_even_when_identity_exists(
+        client, selection_api, behavior_level):
     env = selection_api
     headers = await login_admin(client)
     initial = await propose(client, headers, env, behaviors=[env.behavior('dance', 'Dance1', '跳舞')])
@@ -143,6 +152,83 @@ async def test_changed_base_revision_rejects_draft_selection_even_when_identity_
     draft = await propose(client, headers, env, behaviors=[edit])
     concurrent = await propose(client, headers, env, behaviors=[{**edit, 'name': '其他修改'}])
     await confirm(client, headers, env, concurrent)
-    response = await chat(client, headers, selection(env, draft))
+    selected = selection(env, draft)
+    if behavior_level:
+        selected.pop('transition_id')
+    response = await chat(client, headers, selected)
+    assert response.status_code == 422, response.text
+    assert env.forwarded == []
+
+
+async def behavior_call_proposal(client, headers, env, *, extra_member=False):
+    child_draft = await propose(client, headers, env,
+                               behaviors=[env.behavior('child', 'Hello', '挥手子行为')])
+    child = (await confirm(client, headers, env, child_draft))['behaviors'][0]
+    parent = {'key': 'parent', 'operation': 'create', 'expected_revision': 0,
+        'name': '复合互动', 'definition': {'origins': ['user_delegated', 'agent_autonomous'],
+            'graph': {'entry': 'start', 'terminals': ['done'], 'nodes': [
+                {'id': 'start', 'field': 'body_state', 'value': 'standing'},
+                {'id': 'done', 'field': 'body_state', 'value': 'standing'}],
+                'transitions': [{'id': 'call-child', 'source': 'start', 'target': 'done',
+                    'behavior': {'teaching_id': child['teaching_id'], 'completion': 'return'}}]}}}
+    behaviors = [parent]
+    if extra_member:
+        behaviors.append(env.behavior('other', 'Dance1', '其他行为'))
+    return child, await propose(client, headers, env, behaviors=behaviors)
+
+
+@pytest.mark.asyncio
+async def test_exact_pending_call_only_behavior_is_selectable_without_native_transition(client, selection_api):
+    env = selection_api
+    headers = await login_admin(client)
+    child, draft = await behavior_call_proposal(client, headers, env, extra_member=True)
+    parent = draft['behaviors'][0]['after']
+    selected = {'unit_id': 'go2', 'proposal_id': draft['proposal_id'], 'teaching_id': parent['teaching_id']}
+    before = deepcopy(store.list_records('go2', space_id='main'))
+    response = await chat(client, headers, selected)
+    assert response.status_code == 200, response.text
+    assert env.forwarded[-1][1]['selection'] == selected
+    assert parent['definition']['graph']['transitions'][0]['steps'] == []
+    assert store.list_records('go2', space_id='main') == before
+    assert [row['teaching_id'] for row in before] == [child['teaching_id']]
+    # A child transition cannot stand in for its parent's selected identity.
+    wrong = {**selected, 'transition_id': child['definition']['steps'][0]['transition_ids'][0]}
+    assert (await chat(client, headers, wrong)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_saved_call_only_behavior_selection_keeps_exact_identity(client, selection_api):
+    env = selection_api
+    headers = await login_admin(client)
+    _, draft = await behavior_call_proposal(client, headers, env)
+    parent = (await confirm(client, headers, env, draft))['behaviors'][0]
+    selected = {'unit_id': 'go2', 'teaching_id': parent['teaching_id']}
+    before = deepcopy(store.list_records('go2', space_id='main'))
+    response = await chat(client, headers, selected)
+    assert response.status_code == 200, response.text
+    assert env.forwarded[-1][1]['selection'] == selected
+    assert store.list_records('go2', space_id='main') == before
+    assert (await chat(client, headers, {**selected, 'transition_id': 'call-child'})).status_code == 422
+    assert (await chat(client, headers, {**selected, 'teaching_id': 'missing'})).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('missing', ['all', 'teaching', 'proposal', 'authority'])
+async def test_behavior_level_selection_does_not_relax_object_session_or_authority_validation(
+        client, selection_api, missing):
+    env = selection_api
+    headers = await login_admin(client)
+    _, draft = await behavior_call_proposal(client, headers, env)
+    selected = {'unit_id': 'go2', 'proposal_id': draft['proposal_id'],
+                'teaching_id': draft['behaviors'][0]['after']['teaching_id']}
+    if missing == 'all':
+        selected = {'unit_id': 'go2'}
+    elif missing == 'teaching':
+        selected.pop('teaching_id')
+    elif missing == 'proposal':
+        selected.pop('proposal_id')
+    else:
+        selected['actor'] = 'admin'
+    response = await chat(client, headers, selected)
     assert response.status_code == 422, response.text
     assert env.forwarded == []

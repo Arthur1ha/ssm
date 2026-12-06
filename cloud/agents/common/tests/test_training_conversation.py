@@ -177,3 +177,66 @@ async def test_failed_teaching_cannot_become_saved_prose_from_an_old_query(tmp_p
     assert current.status == 'partial' and current.reply_source == 'runtime'
     assert '没有新增或修改教导' in current.response
     assert '记住啦' not in current.response and '紫色' not in current.response
+
+
+@pytest.mark.parametrize('with_preference', [False, True])
+async def test_greet_then_sit_policy_keeps_one_behavior_and_repairs_only_conflicting_mode(
+        behavior_graph, tmp_path, monkeypatch, with_preference):
+    _, catalog, _, session = behavior_graph
+    monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
+    monkeypatch.setattr('cloud.agents.common.replies.emit_agent_event', lambda *a, **k: None)
+    goal = '以后看到人先打个招呼然后坐下' + ('，适合互动时才做' if with_preference else '')
+    session['training_source'] = service.UserText(session['session_id'], goal)
+    steps = [{'transition_ids': [next(edge['id'] for edge in catalog['transitions']
+        if edge['action'] == action and edge['src'] == 'standing')]} for action in ('Hello', 'Sit')]
+    original = {'unit_id': 'go2', 'behaviors': [{'key': 'greet-sit', 'operation': 'create',
+        'name': '打招呼后坐下', 'effect_text': '先打招呼，完成后坐下，结束。',
+        'definition': {'steps': steps, 'origins': ['user_delegated', 'agent_autonomous']}}],
+        'policies': [{'operation': 'create', 'name': '看到人打招呼后坐下', 'definition': {
+            'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}},
+            'mode': 'fixed', 'candidates': [{'behavior_key': 'greet-sit',
+                'situation': '适合互动时才做' if with_preference else ''}]}}]}
+    repaired = deepcopy(original)
+    if with_preference:
+        repaired['policies'][0]['definition']['mode'] = 'agent'
+    responses = [call('propose_training', 'initial', **original)]
+    if with_preference:
+        responses.append(call('propose_training', 'repair', **repaired))
+    model = Model(responses)
+    requests, executions = [], []
+    async def api(path, payload, context, *, method):
+        requests.append(method)
+        if method == 'GET':
+            return service.snapshot('go2', session)
+        return service.propose(payload, session)
+    async def execute(name, args, identifier):
+        executions.append(identifier)
+        return {'result': 'ok', 'result_kind': 'training_proposal', **await tools.propose_training(
+            args, {'proposal_attempts': current.steps[:-1]}, api)}
+    current = GraphRun('greet-sit', session['session_id'], goal, time.time() + 30, agent_id='go2')
+    ledger = FileEffectLedger(tmp_path / 'effects')
+    await run_role_graph(current, model=model, tool_schemas={'propose_training': tools.ProposeTraining},
+        build_messages=lambda run: role_messages('保留用户要求的触发、顺序和选择偏好', run.goal),
+        execute=execute, finalize=lambda run: finalize_reply(run, model=None, instructions='依据真实回执'),
+        checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'), effect_ledger=ledger)
+    assert current.status == 'ok' and current.reply_source == 'tool_receipt'
+    assert requests == ['GET', 'POST'] and len(executions) == 1
+    assert outcome_summary(current.steps)['unresolved_attempts'] == []
+    if with_preference:
+        feedback = json.loads(model.inputs[1][-1].content)
+        issue, = feedback['validation_errors']
+        assert tuple(issue['loc']) == ('policies', 0, 'definition', 'mode')
+        assert 'agent' in issue['msg'] and feedback['dispatched'] is False
+        assert ledger.read('go2', thread_id_for('go2', session['session_id']), 'greet-sit', 'initial') is None
+    proposal, = service.snapshot('go2', session)['proposals']
+    behavior, = proposal['behaviors']
+    response, = proposal['policies']
+    assert behavior['after']['definition']['steps'] == tools.ProposeTraining.model_validate(
+        repaired).behaviors[0].definition.model_dump()['steps']
+    definition = response['after']['definition']
+    assert definition['mode'] == ('agent' if with_preference else 'fixed')
+    assert definition['trigger'] == original['policies'][0]['definition']['trigger']
+    assert definition['candidates'][0]['situation'] == ('适合互动时才做' if with_preference else '')
+    assert store.list_records('go2', space_id='main') == []
+    saved = service.confirm(proposal['proposal_id'], 0, session)
+    assert len(saved['behaviors']) == len(saved['policies']) == 1

@@ -35,6 +35,7 @@ from cloud.go2.card import GO2_STATUS_TOPIC
 from cloud.go2.router import router as go2_router
 from cloud.api.training import router as training_router
 from cloud.api.response_policies import router as response_policies_router
+from cloud.api.workboards import router as workboards_router
 from cloud.api.response_preview import router as response_preview_router
 from cloud.agents.common.training import service as training_service
 from cloud.api.people import router as people_router
@@ -477,6 +478,7 @@ app.include_router(esp32_router)
 app.include_router(esp32_internal_router)
 app.include_router(training_router)
 app.include_router(response_policies_router)
+app.include_router(workboards_router)
 app.include_router(response_preview_router)
 app.include_router(devices_router)
 app.include_router(sessions_router)
@@ -488,7 +490,7 @@ app.include_router(personality_router)
 def _emit_training(event_type, **context):
     """Only identifiers/cursors reach SSE; private utterances stay in snapshots."""
     safe = {key: value for key, value in context.items() if key in {
-        'space_id', 'session_id', 'unit_id', 'proposal_id', 'teaching_id', 'revision', 'cursor',
+        'space_id', 'session_id', 'unit_id', 'proposal_id', 'teaching_id', 'board_id', 'revision', 'cursor',
         'transition_id', 'status', 'reasons'}}
     event = {'type': event_type, 'event_id': 'evt_' + uuid.uuid4().hex,
              'ts': time.time(), **safe}

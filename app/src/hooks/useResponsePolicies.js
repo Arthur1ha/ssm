@@ -53,6 +53,16 @@ function useResponsePolicies(unitId,{sessionId,canEdit=false}={}) {
     definition:draft.definition,desired_status:draft.desired_status},'POST');
   const remove=policy=>write(`/api/response-policies/${encodeURIComponent(policy.policy_id)}`,{
     unit_id:unitId,expected_revision:policy.revision,capability_hash:value.current?.catalog?.hash},'DELETE');
-  return {policies:snapshot?.policies || [],catalog:snapshot?.catalog,loaded:!!snapshot,error,busy,load,save,remove};
+  const acceptReceipt=receipt=>{
+    const changed=[...(receipt?.removed_policies || []),...(receipt?.policies || []),...(receipt?.policy?[receipt.policy]:[])];
+    if(!changed.length)return;
+    if(changed.some(policy=>policy.unit_id!==unitId || !policy.policy_id || !Number.isInteger(policy.revision)))return;
+    if(value.current?.cursor!=null && receipt.cursor<value.current.cursor)return;
+    const updated=new Map((value.current?.policies || []).map(policy=>[policy.policy_id,policy]));
+    for(const policy of changed){if((updated.get(policy.policy_id)?.revision || 0)<=policy.revision)updated.set(policy.policy_id,policy);}
+    const next={...(value.current || {unit_id:unitId}),cursor:receipt.cursor,policies:[...updated.values()]};
+    reads.current++;controller.current?.abort();value.current=next;setSnapshot(next);setError('');void load();
+  };
+  return {policies:snapshot?.policies || [],catalog:snapshot?.catalog,loaded:!!snapshot,error,busy,load,save,remove,acceptReceipt};
 }
 window.useResponsePolicies=useResponsePolicies;

@@ -79,7 +79,7 @@ assert.equal(merge(rebootedLamp,{ts:9999,ism:'ON'}).ism,'OFF',
 assert.equal(merge({ts:570,ism:'OFF'},{ts:19,ism:'ON',_received_at:1001}).ism,'ON',
   'First live post-reboot state was discarded behind a retained snapshot');
 const files = ['app/src/utils/inputAttributes.js','app/src/components/Icon.jsx','app/src/avatars/registry.js','app/src/avatars/presentation.js','app/src/avatars/Avatar.jsx','app/src/avatars/CompanionAvatar.jsx','app/src/utils/color.js', 'app/src/utils/stateMachine.js', 'app/src/utils/agentMeta.js', 'app/src/utils/stateSnapshot.js',
-  'app/src/hooks/useTraining.js', 'app/src/hooks/useContinuousVelocity.js', 'app/src/components/TrainingPreview.jsx', 'app/src/components/TrainingDrawer.jsx', 'app/src/components/TeachingLibrary.jsx', 'app/src/components/TrainingRuleCard.jsx',
+  'app/src/utils/responsePolicies.js', 'app/src/hooks/useTraining.js', 'app/src/hooks/useResponsePolicies.js', 'app/src/hooks/useWorkboards.js', 'app/src/hooks/useContinuousVelocity.js', 'app/src/components/TrainingPreview.jsx', 'app/src/components/TrainingDrawer.jsx', 'app/src/components/TeachingLibrary.jsx', 'app/src/components/TrainingRuleCard.jsx',
   'app/src/components/DeviceWidgets.jsx', 'app/src/pages/fsmWidgets.jsx',
   'app/src/pages/FsmDevicePage.jsx'];
 for (const name of files) compile(name);
@@ -159,7 +159,7 @@ async function checkInteractions() {
   const ChatPanel=()=>null,BehaviorWorkspace=()=>null;
   const ui=vm.createContext({React,window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},
     document:{hidden:false,addEventListener(){},removeEventListener(){}},
-    console,setTimeout,clearTimeout,setInterval,clearInterval,crypto:{randomUUID},AbortController,ChatPanel,BehaviorWorkspace,ResponsePolicyWorkspace:()=>null,Icon:()=>null,
+    console,setTimeout,clearTimeout,setInterval,clearInterval,crypto:{randomUUID},AbortController,ChatPanel,BehaviorWorkspace,WorkboardWorkspace:()=>null,Icon:()=>null,
     sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},
     apiClient:{eventsConnected:true,devicesSynced:true,
       addEventListener(name,callback){listeners.set(name,callback);},

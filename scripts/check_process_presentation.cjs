@@ -11,6 +11,11 @@ const selection={agent_id:'go2',run_id:'response-run',step_id:'selection-step',
   public_result:{result:'ok',choice:'select',reason:'response_fixed'}};
 assert.equal(context.processRecord(selection).response_policy_id,'policy-test');
 assert.equal(context.processRecord(selection).response_policy_revision,3);
+const graphIdentity={...selection,training_graph_run_id:'graph-run',training_transition_id:'greet-step',training_graph_visit:2,
+  root_teaching_id:'root-behavior',root_revision:4,entry_node:'owner_entry'};
+for(const key of ['training_graph_run_id','training_transition_id','training_graph_visit','root_teaching_id','root_revision','entry_node'])
+  assert.equal(context.processRecord(graphIdentity)[key],graphIdentity[key],
+    'Process projection retains exact graph identities for canvas feedback');
 assert.equal(context.processFactTitle(selection),'响应选择');
 for(const [choice,label] of [['select','已选择行为'],['skip','本次不行动'],['insufficient_information','信息不足']])
   assert.equal(context.processOutcome({...selection,public_result:{result:'ok',choice}}),label);

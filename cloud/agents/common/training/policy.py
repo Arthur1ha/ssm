@@ -62,6 +62,37 @@ def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dic
             'conditions': deepcopy(step['conditions']), 'defaults': deepcopy(step['defaults'])}
 
 
+def validate_trigger_definition(trigger, catalog):
+    if trigger is None:
+        return None
+    if trigger['event_id'] == 'system.timer':
+        from cloud.agents.common.training.timers import normalize_timer
+        trigger['where'] = normalize_timer(trigger['where'])
+    event = next((item for item in catalog['events'] if item['id'] == trigger['event_id']), None)
+    if event is None:
+        raise ValueError('unknown trigger event')
+    validate_shared_trigger(trigger, catalog)
+    if event.get('params_schema'):
+        _validate_schema(event['params_schema'], trigger['where'])
+    if trigger['event_id'] == 'vision.target_presence':
+        target = trigger['where'].get('target')
+        if (not isinstance(target, str) or not target.strip() or target != target.strip()
+                or len(target) > 200 or trigger['where'].get('detected') is not True):
+            raise ValueError('target_presence_requires_target_and_detected')
+    if (trigger['event_id'] == 'vision.stranger_recognized'
+            and trigger['where'].get('recognized') is not True):
+        raise ValueError('stranger_recognized_requires_positive_observation')
+    for key, value in trigger['where'].items():
+        kind = event['fields'].get(key)
+        if (kind is None or (kind == 'boolean' and type(value) is not bool)
+                or (kind == 'string' and not isinstance(value, str))
+                or (kind == 'integer' and type(value) is not int)
+                or (kind == 'object' and not isinstance(value, dict))
+                or (kind == 'number' and (type(value) not in (int, float) or not math.isfinite(value)))):
+            raise ValueError('invalid event field')
+    return trigger
+
+
 def validate_definition(definition: dict, catalog: dict) -> dict:
     definition = Definition.model_validate(definition).model_dump()
     if len(set(definition['origins'])) != len(definition['origins']):
@@ -124,28 +155,7 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
             raise ValueError('step_source_state_unreachable: explicitly include any required preparation action')
         previous_states[field] = {edge.get('completion_state', edge['dst']) for edge in selected}
         if trigger and index == 0:
-            event = next((item for item in catalog['events'] if item['id'] == trigger['event_id']), None)
-            if event is None:
-                raise ValueError('unknown trigger event')
-            validate_shared_trigger(trigger, catalog)
-            if event.get('params_schema'):
-                _validate_schema(event['params_schema'], trigger['where'])
-            if trigger['event_id'] == 'vision.target_presence':
-                target = trigger['where'].get('target')
-                if (not isinstance(target, str) or not target.strip() or target != target.strip()
-                        or len(target) > 200 or trigger['where'].get('detected') is not True):
-                    raise ValueError('target_presence_requires_target_and_detected')
-            if (trigger['event_id'] == 'vision.stranger_recognized'
-                    and trigger['where'].get('recognized') is not True):
-                raise ValueError('stranger_recognized_requires_positive_observation')
-            for key, value in trigger['where'].items():
-                kind = event['fields'].get(key)
-                if (kind is None or (kind == 'boolean' and type(value) is not bool)
-                        or (kind == 'string' and not isinstance(value, str))
-                        or (kind == 'integer' and type(value) is not int)
-                        or (kind == 'object' and not isinstance(value, dict))
-                        or (kind == 'number' and (type(value) not in (int, float) or not math.isfinite(value)))):
-                    raise ValueError('invalid event field')
+            validate_trigger_definition(trigger, catalog)
     cooldown = definition['cooldown_s']
     limits = catalog['limits']['cooldown_s']
     if cooldown is not None and (not math.isfinite(cooldown) or not limits['minimum'] <= cooldown <= limits['maximum']):

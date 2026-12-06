@@ -123,9 +123,8 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         arguments = ({'cmd': action, **resolved['params']} if action in SPORT_COMMANDS
                      else resolved['params'])
         try:
-            from cloud.agents.common.training.graph_definition import project_transition
-            record = (project_transition(prepared['record'], trusted.training_transition_id)
-                      if trusted.training_transition_id else prepared['record'])
+            from cloud.agents.common.training.graph_definition import execution_record
+            record = execution_record(prepared, trusted)
             facts = training_step_facts(record, resolved, run_id=trusted.training_run_id or run_id,
                 phase=phase or ('result' if result is not None else 'call'),
                 result=result, observation=trusted.training_graph_event or prepared.get('observation'),
@@ -235,10 +234,11 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
 
     renewal = asyncio.create_task(heartbeat(), name='go2-teaching-lease')
     try:
+        from cloud.go2.space_context import prompt_space_context
         last_result = await run_training_workflow(
             prepared, context, run_id=run_id, snapshot=go2.state_snapshot,
             execute=execute, before_step=before_step, after_step=after_step, observe=observe,
-            refresh_observation=refresh_observation)
+            refresh_observation=refresh_observation, decision_space=prompt_space_context)
         return last_result
     except asyncio.CancelledError:
         last_result = {'result': 'unknown' if step_inflight else 'cancelled',

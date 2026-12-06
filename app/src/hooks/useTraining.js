@@ -576,7 +576,10 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     if(draft?.workspace_kind==='base')throw new Error('基础状态机由设备声明，请在独立行为中保存编排。');
     const catalog = snapshotValue.current?.catalog;
     if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');
-    if (!trainingDefinitionSteps(draft?.definition).length) throw new Error('请先连接行为的状态与动作');
+    if(draft?.definition?.graph){
+      const issues=BehaviorDraft.definitionIssues(draft.definition,catalog);
+      if(issues.length)throw new Error(issues.join('；'));
+    }else if(!trainingDefinitionSteps(draft?.definition).length)throw new Error('请先连接行为的状态与动作');
     const token = generation.current;
     // Save is the user's confirmation of this exact complete visual definition.
     const pending = proposals.find(item => item.proposal_id === draft.proposal_id && trainingProposalOpen(item));

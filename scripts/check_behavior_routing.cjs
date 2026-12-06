@@ -63,41 +63,27 @@ const base={kind:'base',dirty:false,materials:[],nodes:[
     {id:'neighbour',source:'standing',target:'sitting',definition:B.definitionFor([B.stepFor(catalog.transitions[1])])}],
   links:[{id:'stationary',source:'moving',target:'standing',label:'设备确认停稳',readOnly:true}]};
 const changed=B.copy(move);changed.steps[0].defaults.distance_m=2;
-let edited=context.behaviorBoardUpdateDefinition(base,'movement',changed,tools);
-assert.equal(edited.kind,'base','Editing a base relationship stays on the base board');
-assert.deepEqual(clone(edited.nodes),clone(base.nodes),'A parameter edit preserves every state and position');
-assert.deepEqual(clone(edited.edges.map(edge=>edge.id)),clone(base.edges.map(edge=>edge.id)),'A parameter edit preserves all edge identities');
-assert.equal(edited.edges[1],base.edges[1],'Unrelated controls remain untouched');
-assert.equal(edited.edges[0].target,'moving','A movement parameter edit retains the real motion endpoint');
-assert.equal(edited.edges[0].completionTarget,'standing','Teaching completion still waits for the stable state');
-assert.equal(edited.edges[0].editing,true);
-assert.equal(edited.edges[0].definition.steps[0].defaults.distance_m,2);
-const triggered=B.copy(changed);triggered.trigger={event_id:'vision.target_presence',where:{target:'红杯子'}};
-const withEvent=context.behaviorBoardUpdateDefinition(edited,'movement',triggered,tools);
-assert.deepEqual(clone(withEvent.nodes),clone(edited.nodes),'Changing event parameters must not rebuild the state machine');
-assert.deepEqual(clone(withEvent.edges.map(edge=>[edge.id,edge.source,edge.target])),clone(edited.edges.map(edge=>[edge.id,edge.source,edge.target])));
-const appended=B.copy(triggered);appended.steps.push(B.stepFor(catalog.transitions[1]));
-edited=context.behaviorBoardUpdateDefinition(withEvent,'movement',appended,tools);
-assert.equal(edited.nodes.length,base.nodes.length,'Structural edits reuse states already visible on the board');
-assert.equal(edited.edges[0].target,'sitting','Only the edited relationship follows the new final state');
-assert.equal(edited.edges[1],base.edges[1],'Adding a step preserves the neighbouring relationship');
-const more=B.copy(appended);more.steps.push(B.stepFor(catalog.transitions[2]));
-edited=context.behaviorBoardUpdateDefinition(edited,'movement',more,tools);
-assert.equal(edited.nodes.length,base.nodes.length+1,'Only a genuinely missing state is added locally');
-assert.equal(edited.nodes.at(-1).value,'lying');
-edited=context.behaviorBoardUpdateDefinition(edited,'movement',triggered,tools);
-assert.equal(edited.nodes.length,base.nodes.length,'Removing a step removes only its now-unreferenced locally added state');
-assert(edited.nodes.some(node=>node.id==='sitting'),'An original board state is never deleted by a local edit');
+assert.equal(context.behaviorBoardUpdateDefinition(base,'movement',changed,tools),base,
+  'The definition editor cannot rewrite the Card-derived base topology');
 const saved={...base,kind:'saved',edges:[{...base.edges[0],id:'saved_edge',target:'standing',teaching_id:'existing'}]};
 const savedEdit=context.behaviorBoardUpdateDefinition(saved,'saved_edge',changed,tools);
 assert.equal(savedEdit.edges[0].id,'saved_edge');
 assert.equal(savedEdit.edges[0].teaching_id,'existing');
 assert.deepEqual(clone(savedEdit.nodes),clone(saved.nodes),'Editing an opened teaching preserves existing state objects and positions');
+assert.equal(savedEdit.edges[0].definition.steps[0].defaults.distance_m,2);
+const triggered=B.copy(changed);triggered.trigger={event_id:'vision.target_presence',where:{target:'红杯子',detected:true}};
+const withEvent=context.behaviorBoardUpdateDefinition(savedEdit,'saved_edge',triggered,tools);
+assert.deepEqual(clone(withEvent.nodes),clone(savedEdit.nodes),'Changing a behavior event preserves existing states and positions');
+assert.deepEqual(clone(withEvent.edges[0].definition.trigger),triggered.trigger);
+const appended=B.copy(triggered);appended.steps.push(B.stepFor(catalog.transitions[1]));
+const extended=context.behaviorBoardUpdateDefinition(withEvent,'saved_edge',appended,tools);
+assert.equal(extended.edges[0].target,'sitting','An independent behavior follows its new final state');
+assert.equal(extended.nodes.length,saved.nodes.length,'Independent edits reuse compatible existing states');
 const linkCache={},linkLayout=layout(base,{},linkCache),returnLine=linkLayout.find(edge=>edge.id==='stationary');
 assert(returnLine?.isLink && returnLine.paths.length===1,'A passive state return has one direct connection');
 assert.equal(returnLine.width,0,'Passive state returns have no event card');
 assert(!linkCache.cards.has('stationary'),'Feedback never reserves an editable or measured event card');
-console.log('PASS: inline parameter/event/step edits retain board identity and neighbours; passive returns have no cards.');
+console.log('PASS: protected base topology, independent behavior parameter/event/step edits, and passive returns without cards.');
 
 const reversed={nodes:[{id:'left',x:100,y:200},{id:'right',x:700,y:200}],
   edges:[{id:'reverse',source:'right',target:'left',position:{x:300,y:300}}]};
@@ -119,10 +105,12 @@ const forcedCache={};layout({...reversed,edges:[{...reversed.edges[0],inputSide:
 assert(totalLength(reversedCache)<totalLength(forcedCache),'The selected reversed ports avoid the old unnecessary detour');
 const swapped=clone(reversed);swapped.nodes.reverse();swapped.nodes.find(node=>node.id==='left').x=900;
 const stableSides=layout(swapped,reversedSizes,reversedCache)[0];
-assert.equal(stableSides.inputSide,'right','Dragging a node does not spontaneously flip card roles');
-assert.equal(stableSides.outputSide,'left');
+assert.equal(stableSides.outputSide,'top','Dragging a state releases the old left output for a nearer side');
+assert.deepEqual(clone(reversedCache.routes.get('reverse:0').points.at(-1)),clone(stableSides.input),
+  'Changing physical sides preserves the logical input role');
 const reorganized=layout(swapped,reversedSizes,{})[0];
-assert.equal(reorganized.inputSide,'left','A fresh explicit arrangement can select the newly shorter direction');
+assert.deepEqual([reorganized.inputSide,reorganized.outputSide],[stableSides.inputSide,stableSides.outputSide],
+  'Dragged and fresh automatic geometry select the same nearby ports');
 const reopened=layout({...swapped,edges:[{...swapped.edges[0],inputSide:'right',outputSide:'left'}]},reversedSizes,{})[0];
 assert.equal(reopened.inputSide,'right','Saved card-side preferences take precedence when reopening');
 assert.equal(reopened.outputSide,'left');
@@ -137,6 +125,42 @@ assert.equal(context.behaviorBoardEventConnection(incoming,{id:'bad',side:'left'
   'A physical side alone cannot reverse the logical source and target');
 console.log('PASS: shorter right-in/left-out routes, directional arrow endpoints, cached/restored sides and role-based connections.');
 
+const straightGraph={kind:'draft',nodes:[{id:'start',x:100,y:200},{id:'end',x:700,y:200}],
+  edges:[{id:'straight',source:'start',target:'end'}]};
+const straightCache={},straightSize={straight:{width:200,height:42}};
+const straight=layout(straightGraph,straightSize,straightCache)[0];
+assert(straight.routePoints.every(point=>point.y===200),
+  'A newly connected horizontal state pair puts its action and both arrows on the state row');
+const verticalGraph={...straightGraph,nodes:[{id:'start',x:100,y:100},{id:'end',x:100,y:600}]};
+const vertical=layout(verticalGraph,straightSize,{})[0];
+assert.equal(vertical.inputSide,'top');assert.equal(vertical.outputSide,'bottom');
+assert(vertical.routePoints.every(point=>point.x===100),'Vertical state pairs use vertical action ports without side detours');
+const hint={...straightGraph.edges[0],sourcePort:'right',targetPort:'left',inputSide:'left',outputSide:'right',position:{x:300,y:179}};
+const released=context.behaviorBoardReleasePorts(hint);
+assert.equal(released.sourcePort,undefined);assert.equal(released.inputSide,undefined);
+assert.deepEqual(clone(hint.position),clone(released.position),'Releasing automatic port hints never moves an action');
+const manual={...hint,sourceAnchor:{x:.25,y:0},manualEndpoints:true};
+assert.equal(context.behaviorBoardReleasePorts(manual),manual,'Hand-selected perimeter attachments and action sides remain fixed');
+const returned=layout({...straightGraph,edges:[released],nodes:verticalGraph.nodes},straightSize,straightCache)[0];
+assert.equal(returned.outputSide,'bottom','A previously horizontal action can rotate its automatic output after dragging');
+const obstacleGraph={...straightGraph,nodes:[...straightGraph.nodes,{id:'obstacle',x:250,y:200}],
+  edges:[{...hint,position:{x:400,y:179}}]};
+const obstacleCache={};layout(obstacleGraph,straightSize,obstacleCache);
+assert(obstacleCache.routes.get('straight:0').points.some(point=>point.y!==200));
+const cleared={...obstacleGraph,nodes:obstacleGraph.nodes.map(node=>node.id==='obstacle'?{...node,y:700}:node)};
+layout(cleared,straightSize,obstacleCache);
+assert(obstacleCache.routes.get('straight:0').points.every(point=>point.y===200),
+  'Moving an obstacle away shortens an old detour even when neither endpoint changed');
+const layoutGraph={nodes:[{id:'a',field:'phase',value:'waiting',x:0,y:0},{id:'b',field:'phase',value:'done',x:0,y:0}],
+  edges:[{id:'next',source:'a',target:'b'}]};
+const completeLayout={nodes:clone(layoutGraph.nodes),edges:[{id:'next',position:{x:200,y:200}}]};
+assert(context.behaviorBoardHasLayout(layoutGraph,completeLayout));
+assert(!context.behaviorBoardHasLayout({...layoutGraph,nodes:[...layoutGraph.nodes,{id:'c',field:'phase',value:'new'}]},completeLayout),
+  'A natural-language revision adding states cannot reuse a partial previous layout');
+assert(!context.behaviorBoardHasLayout({...layoutGraph,edges:[...layoutGraph.edges,{id:'branch',source:'a',target:'b'}]},completeLayout),
+  'A natural-language revision adding transitions reserves space for the new action cards');
+console.log('PASS: straight new transitions, vertical ports, released automatic hints, preserved manual anchors, shortened old detours and complete-layout detection.');
+
 const shared={nodes:[{id:'off',field:'ism',value:'OFF',x:900,y:110},{id:'on',field:'ism',value:'ON',x:900,y:310},{id:'blink',field:'ism',value:'BLINKING',x:900,y:510}],
   edges:[{id:'steady',sources:['off','on','blink'],source:'off',target:'on',position:{x:160,y:288},inputSide:'left',outputSide:'right',targetPort:'left'}]};
 const sharedLayout=layout(shared,{steady:{width:550,height:42}},{});
@@ -146,9 +170,9 @@ assert(!sharedLayout[0].blocked,'Grouped sources must have complete routes.');
 const sharedEdit=context.behaviorBoardUpdateDefinition({...shared,kind:'base',materials:[]},'steady',
   {steps:[{transition_ids:['on_steady']}]},{B:{copy:clone,stepEdges:()=>[{state_field:'ism',src:'ON'}],stepEnd:()=>({field:'ism',value:'ON'})},
   catalog:{},card:{},uid:()=>{throw new Error('No invented nodes');}});
-assert.equal(sharedEdit.edges[0].source,'on','Teaching edits choose their exact declared source.');
-assert.equal(sharedEdit.edges[0].sources,undefined);
-assert.deepEqual(clone(sharedEdit.edges[0].controlOriginal.sources),['off','on','blink']);
+assert.equal(sharedEdit.edges[0].source,'off');
+assert.deepEqual(clone(sharedEdit.edges[0].sources),['off','on','blink'],
+  'Base controls keep all Card-declared source alternatives');
 
 
 (async()=>{
@@ -175,10 +199,12 @@ assert.deepEqual(clone(sharedEdit.edges[0].controlOriginal.sources),['off','on',
   for(let index=0;index<boxes.length;index++)for(const other of boxes.slice(index+1))
     assert(!intersects(boxes[index],other),`Arrangement reserves node and label space: ${boxes[index].id}/${other.id}`);
   const byId=Object.fromEntries(routes.map(edge=>[edge.id,edge]));
-  assert.notEqual(byId.forward.sourcePort,byId.reverse.targetPort,'Reciprocal transitions use different sides at their shared endpoint');
+  assert.notDeepEqual([byId.forward.sourcePort,byId.forward.sourceOffset],
+    [byId.reverse.targetPort,byId.reverse.targetOffset],
+    'Reciprocal transitions use distinct connection points at their shared endpoint');
   const siblings=routes.filter(edge=>['forward','parallel','branching'].includes(edge.id));
-  assert.equal(new Set(siblings.map(edge=>edge.sourcePort+':'+edge.sourceOffset)).size,siblings.length,
-    'Multiple outgoing transitions receive distinct connection slots');
+  assert.equal(new Set(siblings.map(edge=>JSON.stringify(edge.paths))).size,siblings.length,
+    'Multiple outgoing transitions remain visually distinct even when sharing a state port');
   assert.equal(new Set(siblings.map(edge=>edge.x+':'+edge.y)).size,siblings.length,'Outgoing labels occupy distinct layers');
   const loop=byId.loop,node=arranged.graph.nodes.find(node=>node.id==='start');
   assert.notEqual(loop.sourcePort+':'+loop.sourceOffset,loop.targetPort+':'+loop.targetOffset,'A self loop has separate entry and exit slots');
@@ -220,7 +246,7 @@ assert.deepEqual(clone(sharedEdit.edges[0].controlOriginal.sources),['off','on',
   assert.equal(groupedPaths[0].sourceBranches.length,3,'ELK retains every legacy grouped input');
   assert.equal(groupedPaths[0].paths.length,4,'ELK renders each grouped input and the real output');
   assert(!groupedPaths[0].blocked,'Legacy grouped routing remains complete after arrangement');
-  console.log('PASS: ELK grid alignment, reserved label/node space, reciprocal sides, outgoing slots, perimeter loops and orthogonal paths.');
+  console.log('PASS: ELK grid alignment, reserved label/node space, reciprocal endpoints, distinct outgoing routes, perimeter loops and orthogonal paths.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 

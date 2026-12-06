@@ -8,6 +8,8 @@ from pydantic import ValidationError
 
 from cloud.agents.common.training import service, store, tools
 from cloud.agents.common.training.catalog import catalog_for
+from cloud.agents.common.training.models import DraftResponseDefinition
+from cloud.agents.common.training.responses.models import ResponseDefinition
 from cloud.esp32.capability_chain_checks import card as lamp_card
 
 
@@ -65,6 +67,30 @@ def test_model_schema_has_no_legacy_execution_switches():
             tools.ProposeTraining.model_validate({'unit_id': 'lamp', 'behaviors': [{
                 'key': 'new', 'operation': 'create', 'expected_revision': 0, 'name': 'new',
                 'definition': {'steps': [{'transition_ids': ['one']}], field: value}}]})
+
+
+@pytest.mark.parametrize('mode,count,instructions,situation,code', [
+    ('fixed', 1, '', '', None),
+    ('conditions', 2, '', '', None),
+    ('agent', 1, '有人休息时暂不行动', '适合互动时', None),
+    ('fixed', 1, '', '适合互动时', 'semantic_preferences_require_agent_mode'),
+    ('conditions', 1, '有人休息时暂不行动', '', 'semantic_preferences_require_agent_mode'),
+    ('fixed', 2, '', '', 'fixed_response_requires_one_candidate'),
+])
+def test_draft_and_resolved_policy_share_selection_contract(mode, count, instructions, situation, code):
+    definition = {'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}},
+                  'mode': mode, 'instructions': instructions}
+    for model, reference in (
+            (DraftResponseDefinition, lambda i: {'behavior_key': f'behavior-{i}'}),
+            (ResponseDefinition, lambda i: {'teaching_id': f'behavior-{i}', 'revision': 1})):
+        value = {**definition, 'candidates': [{**reference(i), 'situation': situation} for i in range(count)]}
+        if code is None:
+            assert model.model_validate(value).mode == mode
+        else:
+            with pytest.raises(ValidationError) as error:
+                model.model_validate(value)
+            issue, = error.value.errors(include_input=False, include_url=False, include_context=False)
+            assert issue['type'] == code and issue['loc'] == ('mode',)
 
 
 @pytest.mark.asyncio
@@ -260,6 +286,58 @@ def test_schema_repair_can_fix_invalid_guard_field_without_dropping_valid_identi
     condition['value'] = False
     with pytest.raises(ValueError, match='training_guard_removed_on_retry'):
         tools._preserve_event_request(repaired, [attempt], env.catalog)
+
+
+@pytest.mark.asyncio
+async def test_conflicting_mode_is_repairable_without_discarding_preferences(teaching_api):
+    env = teaching_api
+    original = {**env.request(), 'policies': [policy({
+        'behavior_key': 'purple', 'situation': '适合阅读时才选择'}, mode='fixed')]}
+    rule = original['policies'][0]
+    rule['desired_status'] = 'disabled'
+    rule['definition']['instructions'] = '有人休息时暂不行动'
+    with pytest.raises(ValidationError) as error:
+        await tools.propose_training(original, {}, env.api)
+    assert env.requests == []  # Reject before reading or posting to the API.
+    attempt = {'tool': 'propose_training', 'params': original, 'result': {
+        'execution_phase': 'validation', 'dispatched': False,
+        'validation_errors': error.value.errors(include_input=False, include_context=False, include_url=False)}}
+    assert attempt['result']['validation_errors'][0]['loc'] == ('policies', 0, 'definition', 'mode')
+    repaired = deepcopy(original)
+    repaired['policies'][0]['definition']['mode'] = 'agent'
+    for field in ('instructions', 'situation', 'trigger', 'status'):
+        changed = deepcopy(repaired)
+        rule = changed['policies'][0]
+        if field == 'instructions':
+            rule['definition']['instructions'] = ''
+        elif field == 'situation':
+            rule['definition']['candidates'][0]['situation'] = ''
+        elif field == 'trigger':
+            rule['definition']['trigger']['where']['detected'] = False
+        else:
+            rule['desired_status'] = 'enabled'
+        with pytest.raises(ValueError, match='(response_(preferences|status)|event_trigger)_changed_on_retry'):
+            tools._preserve_event_request(changed, [attempt], env.catalog)
+    # Rejected intermediate repairs cannot become new constraints.
+    result = await tools.propose_training(repaired, {'proposal_attempts': [
+        attempt, {'tool': 'propose_training', 'params': changed}]}, env.api)
+    after = result['policies'][0]['after']
+    assert after['definition']['mode'] == 'agent' and after['desired_status'] == 'disabled'
+    assert after['definition']['instructions'] == '有人休息时暂不行动'
+    assert after['definition']['candidates'][0]['situation'] == '适合阅读时才选择'
+    assert [method for method, _, _ in env.requests].count('POST') == 1
+    assert store.list_records(env.unit_id, space_id='main') == []
+
+
+def test_valid_response_mode_is_still_preserved_on_retry(teaching_api):
+    env = teaching_api
+    original = {**env.request(), 'policies': [policy({'behavior_key': 'purple'})]}
+    attempt = {'tool': 'propose_training', 'params': original, 'result': {
+        'execution_phase': 'validation', 'validation_errors': []}}
+    changed = deepcopy(original)
+    changed['policies'][0]['definition']['mode'] = 'agent'
+    with pytest.raises(ValueError, match='response_mode_changed_on_retry'):
+        tools._preserve_event_request(changed, [attempt], env.catalog)
 
 
 @pytest.mark.asyncio

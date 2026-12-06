@@ -299,7 +299,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             return {**result, 'final': True}
         if name == 'select_event_response' and response_turn and response_turn['matched']:
             from cloud.agents.common.training.responses.runtime import (
-                claim_choice, commit_choice, publish_decision, response_run_id,
+                claim_choice, commit_choice, publish_decision, response_run_id, chosen_intent,
             )
             from cloud.agents.go2.workflows.free_explore import select_response
             from cloud.go2.space_context import prompt_space_context
@@ -318,12 +318,12 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             if not peer_turn_available():
                 return {'result': 'cancelled', 'error': 'peer_context_superseded', 'final': True}
             publish_decision('go2', occurrence, policy, decision)
-            intent = next((item for item in response_turn['candidates']
-                           if item['teaching_id'] == decision.get('teaching_id')), None)
+            intent = chosen_intent(response_turn['candidates'], decision)
             if decision['choice'] != 'select' or intent is None:
                 return {'result': 'ok', 'response_decision': decision, 'final': True}
             trusted = replace(context, response_policy_id=policy['policy_id'],
-                              response_policy_revision=policy['revision'], trigger_event=occurrence)
+                              response_policy_revision=policy['revision'], trigger_event=occurrence,
+                              response_entry_node=intent.get('entry_node'))
             try:
                 prepared = await prepare_training_application({'unit_id': 'go2',
                     'teaching_id': intent['teaching_id'], 'revision': intent['revision'],

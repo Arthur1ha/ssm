@@ -40,7 +40,7 @@ async def _call(callback, *args):
 async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                                 run_id: str, snapshot, execute,
                                 before_step=None, after_step=None, observe=None,
-                                refresh_observation=None) -> dict:
+                                refresh_observation=None, decision_space=None) -> dict:
     """Run one confirmed behavior, including a one-step behavior, identically.
 
     ``execute`` receives an already-resolved action, parameters, trusted step
@@ -58,7 +58,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             context.response_policy_id is None or context.response_policy_revision is None):
         return {'result': 'blocked', 'error': 'response_policy_required'}
     if (prepared.get('response_policy_id') != context.response_policy_id
-            or prepared.get('response_policy_revision') != context.response_policy_revision):
+            or prepared.get('response_policy_revision') != context.response_policy_revision
+            or prepared.get('response_entry_node') != context.response_entry_node):
         return {'result': 'blocked', 'error': 'response_authorization_invalid'}
     if any(isinstance(occurrence, dict) and occurrence.get('simulation') is True
            for occurrence in (prepared.get('trigger_event'), context.trigger_event)):
@@ -67,7 +68,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
         from cloud.agents.common.training.graph_runtime import run_behavior_graph
         return await run_behavior_graph(prepared, context, run_id=run_id, snapshot=snapshot,
             ordered=run_training_workflow, execute=execute, before_step=before_step,
-            after_step=after_step, observe=observe, refresh_observation=refresh_observation)
+            after_step=after_step, observe=observe, refresh_observation=refresh_observation,
+            decision_space=decision_space)
     from cloud.agents.common.training.catalog import catalog_for, capability_matches
     from cloud.agents.common.training.events import (
         effective_action_params, event_cause, repeated_event_effect, training_event_scope,
@@ -154,6 +156,9 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             catalog = catalog_for(card)
             if not capability_matches(record, catalog):
                 raise ValueError('capability_changed')
+            if execution.training_ancestors:
+                lineage_records = await invoke_blocking(store.list_records, unit_id, space_id=execution.space_id)
+                service.validate_training_ancestors(execution, record, catalog, lineage_records)
             if response_trigger:
                 def recheck_response():
                     with store.partition_lock(unit_id, space_id=execution.space_id) as data:
@@ -164,8 +169,9 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             current = await _call(snapshot)
             if response_trigger and not action_started and not execution.training_graph_started:
                 from cloud.agents.common.training.policy import evaluate_conditions
-                candidate = next(row for row in policy['definition']['candidates']
-                                 if row['teaching_id'] == reference)
+                root = service.validate_training_ancestors(execution, record, catalog, records)
+                from cloud.agents.common.training.responses.validation import selected_candidate
+                candidate = selected_candidate(policy, root['teaching_id'], execution.response_entry_node)
                 reasons = evaluate_conditions(candidate['conditions'],
                     {'state': current, 'state_fresh': True, 'requester': execution.requester},
                     now=time.time())

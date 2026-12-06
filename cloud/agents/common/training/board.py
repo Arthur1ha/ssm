@@ -43,6 +43,8 @@ def validate_draft(value, card, *, actor='admin'):
     # A visual definition is complete before it can enter a proposal or run.
     if is_graph(draft['definition']):
         for edge in draft['definition']['graph']['transitions']:
+            if edge.get('behavior') is not None:
+                continue
             projected = project_transition({'definition': draft['definition']}, edge['id'])
             for index in range(len(projected['definition']['steps'])):
                 step_parameters(projected, catalog, index)

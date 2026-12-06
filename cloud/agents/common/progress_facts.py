@@ -39,6 +39,7 @@ _ID_FIELDS = ("event_id", "source_event_id", "trace_id", "run_id", "parent_run_i
               "observation_event_id", "observation_id", "transition_id", "device_epoch",
               "frame_id", "teaching_id", "training_ref", "activity_id", "question_id", "game_instance_id",
               "training_graph_run_id", "training_transition_id",
+              "entry_node",
               "response_policy_id", "response_policy_revision")
 _RESULT_FIELDS = {
     "action": {"ism_state", "confirmation", "device_connected", "execution_phase",
@@ -54,11 +55,13 @@ _RESULT_FIELDS = {
                  "step_index", "step_number", "step_count", "total_steps", "training_run_finished",
                  "training_graph_run_id", "training_transition_id", "training_graph_visit",
                  "behavior_graph_waiting", "behavior_graph_finished", "node_id",
+                 "root_teaching_id", "root_revision",
+                 "entry_node",
                  "saved", "loaded", "skipped", "goal_state", "response_policy_id", "response_policy_revision"},
     "decision": {"choice", "teaching_id", "revision", "response_policy_id", "response_policy_revision",
-                 "replayed", "simulation", "executed"},
+                 "entry_node", "replayed", "simulation", "executed"},
     "response_selection": {"choice", "teaching_id", "revision", "response_policy_id",
-                           "response_policy_revision", "replayed"},
+                           "response_policy_revision", "entry_node", "replayed"},
     "training_proposal": {"teaching_id", "training_ref", "revision", "name", "saved", "loaded"},
     "search": {"found", "frame_id", "as_of", "candidate", "stop_confirmed", "verified"},
 }
@@ -103,6 +106,11 @@ def public_tool_result(value: object, *, result_kind="action", depth=0) -> dict:
     failed = value.get("result") in {"error", "partial", "blocked", "rejected", "timeout", "unknown"}
     result = {key: _scalar(value[key], 8192 if key == "message" and failed else 400) for key in fields if key in value
               and isinstance(value[key], (str, bool, int, float))}
+    if result_kind == 'training' and isinstance(value.get('behavior_path'), list):
+        result['behavior_path'] = [{key: _scalar(frame[key], 128) for key in
+            ('teaching_id', 'revision', 'node_id', 'transition_id') if key in frame
+            and isinstance(frame[key], (str, int)) and not isinstance(frame[key], bool)}
+            for frame in value['behavior_path'][:17] if isinstance(frame, dict)]
     # Activity success is only the outer lifecycle result. Member failures stay visible.
     for key in ("members", "member_results", "join_results", "stop_results"):
         members = value.get(key)
@@ -248,14 +256,14 @@ def public_process_facts(value: dict) -> dict:
     from cloud.esp32.tool_registry import LAMP_SKILLS
 
     result = {}
-    for key in (*_ID_FIELDS, "skill_id", "tool", "action", "requested_text", "result_state",
+    for key in (*_ID_FIELDS, "root_teaching_id", "skill_id", "tool", "action", "requested_text", "result_state",
                 "fact_kind", "result_kind", "status", "capability_name", "reason", "name",
                 "observation_summary", "media_ref", "stage", "reply_kind", "reply_source", "question", "context_scope"):
         item = value.get(key)
         if isinstance(item, str) and item:
             result[key] = canonical_capability(item[:120]) if key in {"action", "tool"} else item[:400]
     for key in ("sequence", "model_turn", "ts", "as_of", "version", "revision",
-                "training_revision", "training_graph_visit", "step_number", "step_index", "completed_count", "failed_count", "goal_revision", "frame_id"):
+                "training_revision", "root_revision", "training_graph_visit", "step_number", "step_index", "completed_count", "failed_count", "goal_revision", "frame_id"):
         item = value.get(key)
         if type(item) in (int, float) and math.isfinite(item):
             result[key] = item

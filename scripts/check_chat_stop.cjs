@@ -33,7 +33,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       await page.addStyleTag({content:':root{--font-sans:PresentationCJK,sans-serif;--font-mono:PresentationCJK,monospace}input,button{font-family:inherit}'});
     }
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
-      'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
+      'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','utils/responsePolicies.js','hooks/useTraining.js','hooks/useResponsePolicies.js','hooks/useWorkboards.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
       'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
@@ -51,7 +51,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           companionPresentation.finishRequest(_unit, runId, result); resolve(result);
         }; finishCommands.set(runId,window.finishCommand); });
       }};
-      window.ResponsePolicyWorkspace = () => null;
+      window.WorkboardWorkspace = () => null;
       window.BehaviorWorkspace = props => {
         window.__workspaceSource=props.record || props.proposal;
         return React.createElement('div', {style:{height:120}}, '设备状态');

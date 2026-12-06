@@ -8,7 +8,7 @@ from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.common.training.events import validate_trigger_event
 from cloud.agents.common.training.responses.models import DeletePolicy, ResponsePolicy, SavePolicy
 from cloud.agents.common.training.responses.validation import (
-    ResponsePolicyError, match_policy, resolve_policy_references, triggers_overlap, validate_policy_definition,
+    ResponsePolicyError, match_policy, resolve_policy_references, selected_candidate, triggers_overlap, validate_policy_definition,
 )
 
 
@@ -41,58 +41,84 @@ def _publish(policy, cursor):
                    policy_id=policy['policy_id'], revision=policy['revision'], cursor=cursor)
 
 
-def save(request, session):
-    training._session(session, admin=True)
-    args = SavePolicy.model_validate(request).model_dump()
-    card = training._target(args['unit_id'], session['space_id'])
-    catalog = catalog_for(card)
+def validate_conflicts(policy, data):
+    """Check one enabled policy against the final set in a transaction."""
+    if policy['desired_status'] != 'enabled':
+        return
+    found = [row['policy_id'] for row in data['response_policies'].values()
+             if row['policy_id'] != policy['policy_id'] and row['desired_status'] == 'enabled'
+             and triggers_overlap(row['definition']['trigger'], policy['definition']['trigger'])]
+    if found:
+        raise ResponsePolicyError('response_policy_conflict', 409, details=found)
+
+
+def save_locked(args, data, catalog, *, check_conflicts=True):
+    """Stage normalized SavePolicy fields under the caller's partition lock.
+
+    Authentication and request parsing belong to the outer service. No writes
+    or notifications escape the transaction owned by that caller.
+    """
+    if args['unit_id'] != data['unit_id'] or args['unit_id'] != catalog['unit_id']:
+        raise ResponsePolicyError('response_policy_partition_mismatch', 422)
     if args['capability_hash'] != catalog['hash']:
         raise ResponsePolicyError('capability_changed', 409)
     policy_id = args['policy_id'] or 'rsp_' + uuid4().hex
+    current = data['response_policies'].get(policy_id)
+    _check_version(current, args['expected_revision'])
+    if current is None and len(data['response_policies']) >= 500:
+        raise ResponsePolicyError('response_policy_limit', 409)
+    definition = resolve_policy_references({**args, 'space_id': data['space_id']},
+                                          data['records'])['definition']
+    if args['desired_status'] == 'enabled':
+        definition = validate_policy_definition(definition, data['records'], catalog)
+        if definition['trigger']['event_id'] == 'system.timer':
+            from cloud.agents.common.training.timers import timer_due
+            due = timer_due({'definition': definition, 'updated_at': time.time()})
+            if definition['trigger']['where']['kind'] == 'once' and due is None:
+                raise ResponsePolicyError('timer_time_must_be_future')
+        if check_conflicts:
+            validate_conflicts({'policy_id': policy_id, 'desired_status': args['desired_status'],
+                                'definition': definition}, data)
+    now = time.time()
+    return _commit(data, {
+        'policy_id': policy_id, 'unit_id': args['unit_id'], 'space_id': data['space_id'],
+        'revision': args['expected_revision'] + 1, 'name': args['name'], 'definition': definition,
+        'desired_status': args['desired_status'], 'capability_hash': catalog['hash'],
+        'created_at': current['created_at'] if current else now, 'updated_at': now,
+    }, current)
+
+
+def save(request, session):
+    training._session(session, admin=True)
+    args = SavePolicy.model_validate(request).model_dump()
+    catalog = catalog_for(training._target(args['unit_id'], session['space_id']))
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
-        current = data['response_policies'].get(policy_id)
-        _check_version(current, args['expected_revision'])
-        if current is None and len(data['response_policies']) >= 500:
-            raise ResponsePolicyError('response_policy_limit', 409)
-        definition = resolve_policy_references({**args, 'space_id': session['space_id']},
-                                              data['records'])['definition']
-        if args['desired_status'] == 'enabled':
-            definition = validate_policy_definition(definition, data['records'], catalog)
-            if definition['trigger']['event_id'] == 'system.timer':
-                from cloud.agents.common.training.timers import timer_due
-                due = timer_due({'definition': definition, 'updated_at': time.time()})
-                if definition['trigger']['where']['kind'] == 'once' and due is None:
-                    raise ResponsePolicyError('timer_time_must_be_future')
-            found = [row['policy_id'] for row in data['response_policies'].values()
-                     if row['policy_id'] != policy_id and row['desired_status'] == 'enabled'
-                     and triggers_overlap(row['definition']['trigger'], definition['trigger'])]
-            if found:
-                raise ResponsePolicyError('response_policy_conflict', 409, details=found)
-        now = time.time()
-        saved = _commit(data, {
-            'policy_id': policy_id, 'unit_id': args['unit_id'], 'space_id': session['space_id'],
-            'revision': args['expected_revision'] + 1, 'name': args['name'], 'definition': definition,
-            'desired_status': args['desired_status'], 'capability_hash': catalog['hash'],
-            'created_at': current['created_at'] if current else now, 'updated_at': now,
-        }, current)
+        saved = save_locked(args, data, catalog)
         cursor = data['cursor']
     _publish(saved, cursor)
     return {'policy': saved, 'saved': True, 'cursor': cursor}
+
+
+def remove_locked(policy_id, args, data, catalog):
+    """Stage revocation and history in an authenticated caller's transaction."""
+    if args['unit_id'] != data['unit_id'] or args['unit_id'] != catalog['unit_id']:
+        raise ResponsePolicyError('response_policy_partition_mismatch', 422)
+    if args['capability_hash'] != catalog['hash']:
+        raise ResponsePolicyError('capability_changed', 409)
+    current = data['response_policies'].get(policy_id)
+    if current is None:
+        raise ResponsePolicyError('response_policy_not_found', 404)
+    _check_version(current, args['expected_revision'])
+    return _commit(data, {**current, 'revision': current['revision'] + 1,
+                          'desired_status': 'removed', 'updated_at': time.time()}, current)
 
 
 def remove(policy_id, request, session):
     training._session(session, admin=True)
     args = DeletePolicy.model_validate(request).model_dump()
     catalog = catalog_for(training._target(args['unit_id'], session['space_id']))
-    if args['capability_hash'] != catalog['hash']:
-        raise ResponsePolicyError('capability_changed', 409)
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
-        current = data['response_policies'].get(policy_id)
-        if current is None:
-            raise ResponsePolicyError('response_policy_not_found', 404)
-        _check_version(current, args['expected_revision'])
-        saved = _commit(data, {**current, 'revision': current['revision'] + 1,
-                              'desired_status': 'removed', 'updated_at': time.time()}, current)
+        saved = remove_locked(policy_id, args, data, catalog)
         cursor = data['cursor']
     _publish(saved, cursor)
     return {'policy': saved, 'saved': True, 'cursor': cursor}
@@ -121,7 +147,7 @@ def snapshot(unit_id, session):
 
 
 def validate_admission(policy_id, policy_revision, teaching_id, teaching_revision,
-                       event, catalog, policies, records, *, now, require_fresh=True):
+                       event, catalog, policies, records, *, now, require_fresh=True, entry_node=None):
     """Pure execution-boundary check against the caller's locked partition.
 
     The source occurrence is checked when admitted; subsequent steps retain
@@ -138,10 +164,7 @@ def validate_admission(policy_id, policy_revision, teaching_id, teaching_revisio
         raise ResponsePolicyError('response_policy_revision_changed', 409)
     if policy['capability_hash'] != catalog['hash']:
         raise ResponsePolicyError('capability_changed', 409)
-    candidate = next((row for row in policy['definition']['candidates']
-                      if row['teaching_id'] == teaching_id), None)
-    if candidate is None:
-        raise ResponsePolicyError('response_candidate_not_selected', 409)
+    candidate = selected_candidate(policy, teaching_id, entry_node)
     record = indexed_records.get(teaching_id)
     if not record or record['space_id'] != policy['space_id']:
         raise ResponsePolicyError('candidate_unavailable', 409)

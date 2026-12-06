@@ -42,6 +42,14 @@ class BehaviorState(TypedDict, total=False):
     receipts: list[dict]
     epoch: str | None
     wait_since: float
+    decision: dict
+    frames: list[dict]
+    root_reference: str
+    root_revision: int
+    entry_node: str
+    entry_event_id: str | None
+    returning: bool
+    composite_exit: str | None
 
 
 def _config(thread_id):
@@ -93,6 +101,14 @@ def _current(state, snapshot):
         if (record is None or record['desired_status'] != 'enabled'
                 or record['revision'] != state['revision']):
             return False
+    for frame in state.get('frames', []):
+        if frame['prepared'].get('transient'):
+            continue
+        parent = next((row for row in store.list_records(state['unit_id'], space_id=ctx['space_id'])
+                       if row['teaching_id'] == frame['reference']), None)
+        if (parent is None or parent['desired_status'] != 'enabled'
+                or parent['revision'] != frame['revision']):
+            return False
     if ctx.get('response_policy_id'):
         from cloud.agents.common.training.responses.service import list_policies
         policy = next((row for row in list_policies(state['unit_id'], ctx['space_id'])
@@ -103,7 +119,46 @@ def _current(state, snapshot):
     return True
 
 
-def _matching(state, event, snapshot, *, automatic=False):
+def _lineage(state):
+    return [{'teaching_id': frame['reference'], 'revision': frame['revision'],
+             'transition_id': frame['transition_id']} for frame in state.get('frames', [])]
+
+
+def _manual_root(state):
+    root = state['frames'][0]['prepared'] if state.get('frames') else state['prepared']
+    return root if root.get('transient') else None
+
+
+def _public_position(state):
+    return {'node_id': state.get('node'), 'teaching_id': state.get('reference'),
+        'entry_node': state.get('entry_node'),
+        'revision': state.get('revision'),
+        'root_teaching_id': state.get('root_reference', state.get('reference')),
+        'root_revision': state.get('root_revision', state.get('revision')),
+        'behavior_path': [{'teaching_id': frame['reference'], 'revision': frame['revision'],
+                           'node_id': frame['node'], 'transition_id': frame.get('transition_id')}
+                          for frame in [*state.get('frames', []), state]]}
+
+
+def _resume_position(state):
+    return {key: deepcopy(state.get(key)) for key in ('reference', 'revision', 'node', 'visit')} | {
+        'ancestors': _lineage(state)}
+
+
+def _chain_graph(record, catalog, source, target):
+    """A finite chain occupies one child frame and keeps its saved step IDs."""
+    prepared = deepcopy(record)
+    prepared['definition']['graph'] = {
+        'entry': '__chain_start', 'terminals': ['__chain_end'],
+        'nodes': [{**source, 'id': '__chain_start'}, {**target, 'id': '__chain_end'}],
+        'decisions': [], 'transitions': [{'id': '__chain_steps', 'source': '__chain_start',
+            'target': '__chain_end', 'trigger': None, 'conditions': [],
+            'steps': deepcopy(record['definition']['steps']), 'situation': '', 'behavior': None}]}
+    prepared['definition']['steps'] = []
+    return prepared
+
+
+def _matching(state, event, snapshot, *, automatic=False, check_conditions=True):
     from cloud.agents.common.training.events import event_matches
     from cloud.agents.common.training.policy import evaluate_conditions
     graph = state['prepared']['record']['definition']['graph']
@@ -124,13 +179,155 @@ def _matching(state, event, snapshot, *, automatic=False):
             continue
         conditions = evaluate_conditions(edge.get('conditions', []),
                 {'state': snapshot, 'state_fresh': True,
-                 'requester': state['context'].get('requester')}, now=time.time())
+                 'requester': state['context'].get('requester')}, now=time.time()) if check_conditions else []
         if any(reason['code'] == 'condition_unknown' for reason in conditions):
             raise ValueError('behavior_condition_unknown')
         if conditions:
             continue
         matches.append(edge)
     return matches
+
+
+def _matching_decision(graph, edges):
+    from cloud.agents.common.training.graph_definition import graph_decision
+    decision = graph_decision(graph, edges)
+    if decision is None and any(graph_decision(graph, [edge]) is not None for edge in edges):
+        raise ValueError('behavior_decision_ambiguous')
+    return decision
+
+
+async def _select_branch(unit_id, policy, candidates, event, snapshot, space):
+    """Reuse the original role Graph's bounded choice phase."""
+    if unit_id == 'go2' or policy.get('agent_type') == 'robot':
+        from cloud.agents.go2.workflows.free_explore import select_response
+        return await select_response(policy, candidates, event or {}, space, snapshot)
+    from cloud.agents.lamp.workflows.reactive import select_response
+    return await invoke_blocking(select_response, policy, candidates, event or {}, space, snapshot)
+
+
+async def _branch_choices(state, candidates):
+    """Describe configured execution using current, same-partition resources."""
+    catalog = state['prepared']['catalog']
+    references = {}
+    if any(edge.get('behavior') is not None for edge in candidates):
+        from cloud.agents.common.training import store
+        records = await invoke_blocking(store.list_records, state['unit_id'],
+                                       space_id=state['context']['space_id'])
+        references = {row['teaching_id']: row for row in records}
+    transitions = {row['id']: row for row in catalog['transitions']}
+    labels = catalog.get('presentation', {}).get('actions', {})
+    choices = []
+    for edge in candidates:
+        choice = {'teaching_id': edge['id'], 'name': edge['id'],
+                  'situation': edge.get('situation', ''), 'steps': deepcopy(edge['steps'])}
+        definition = {'steps': edge['steps']}
+        if edge.get('behavior') is not None:
+            child = references.get(edge['behavior']['teaching_id'])
+            if (child is None or child['desired_status'] != 'enabled'
+                    or (child['unit_id'], child['space_id']) != (state['unit_id'], state['context']['space_id'])
+                    or child['capability_hash'] != catalog['hash']
+                    or state['context']['origin_kind'] not in child['definition']['origins']
+                    or state['context']['origin_kind'] == 'agent_autonomous'
+                       and child['loaded_revision'] != child['revision']):
+                continue
+            definition = child['definition']
+            choice.update(name=child['name'], behavior_ref={
+                'teaching_id': child['teaching_id'], 'revision': child['revision']},
+                steps=deepcopy(definition.get('steps', [])))
+        graph = definition.get('graph')
+        if graph:
+            from cloud.agents.common.training.graph_definition import reachable_nodes
+            reachable = reachable_nodes(graph, [graph['entry']])
+            steps = [step for transition in graph['transitions'] if transition['source'] in reachable
+                     for step in transition['steps']]
+        else:
+            steps = definition['steps']
+        action_names = list(dict.fromkeys(labels.get(transitions[key]['action'], transitions[key]['action'])
+            for step in steps for key in step['transition_ids'] if key in transitions))
+        choice['summary'] = ('完整状态图；动作：' + '、'.join(action_names) if graph
+                             else '动作链：' + ' → '.join(action_names))
+        choices.append(choice)
+    return choices
+
+
+async def _choose_branch(state, configuration, candidates, event, snapshot, ledger, space):
+    from cloud.agents.common.training.graph_definition import decision_key
+    from cloud.agents.common.training.responses.runtime import ResponseDecision, insufficient
+    key = decision_key(configuration['source'], configuration.get('trigger'))
+    frame_key = repr([(frame['reference'], frame['visit'], frame['transition_id'])
+                      for frame in state.get('frames', [])])
+    request_id = 'decision:' + str(state['visit']) + ':' + sha256(
+        (state['reference'] + '\0' + frame_key + '\0' + key).encode()).hexdigest()[:24]
+    identity = (state['unit_id'], state['thread_id'], state['run_id'], request_id)
+    binding = {'source': configuration['source'], 'visit': state['visit'],
+               'event_id': (event or {}).get('event_id'), 'revision': state['revision']}
+    reserved = await invoke_blocking(ledger.reserve, *identity, 'behavior_decision', binding)
+    if reserved['reservation'] == 'existing':
+        return deepcopy((reserved.get('result') or {}).get('decision')
+                        or insufficient('response_prior_decision_unknown'))
+    if not candidates:
+        decision = {'choice': 'skip', 'teaching_id': None,
+                    'reason': 'response_no_condition_matched', 'evidence_refs': []}
+    elif configuration['mode'] != 'agent':
+        decision = ({'choice': 'select', 'teaching_id': candidates[0]['id'],
+                     'reason': 'response_fixed' if configuration['mode'] == 'fixed'
+                               else 'response_condition_matched', 'evidence_refs': []}
+                    if len(candidates) == 1 else insufficient('response_conditions_ambiguous'))
+    else:
+        record = state['prepared']['record']
+        policy = {'unit_id': state['unit_id'], 'name': record['name'],
+                  'agent_type': state['prepared']['catalog'].get('agent_type'),
+                  'definition': {'mode': 'agent', 'instructions': configuration['instructions']}}
+        # These identities are branch choices, never newly saved teachings or
+        # model-authored actions. Execution still resolves the original edge.
+        choices = await _branch_choices(state, candidates)
+        try:
+            answer = (await _select_branch(state['unit_id'], policy, choices, event, snapshot, space)
+                      if choices else insufficient('response_no_available_behavior'))
+            decision = ResponseDecision.model_validate({key: answer[key] for key in
+                ResponseDecision.model_fields if key in answer}).model_dump()
+            if answer.get('decision_basis') is not None:
+                decision['decision_basis'] = deepcopy(answer['decision_basis'])
+            if decision['choice'] == 'select':
+                selected = next((choice for choice in choices
+                                 if choice['teaching_id'] == decision['teaching_id']), None)
+                if selected is None:
+                    decision = insufficient('response_selection_not_a_candidate')
+                elif selected.get('behavior_ref'):
+                    decision['behavior_ref'] = deepcopy(selected['behavior_ref'])
+        except Exception:
+            decision = insufficient('response_judgment_unavailable')
+    await invoke_blocking(ledger.mark_result, *identity, {'result': 'ok', 'decision': decision})
+    return decision
+
+
+def _publish_branch(state, decision, event):
+    try:
+        from cloud.api.intents import publish_agent_event
+        frame_key = sha256(repr(_lineage(state)).encode()).hexdigest()[:16]
+        step_id = state['run_id'] + ':decision:' + state['reference'] + ':' + frame_key + ':' + str(state['visit'])
+        automatic = state['context'].get('origin_kind') == 'agent_autonomous'
+        publish_agent_event('agent_progress', agent_id=state['unit_id'],
+            scope='space' if automatic else 'session',
+            session_id='' if automatic else state['context']['session_id'],
+            space_id=state['context']['space_id'], context_scope='process',
+            run_id=state['run_id'], step_id=step_id,
+            event_id=step_id + ':result', source_event_id=step_id + ':result',
+            teaching_id=state['reference'], revision=state['revision'],
+            training_graph_run_id=state['run_id'], training_graph_visit=state['visit'],
+            root_teaching_id=state.get('root_reference', state['reference']),
+            root_revision=state.get('root_revision', state['revision']),
+            training_transition_id=decision.get('teaching_id'),
+            response_policy_id=state['context'].get('response_policy_id'),
+            response_policy_revision=state['context'].get('response_policy_revision'),
+            observation_event_id=(event or {}).get('event_id'),
+            goal_revision=state['context'].get('goal_revision'),
+            stage='observed', fact_kind='decision', result_kind='decision',
+            status='ok', tool='select_response', decision_basis=decision.get('decision_basis'),
+            public_result={'result': 'ok', 'choice': decision['choice'],
+                           'reason': decision.get('reason', '')})
+    except Exception:
+        pass
 
 
 def _state_error(node, snapshot):
@@ -142,6 +339,28 @@ def _state_error(node, snapshot):
         if (type(received) not in (int, float) or not math.isfinite(received)
                 or not 0 <= time.time() - received <= 30):
             return 'state_unknown'
+    return None
+
+
+def _event_owner(state, event, snapshot):
+    """Find an explicitly configured handler, deepest frame first."""
+    frames = state.get('frames', [])
+    candidates = [(len(frames), state)]
+    candidates.extend((depth, {**state, **frames[depth], 'frames': frames[:depth]})
+                      for depth in reversed(range(len(frames))))
+    for depth, owner in candidates:
+        try:
+            triggered = _matching(owner, event, snapshot, check_conditions=False)
+            decision = _matching_decision(owner['prepared']['record']['definition']['graph'], triggered)
+            matches = _matching(owner, event, snapshot)
+        except ValueError as exc:
+            # An ancestor entry pose is not an implicit handler for another
+            # physical pose. Actual composite exits are validated separately.
+            if depth != len(frames) and str(exc) == 'source_state_unavailable':
+                continue
+            return {'depth': depth, 'error': str(exc), 'matches': [], 'decision': None}
+        if matches or decision is not None:
+            return {'depth': depth, 'matches': matches, 'decision': decision}
     return None
 
 
@@ -172,14 +391,13 @@ def active_event_intent(unit_id: str, event: dict, snapshot: dict,
         return {'matched': True, 'replayed': True, 'state': state, 'event': event}
     if not state.get('waiting') or not _fresh(event) or event['ts'] < state.get('wait_since', 0):
         return None
-    try:
-        matches = _matching(state, event, snapshot)
-    except ValueError as exc:
-        return {'matched': True, 'state': state, 'event': deepcopy(event), 'error': str(exc)}
-    if not matches:
+    owner = _event_owner(state, event, snapshot)
+    if owner is None:
         return None
     return {'matched': True, 'state': state, 'event': deepcopy(event),
-            'ambiguous': len(matches) != 1}
+            'resume_depth': owner['depth'],
+            **({'error': owner['error']} if owner.get('error') else {}),
+            'ambiguous': len(owner['matches']) != 1 and owner['decision'] is None}
 
 
 def prepare_event_resume(intent: dict, incoming: ExecutionContext) -> tuple[dict, ExecutionContext, str]:
@@ -192,8 +410,14 @@ def prepare_event_resume(intent: dict, incoming: ExecutionContext) -> tuple[dict
     prepared = deepcopy(state['prepared'])
     prepared.setdefault('steps', prepared['record']['definition'].get('steps', []))
     prepared['graph_resume_event'] = deepcopy(intent['event'])
-    if prepared.get('transient'):
-        context = replace(context, manual_behavior=prepared)
+    if intent.get('resume_depth') is not None:
+        prepared['graph_resume_depth'] = intent['resume_depth']
+        prepared['graph_resume_position'] = _resume_position(state)
+    prepared['graph_root_ref'] = state.get('root_reference', state['reference'])
+    prepared['graph_root_revision'] = state.get('root_revision', state['revision'])
+    manual = _manual_root(state)
+    if manual:
+        context = replace(context, manual_behavior=manual)
     return prepared, context, state['run_id']
 
 
@@ -210,21 +434,23 @@ def active_observations(unit_id: str, snapshot: dict, *, space_id='main') -> lis
     state = _head(pointer)
     if not state or state.get('done') or not _current(state, snapshot):
         return []
-    graph = state['prepared']['record']['definition']['graph']
-    return [{'teaching_id': state['reference'], 'revision': state['revision'],
+    return [{'teaching_id': frame['reference'], 'revision': frame['revision'],
              'definition': {'trigger': deepcopy(edge['trigger'])}}
-        for edge in graph['transitions'] if edge['source'] == state['node'] and edge.get('trigger')]
+        for frame in [state, *reversed(state.get('frames', []))]
+        for edge in frame['prepared']['record']['definition']['graph']['transitions']
+        if edge['source'] == frame['node'] and edge.get('trigger')]
 
 
 async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                               execute, before_step=None, after_step=None,
-                              observe=None, refresh_observation=None):
+                              observe=None, refresh_observation=None, decision_space=None):
     from cloud.agents.common.training.graph_definition import project_transition
     from cloud.agents.common.training.events import validate_trigger_event
 
     unit_id = prepared['unit_id']
     key = sha256('\0'.join((context.space_id, unit_id, context.session_id, run_id,
-                            prepared['training_ref'], str(prepared['training_revision']))).encode()).hexdigest()
+                            prepared.get('graph_root_ref', prepared['training_ref']),
+                            str(prepared.get('graph_root_revision', prepared['training_revision'])))).encode()).hexdigest()
     thread_id = 'behavior-graph:' + key
     config = {**_config(thread_id), 'recursion_limit': 512}
     saver, index, ledger = FileCheckpointSaver(), FileRunIndex(), FileEffectLedger()
@@ -247,70 +473,145 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked',
                 'error': 'state_unknown' if current.get(node['field']) is None else 'source_state_unavailable'}}
         if state['node'] in graph['terminals']:
-            return {'done': True, 'waiting': False, 'result': {'result': 'ok'}}
+            return {'done': not bool(state.get('frames')), 'returning': bool(state.get('frames')),
+                    'waiting': False, 'result': {'result': 'ok'}}
         event = state.get('event')
         if event is not None and not _fresh(event):
             return {'event': None, 'waiting': True, 'wait_since': time.time(),
                     'result': {'result': 'waiting', 'error': 'behavior_event_expired'}}
         try:
-            matches = _matching(state, None, current, automatic=True)
-            if not matches and event is not None:
+            parent_event = bool(state.get('composite_exit') and event is not None)
+            available = _matching(state, event if parent_event else None, current,
+                                  automatic=not parent_event, check_conditions=False)
+            matches = _matching(state, event if parent_event else None, current, automatic=not parent_event)
+            decision_config = _matching_decision(graph, available)
+            if not matches and decision_config is None and event is not None:
+                available = _matching(state, event, current, check_conditions=False)
                 matches = _matching(state, event, current)
+                decision_config = _matching_decision(graph, available)
         except ValueError as exc:
             return {'done': True, 'waiting': False,
                     'result': {'result': 'blocked', 'error': str(exc)}}
-        if not matches:
+        if not matches and decision_config is None:
             return {'waiting': True, 'event': None, 'wait_since': time.time(),
                     'started': True, 'result': {'result': 'waiting'}}
-        if len(matches) != 1:
+        if len(matches) != 1 and decision_config is None:
             return {'waiting': True, 'event': None, 'wait_since': time.time(),
                     'result': {'result': 'waiting', 'error': 'behavior_transition_ambiguous'}}
-        edge = matches[0]
-        if edge.get('trigger') is not None:
+        admitted = available[0] if decision_config else matches[0]
+        if admitted.get('trigger') is not None:
             try:
-                validate_trigger_event(edge['trigger'], event, prepared['catalog'], now=time.time())
+                validate_trigger_event(admitted['trigger'], event, state['prepared']['catalog'], now=time.time())
             except ValueError as exc:
                 return {'waiting': True, 'event': None, 'wait_since': time.time(),
                         'result': {'result': 'waiting', 'error': str(exc)}}
         if event:
-            identity = (unit_id, thread_id, run_id, 'event:' + event['event_id'])
+            inherited = (state.get('entry_event_id') == event['event_id']
+                and state.get('frames') and state['visit'] == 0 and state['node'] == graph['entry'])
+            ownership = _event_identity(unit_id, event['event_id'])
+            if inherited:
+                prior_owner = await invoke_blocking(ledger.read, *ownership)
+                owner = (prior_owner or {}).get('result') or {}
+                if (owner.get('graph_run_id'), owner.get('thread_id')) != (run_id, thread_id):
+                    return {'done': True, 'waiting': False,
+                            'result': {'result': 'blocked', 'error': 'behavior_event_ownership_changed'}}
+                frame_key = repr([(frame['reference'], frame['visit'], frame['transition_id'])
+                                  for frame in state['frames']])
+                stage = 'entry-event:' + sha256(frame_key.encode()).hexdigest()[:24] + ':'
+            else:
+                stage = 'event:'
+            identity = (unit_id, thread_id, run_id, stage + event['event_id'])
             reserved = await invoke_blocking(ledger.reserve, *identity, 'behavior_event',
                                             {'event_id': event['event_id']})
             if reserved['reservation'] == 'existing':
                 return {'waiting': True, 'event': None, 'wait_since': time.time(),
                         'result': {'result': 'waiting', 'replayed': True}}
             await invoke_blocking(ledger.mark_result, *identity,
-                {'result': 'ok', 'transition_id': edge['id'], 'visit': state['visit']})
-            ownership = _event_identity(unit_id, event['event_id'])
-            owned = await invoke_blocking(ledger.reserve, *ownership, 'behavior_event',
-                {'event_id': event['event_id']})
-            if owned['reservation'] == 'existing':
-                return {'waiting': True, 'event': None, 'wait_since': time.time(),
-                        'result': {'result': 'waiting', 'replayed': True}}
-            await invoke_blocking(ledger.mark_result, *ownership,
-                {'result': 'ok', 'graph_run_id': run_id, 'thread_id': thread_id})
+                {'result': 'ok', 'transition_id': matches[0]['id'] if len(matches) == 1 else None,
+                 'visit': state['visit']})
+            if not inherited:
+                owned = await invoke_blocking(ledger.reserve, *ownership, 'behavior_event',
+                    {'event_id': event['event_id']})
+                if owned['reservation'] == 'existing':
+                    return {'waiting': True, 'event': None, 'wait_since': time.time(),
+                            'result': {'result': 'waiting', 'replayed': True}}
+                await invoke_blocking(ledger.mark_result, *ownership,
+                    {'result': 'ok', 'graph_run_id': run_id, 'thread_id': thread_id})
+        decision = None
+        if decision_config is not None:
+            from cloud.agents.common.training.workflow import _call
+            space = (await _call(decision_space) if decision_space is not None
+                     and decision_config['mode'] == 'agent' else {})
+            decision = await _choose_branch(state, decision_config, matches, event, current, ledger, space)
+            # Inference may await a model. Recheck the original goal, device
+            # connection, and record version before exposing or executing it.
+            fresh_state = await current_snapshot()
+            if not await invoke_blocking(_current, state, fresh_state):
+                return {'done': True, 'waiting': False,
+                        'result': {'result': 'cancelled', 'error': 'behavior_context_changed'}}
+            if admitted.get('trigger') is not None and not _fresh(event):
+                return {'done': True, 'waiting': False,
+                        'result': {'result': 'blocked', 'error': 'behavior_event_expired'}}
+            try:
+                still_available = _matching(state, event, fresh_state,
+                    automatic=admitted.get('trigger') is None)
+                if decision['choice'] == 'select' and decision['teaching_id'] not in {
+                        row['id'] for row in still_available}:
+                    raise ValueError('behavior_condition_changed')
+            except ValueError as exc:
+                return {'done': True, 'waiting': False,
+                        'result': {'result': 'blocked', 'error': str(exc)}}
+            _publish_branch(state, decision, event)
+            if decision['choice'] != 'select':
+                return {'done': True, 'waiting': False, 'decision': decision,
+                        'result': {'result': 'ok', 'choice': decision['choice'],
+                                   'skipped': True, 'reason': decision.get('reason', '')}}
+            edge = next(row for row in matches if row['id'] == decision['teaching_id'])
+        else:
+            edge = matches[0]
         return {'transition_id': edge['id'], 'waiting': False,
-                'cause': event or state.get('cause'), 'result': {'result': 'executing'}}
+                'cause': event or state.get('cause'), 'decision': decision,
+                'returning': False, 'entry_event_id': None, 'result': {'result': 'executing'}}
 
     async def wait(state):
         resumed = interrupt({'kind': 'behavior_event', 'training_ref': state['reference'],
             'training_revision': state['revision'], 'node_id': state['node'],
             'training_graph_run_id': state['run_id']})
-        return {'event': resumed, 'waiting': False}
+        if isinstance(resumed, dict) and 'behavior_resume_event' in resumed:
+            event, depth = resumed['behavior_resume_event'], resumed['depth']
+            if (resumed.get('position') != _resume_position(state) or not _fresh(event)
+                    or event['ts'] < state.get('wait_since', 0)):
+                return {'done': True, 'waiting': False,
+                        'result': {'result': 'blocked', 'error': 'behavior_event_context_changed'}}
+            frames = state.get('frames', [])
+            if type(depth) is not int or not 0 <= depth <= len(frames):
+                return {'done': True, 'waiting': False,
+                        'result': {'result': 'blocked', 'error': 'behavior_ancestry_invalid'}}
+            if depth < len(frames):
+                parent = frames[depth]
+                return {**parent, 'frames': frames[:depth], 'event': event,
+                        'waiting': False, 'returning': False, 'decision': None,
+                        'entry_event_id': None,
+                        'composite_exit': parent['transition_id']}
+            return {'event': event, 'entry_event_id': None, 'waiting': False}
+        return {'event': resumed, 'entry_event_id': None, 'waiting': False}
 
     async def run_edge(state):
         record = project_transition(state['prepared']['record'], state['transition_id'])
-        ctx = replace(context, training_transition_id=state['transition_id'],
+        chain = state['prepared'].get('chain') is True
+        ctx = replace(context, training_transition_id=None if chain else state['transition_id'],
             training_graph_run_id=run_id, training_graph_visit=state['visit'],
             training_graph_event=state.get('cause'), training_graph_started=state['started'],
-            training_graph_start_event=context.training_graph_start_event or context.trigger_event)
-        edge_prepared = {**prepared, 'record': record, 'steps': record['definition']['steps']}
-        if prepared.get('transient'):
-            ctx = replace(ctx, manual_behavior=prepared)
-        edge_run = run_id + ':transition:' + str(state['visit']) + ':' + state['transition_id']
+            training_graph_start_event=context.training_graph_start_event or context.trigger_event,
+            training_ancestors=_lineage(state) or None, manual_behavior=_manual_root(state))
+        edge_prepared = {**state['prepared'], 'record': record, 'steps': record['definition']['steps']}
+        frame_key = sha256(repr([(frame['reference'], frame['visit'], frame['transition_id'])
+                                for frame in state.get('frames', [])]).encode()).hexdigest()[:16]
+        edge_run = run_id + (':frame:' + frame_key if state.get('frames') else '')
+        edge_run += ':transition:' + str(state['visit']) + ':' + state['transition_id']
         return await ordered(edge_prepared, ctx, run_id=edge_run, snapshot=snapshot,
             execute=execute, before_step=before_step, after_step=after_step,
-            observe=observe, refresh_observation=refresh_observation)
+            observe=observe, refresh_observation=refresh_observation, decision_space=decision_space)
 
     async def transition(state):
         result = await run_edge(state)
@@ -319,20 +620,99 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         receipts = [*state.get('receipts', []), {**identity, 'result': result}]
         if result.get('result') != 'ok':
             return {'done': True, 'waiting': False, 'result': {**result, **identity}, 'receipts': receipts}
-        edge = next(row for row in prepared['record']['definition']['graph']['transitions']
+        edge = next(row for row in state['prepared']['record']['definition']['graph']['transitions']
                     if row['id'] == state['transition_id'])
         return {'node': edge['target'], 'visit': state['visit'] + 1, 'event': None,
-                'started': True, 'receipts': receipts, 'result': {**result, **identity}}
+                'started': True, 'receipts': receipts, 'composite_exit': None, 'entry_event_id': None,
+                'result': {**result, **identity}}
+
+    async def enter_child(state):
+        from cloud.agents.common.training import store
+        from cloud.agents.common.training.graph_definition import graph_transition, validate_behavior_references
+        from cloud.agents.common.training.policy import validate_definition
+        edge = graph_transition(state['prepared']['record'], state['transition_id'])
+        def bind():
+            with store.partition_lock(unit_id, space_id=context.space_id) as data:
+                parent = state['prepared']['record']
+                validate_behavior_references(parent, data['records'], state['prepared']['catalog'])
+                child = deepcopy(data['records'][edge['behavior']['teaching_id']])
+                selected = (state.get('decision') or {}).get('behavior_ref')
+                if selected and selected != {'teaching_id': child['teaching_id'], 'revision': child['revision']}:
+                    raise ValueError('behavior_reference_changed')
+                if context.origin_kind not in child['definition']['origins']:
+                    raise ValueError('behavior_reference_origin_unavailable')
+                if context.origin_kind == 'agent_autonomous' and child['loaded_revision'] != child['revision']:
+                    raise ValueError('awaiting_load')
+                child['definition'] = validate_definition(child['definition'], state['prepared']['catalog'])
+                return child
+        try:
+            current = await current_snapshot()
+            if not await invoke_blocking(_current, state, current):
+                raise ValueError('behavior_context_changed')
+            child = await invoke_blocking(bind)
+            frames = list(state.get('frames', []))
+            if len(frames) >= 16 or child['teaching_id'] in [state['reference'], *[f['reference'] for f in frames]]:
+                raise ValueError('behavior_reference_cycle')
+            parent_frame = {key: deepcopy(state.get(key)) for key in
+                ('prepared', 'reference', 'revision', 'node', 'visit', 'transition_id', 'cause', 'started', 'epoch')}
+            frames.append(parent_frame)
+            chain = child['definition'].get('graph') is None
+            if chain:
+                graph = state['prepared']['record']['definition']['graph']
+                source = next(node for node in graph['nodes'] if node['id'] == edge['source'])
+                target = next(node for node in graph['nodes'] if node['id'] == edge['target'])
+                child = _chain_graph(child, state['prepared']['catalog'], source, target)
+            child_prepared = {**state['prepared'], 'record': child,
+                'training_ref': child['teaching_id'], 'training_revision': child['revision'],
+                'steps': [], 'transient': False, 'chain': chain}
+            return {'frames': frames, 'prepared': child_prepared, 'reference': child['teaching_id'],
+                'revision': child['revision'], 'node': child['definition']['graph']['entry'],
+                'visit': 0, 'transition_id': None, 'event': deepcopy(state.get('event')),
+                'entry_event_id': (state.get('event') or {}).get('event_id'), 'returning': False,
+                'waiting': False, 'decision': None, 'result': {'result': 'executing'}}
+        except ValueError as exc:
+            return {'done': True, 'waiting': False,
+                    'result': {'result': 'blocked', 'error': str(exc)}}
+
+    async def return_child(state):
+        from cloud.agents.common.training.graph_definition import graph_transition
+        frames = list(state['frames'])
+        parent = frames.pop()
+        edge = graph_transition(parent['prepared']['record'], parent['transition_id'])
+        if edge['behavior']['completion'] == 'finish':
+            return {'done': True, 'waiting': False, 'returning': False,
+                    'result': {'result': 'ok'}}
+        return {**parent, 'frames': frames, 'node': edge['target'], 'visit': parent['visit'] + 1,
+            'event': None, 'entry_event_id': None, 'started': True, 'returning': False, 'waiting': False,
+            'decision': None, 'result': {'result': 'ok'}}
+
+    def route_next(state):
+        if state.get('done'):
+            return END
+        if state.get('returning'):
+            return 'return_child'
+        if state.get('waiting'):
+            return 'wait_event'
+        edge = next(row for row in state['prepared']['record']['definition']['graph']['transitions']
+                    if row['id'] == state['transition_id'])
+        return 'enter_child' if edge.get('behavior') is not None else 'transition'
 
     graph = StateGraph(BehaviorState)
     graph.add_node('route', route)
     graph.add_node('wait_event', wait)
     graph.add_node('transition', transition)
+    graph.add_node('enter_child', enter_child)
+    graph.add_node('return_child', return_child)
     graph.add_edge(START, 'route')
-    graph.add_conditional_edges('route', lambda state: END if state.get('done') else
-        'wait_event' if state.get('waiting') else 'transition',
-        {END: END, 'wait_event': 'wait_event', 'transition': 'transition'})
-    graph.add_edge('wait_event', 'route')
+    graph.add_conditional_edges('route', route_next,
+        {END: END, 'wait_event': 'wait_event', 'transition': 'transition',
+         'enter_child': 'enter_child', 'return_child': 'return_child'})
+    graph.add_conditional_edges('enter_child', lambda state: END if state.get('done') else 'route',
+                                {END: END, 'route': 'route'})
+    graph.add_conditional_edges('return_child', lambda state: END if state.get('done') else 'route',
+                                {END: END, 'route': 'route'})
+    graph.add_conditional_edges('wait_event', lambda state: END if state.get('done') else 'route',
+                                {END: END, 'route': 'route'})
     graph.add_conditional_edges('transition', lambda state: END if state.get('done') else 'route',
                                 {END: END, 'route': 'route'})
     compiled = graph.compile(checkpointer=saver)
@@ -345,15 +725,20 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                 observed = await run_edge(prior)
                 if observed.get('last_step_result') is not None:
                     reconciliation['last_step_result'] = observed['last_step_result']
-            return {**prior['result'], **reconciliation, 'replayed': True, 'behavior_graph_finished': True,
+            return {**prior['result'], **reconciliation, **_public_position(prior),
+                    'replayed': True, 'behavior_graph_finished': True,
                     'training_graph_run_id': run_id}
         if prior and not prepared.get('graph_resume_event'):
-            return {**prior.get('result', {}),
+            return {**prior.get('result', {}), **_public_position(prior),
                     **({'result': 'ok', 'status': 'waiting'} if prior.get('waiting') else {}),
                     'replayed': True, 'behavior_graph_waiting': bool(prior.get('waiting')),
                     'behavior_graph_finished': False, 'training_graph_run_id': run_id}
         if prior:
-            payload = Command(resume=prepared['graph_resume_event'])
+            occurrence = prepared['graph_resume_event']
+            if prepared.get('graph_resume_depth') is not None:
+                occurrence = {'behavior_resume_event': occurrence, 'depth': prepared['graph_resume_depth'],
+                              'position': prepared.get('graph_resume_position')}
+            payload = Command(resume=occurrence)
         else:
             active = index.active_behavior(unit_id, context.space_id)
             active_state = await invoke_blocking(_head, active, saver)
@@ -361,6 +746,7 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                     _current, active_state, await current_snapshot()):
                 return {'result': 'blocked', 'error': 'behavior_graph_busy'}
             graph_def = prepared['record']['definition']['graph']
+            entry_node = graph_def['entry']
             if context.response_policy_id:
                 from cloud.agents.common.training import service, store
                 def admit():
@@ -368,19 +754,26 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                         return service.validate_response_application(context, prepared['record'],
                             prepared['catalog'], data['response_policies'], data['records'], require_fresh=True)
                 try:
-                    await invoke_blocking(admit)
+                    policy = await invoke_blocking(admit)
+                    from cloud.agents.common.training.responses.validation import selected_candidate
+                    candidate = selected_candidate(policy, prepared['training_ref'], context.response_entry_node)
+                    entry_node = candidate.get('entry_node') or graph_def['entry']
                 except ValueError as exc:
                     return {'result': 'blocked', 'error': str(exc)}
             stored = {name: deepcopy(prepared[name]) for name in
                 ('unit_id', 'record', 'catalog', 'steps', 'training_ref', 'training_revision',
-                 'training_overrides', 'transient', 'response_policy_id', 'response_policy_revision')
+                 'training_overrides', 'transient', 'response_policy_id', 'response_policy_revision',
+                 'response_entry_node')
                 if name in prepared}
             ctx = asdict(context)
             ctx.update(manual_behavior=None, behavior_draft=None)
             occurrence = prepared.get('trigger_event') or context.trigger_event
             payload = {'run_id': run_id, 'thread_id': thread_id, 'unit_id': unit_id, 'reference': prepared['training_ref'],
                 'revision': prepared['training_revision'], 'context': ctx, 'prepared': stored,
-                'node': graph_def['entry'], 'visit': 0, 'started': False,
+                'root_reference': prepared['training_ref'], 'root_revision': prepared['training_revision'],
+                'entry_node': entry_node,
+                'frames': [], 'returning': False,
+                'node': entry_node, 'visit': 0, 'started': False,
                 'event': occurrence, 'cause': occurrence, 'waiting': False, 'done': False,
                 'receipts': [], 'epoch': (await current_snapshot()).get('epoch')}
             claimed = await invoke_blocking(index.claim_active_behavior, unit_id, context.space_id,
@@ -400,7 +793,8 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             **({'result': 'ok', 'status': 'waiting'} if output.get('waiting') else {}),
             'behavior_graph_waiting': bool(output.get('waiting')),
             'behavior_graph_finished': bool(output.get('done')),
-            'training_graph_run_id': run_id, 'node_id': output.get('node'),
+            'training_graph_run_id': run_id, **_public_position(output),
+            **({'decision': output['decision']} if output.get('decision') else {}),
             'training_transition_id': output.get('transition_id'),
             'training_graph_visit': max(0, output.get('visit', 0) - 1),
             'transition_count': output.get('visit', 0), 'graph_receipts': output.get('receipts', []),

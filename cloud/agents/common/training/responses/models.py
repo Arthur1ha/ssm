@@ -4,32 +4,25 @@ from typing import Literal
 from pydantic import Field, StrictStr, model_validator
 
 from cloud.agents.common.training.models import (
-    CapabilityHash, Condition, Identifier, StrictModel, Timestamp, Trigger,
+    CapabilityHash, Condition, Identifier, ResponseSelectionDefinition, StrictModel, Timestamp,
 )
 
 
 class ResponseCandidate(StrictModel):
     teaching_id: Identifier
     revision: int = Field(strict=True, ge=1, description='后端解析的当前行为版本；引用随行为更新，不固定旧版本')
+    entry_node: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
     situation: StrictStr = Field(default='', max_length=2000)
 
 
-class ResponseDefinition(StrictModel):
-    trigger: Trigger
-    mode: Literal['fixed', 'conditions', 'agent']
-    candidates: list[ResponseCandidate] = Field(min_length=1, max_length=12)
-    instructions: StrictStr = Field(default='', max_length=4000)
-
+class ResponseDefinition(ResponseSelectionDefinition[ResponseCandidate]):
     @model_validator(mode='after')
     def distinct_candidates(self):
-        if len({item.teaching_id for item in self.candidates}) != len(self.candidates):
+        if len({(item.teaching_id, item.entry_node) for item in self.candidates}) != len(self.candidates):
             raise ValueError('duplicate_response_candidate')
-        if self.mode == 'fixed' and len(self.candidates) != 1:
-            raise ValueError('fixed_response_requires_one_candidate')
-        if self.mode != 'agent' and (self.instructions.strip() or any(
-                item.situation.strip() for item in self.candidates)):
-            raise ValueError('semantic_preferences_require_agent_mode')
+        if self.mode != 'conditions' and len({item.teaching_id for item in self.candidates}) != len(self.candidates):
+            raise ValueError('duplicate_response_candidate')
         return self
 
 

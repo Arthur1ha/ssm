@@ -104,12 +104,14 @@ def prepare_response(event: dict, policies: list[dict], records: list[dict],
             reasons.append({'code': 'awaiting_load'})
         if record['definition'].get('graph'):
             graph = record['definition']['graph']
-            entry = next(node for node in graph['nodes'] if node['id'] == graph['entry'])
+            entry_id = reference.get('entry_node') or graph['entry']
+            entry = next(node for node in graph['nodes'] if node['id'] == entry_id)
             if (facts.get('state') or {}).get(entry['field']) != entry['value']:
                 reasons.append({'code': 'source_state_unavailable'})
             reasons.extend(evaluate_conditions(reference.get('conditions', []), facts, now=instant))
             if reasons:
-                result['unavailable'].append({'teaching_id': record['teaching_id'], 'reasons': reasons})
+                result['unavailable'].append({'teaching_id': record['teaching_id'],
+                    'entry_node': reference.get('entry_node'), 'reasons': reasons})
             else:
                 result['candidates'].append({**deepcopy(reference), 'name': record.get('name', ''),
                     'steps': [], 'graph': deepcopy(graph), 'transition_id': None, 'params': {},
@@ -164,6 +166,7 @@ def deterministic_decision(policy: dict, candidates: list[dict]) -> dict | None:
     if len(candidates) != 1:
         return insufficient('response_conditions_ambiguous')
     return {'choice': 'select', 'teaching_id': candidates[0]['teaching_id'],
+            **({'entry_node': candidates[0]['entry_node']} if candidates[0].get('entry_node') is not None else {}),
             'reason': 'response_fixed' if mode == 'fixed' else 'response_condition_matched',
             'evidence_refs': []}
 
@@ -203,6 +206,12 @@ def validate_decision(value, candidates: list[dict], space=None) -> dict:
     if decision['choice'] == 'select' and decision['teaching_id'] not in {
             item['teaching_id'] for item in candidates}:
         return insufficient('response_selection_not_a_candidate')
+    if decision['choice'] == 'select':
+        matches = [item for item in candidates if item['teaching_id'] == decision['teaching_id']]
+        if len(matches) != 1:
+            return insufficient('response_conditions_ambiguous')
+        if matches[0].get('entry_node') is not None:
+            decision['entry_node'] = matches[0]['entry_node']
     # Optional public explanation can be omitted without changing the choice.
     if decision['reason'] and isinstance(space, dict):
         from cloud.agents.common.progress_facts import resolve_public_decision
@@ -214,6 +223,15 @@ def validate_decision(value, candidates: list[dict], space=None) -> dict:
     elif decision['evidence_refs']:
         decision['reason'], decision['evidence_refs'] = '', []
     return decision
+
+
+def chosen_intent(candidates, decision):
+    """Bind the exact server-selected root/entry, including ledger replays."""
+    if decision.get('choice') != 'select':
+        return None
+    matches = [item for item in candidates if item['teaching_id'] == decision.get('teaching_id')
+               and item.get('entry_node') == decision.get('entry_node')]
+    return matches[0] if len(matches) == 1 else None
 
 
 def claim_choice(unit_id: str, event: dict, policy: dict | None,
@@ -271,11 +289,13 @@ def publish_decision(unit_id: str, event: dict, policy: dict | None, decision: d
             response_policy_id=policy.get('policy_id') if policy else None,
             response_policy_revision=policy.get('revision') if policy else None,
             teaching_id=decision.get('teaching_id'),
+            entry_node=decision.get('entry_node'),
             goal_revision=event.get('goal_revision'), context_scope='process',
             stage='observed', fact_kind='result', result_kind='response_selection',
             tool='select_response', status='ok', sequence=0,
             decision_basis=decision.get('decision_basis'),
             public_result={'result': 'ok', 'choice': decision['choice'],
+                           **({'entry_node': decision['entry_node']} if decision.get('entry_node') is not None else {}),
                            'reason': decision.get('reason', '')})
     except Exception:
         # Optional process projection must never block the business workflow.

@@ -53,10 +53,14 @@ class ExecutionContext:
     training_graph_start_event: dict | None = None
     training_graph_started: bool = False
     training_graph_visit: int | None = None
+    # Server-owned root-to-parent call chain in the same Graph checkpoint.
+    training_ancestors: list[dict] | None = None
     # Bound by the device's response Graph after a trusted occurrence is selected.
     # These are never accepted from browser payloads or internal HTTP headers.
     response_policy_id: str | None = None
     response_policy_revision: int | None = None
+    # Chosen from the original policy's verified candidate, never model input.
+    response_entry_node: str | None = None
     # Derived from committed, non-skipped receipts by the behavior workflow.
     # Skipping an already-satisfied state is not a first physical dispatch.
     response_action_started: bool = False
@@ -79,8 +83,10 @@ class ExecutionContext:
                     self.training_step_index, self.training_run_id, self.trigger_ref,
                     self.trigger_revision, self.trigger_step_index, self.trigger_event,
                     self.manual_behavior, self.response_policy_id, self.response_policy_revision,
+                    self.response_entry_node,
                     self.training_transition_id, self.training_graph_run_id, self.training_graph_event,
                     self.training_graph_start_event, self.training_graph_visit,
+                    self.training_ancestors,
                     True if self.training_graph_started else None)
         if self.origin_kind != 'user_delegated' or any(value is not None for value in selected):
             raise ValueError('invalid_direct_control_context')

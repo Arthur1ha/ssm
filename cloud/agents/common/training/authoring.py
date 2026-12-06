@@ -131,6 +131,10 @@ def _plan(request, data, catalog, source, now, identities=None):
             'expected_revision': edit['expected_revision'], 'before': deepcopy(current), 'after': after})
     if len(staged) > 500:
         raise training.TrainingError('device_record_limit', 409)
+    from cloud.agents.common.training.graph_definition import validate_behavior_references
+    for row in behavior_rows:
+        if row['after']['desired_status'] == 'enabled':
+            validate_behavior_references(row['after'], staged, catalog)
     staged_policies = deepcopy(data['response_policies'])
     for position, edit in enumerate(request['policies']):
         current = data['response_policies'].get(edit['policy_id']) if edit['policy_id'] else None

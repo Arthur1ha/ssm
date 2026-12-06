@@ -54,7 +54,7 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
         try:
             from cloud.api.intents import publish_agent_event
             from cloud.agents.common.progress_facts import public_arguments, training_step_facts
-            from cloud.agents.common.training.graph_definition import project_transition
+            from cloud.agents.common.training.graph_definition import execution_record
             from cloud.observability import current_event_context
 
             correlation = current_event_context()
@@ -62,8 +62,7 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
             autonomous = trusted.origin_kind == 'agent_autonomous'
             occurrence = (trusted.training_graph_event or prepared.get('observation')
                           or prepared.get('trigger_event') or trusted.trigger_event or {})
-            record = (project_transition(prepared['record'], trusted.training_transition_id)
-                      if trusted.training_transition_id else prepared['record'])
+            record = execution_record(prepared, trusted)
             facts = training_step_facts(record, resolved, run_id=trusted.training_run_id or run_id,
                 phase='result' if result is not None else 'call', result=result,
                 observation=occurrence,
@@ -117,9 +116,11 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
                    unit_id=unit_id, session_id=context.session_id)
 
     try:
+        from cloud.space.context import get_space_context
         result = await run_training_workflow(prepared, context, run_id=run_id,
                                            snapshot=snapshot, execute=execute,
-                                           before_step=before_step, after_step=after_step, observe=observe)
+                                           before_step=before_step, after_step=after_step, observe=observe,
+                                           decision_space=lambda: get_space_context(unit_id, state=agent._state))
         if 'behavior_graph_waiting' in result:
             try:
                 from cloud.api.intents import publish_agent_event

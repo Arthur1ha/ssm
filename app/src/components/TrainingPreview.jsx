@@ -37,7 +37,7 @@ function TrainingEventChain({view}) {
 
 // A preview follows the same references as execution. Names and effect_text
 // never supply missing definitions or imply a relationship between objects.
-function TrainingBehaviorDefinition({behavior,catalog}) {
+function TrainingBehaviorDefinition({behavior,catalog,knownBehaviors=[]}) {
   const definition=behavior.definition || {},graph=definition.graph;
   const stepContent=(steps,key)=>{
     const record={...behavior,definition:{...definition,graph:null,steps},stepSummaries:undefined};
@@ -58,7 +58,10 @@ function TrainingBehaviorDefinition({behavior,catalog}) {
         <p>{nodeText(edge.source)} → {nodeText(edge.target)}</p>
         <p>{edge.trigger?`等待：${trainingSharedEventText(edge.trigger,catalog) || '事件待同步'}`:'到达后继续'}
           {edge.conditions?.length?`；条件：${trainingConditionsText(edge.conditions,catalog)}`:''}</p>
-        {stepContent(edge.steps,edge.id)}
+        {(graph.decisions || []).filter(decision=>BehaviorDraft.decisionKey(decision.source,decision.trigger)===BehaviorDraft.decisionKey(edge.source,edge.trigger)).map(decision=><p key={decision.source}>
+          {{fixed:'固定响应',conditions:'按条件选择',agent:'智能选择'}[decision.mode]}{decision.instructions?`：${decision.instructions}`:''}{edge.situation?`；本分支：${edge.situation}`:''}
+        </p>)}
+        {edge.behavior?<p>执行行为：{knownBehaviors.find(record=>record.teaching_id===edge.behavior.teaching_id)?.name || '引用行为待同步'}；{edge.behavior.completion==='finish'?'完成后结束本次响应':'完成后返回外层继续'}。</p>:stepContent(edge.steps,edge.id)}
       </li>)}</ul>
     </details>
   </div>;
@@ -82,7 +85,7 @@ function TrainingPolicySummary({policy,behaviors,catalog,changes=[],onLocate}) {
           <span>{change?change.operation==='update'?'更新':'新建':'引用已有'}</span></div>
         {candidate.conditions?.length>0 && <p className="training-rule-group__description">条件：{trainingConditionsText(candidate.conditions,catalog)}</p>}
         {candidate.situation && <p className="training-rule-group__description">适用情境：{candidate.situation}</p>}
-        {behavior && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog}/>}
+        {behavior && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog} knownBehaviors={behaviors}/>}
         {behavior && onLocate && <button type="button" className="training-event-locate" onClick={()=>onLocate(behavior,change)}
           aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
       </li>;
@@ -140,7 +143,7 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
       const behavior=change.after || change.before,removed=change.operation==='remove';
       return <section key={behavior.teaching_id} className="training-bundle-object" data-training-behavior={behavior.teaching_id}>
         <h3 className="training-event-sentence">{removed?'删除行为':change.operation==='update'?'更新行为':'行为'}：{behavior.name}</h3>
-        {!removed && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog}/>}
+        {!removed && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog} knownBehaviors={knownBehaviors}/>}
         {!removed && <p className="training-rule-group__description">可以直接执行，也可以由响应策略调用。</p>}
         {!removed && onLocate && <button type="button" className="training-event-locate" onClick={()=>locateBehavior(behavior,change)} aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
       </section>;

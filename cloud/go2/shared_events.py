@@ -140,8 +140,8 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
             return {'result': 'ok', 'matched': True, 'response_decision':
                     state.get('response_decision') or response.get('decision') or {
                         'choice': 'insufficient_information', 'reason': state.get('decision_reason')}}
-        intent = next((item for item in candidates
-                       if item['teaching_id'] == state.get('selected_teaching_id')), None)
+        from cloud.agents.common.training.responses.runtime import chosen_intent
+        intent = chosen_intent(candidates, state.get('response_decision') or {})
         if (state.get('event_decision') != 'accept' or intent is None
                 or not available(execution) or event['deadline'] <= time.time()):
             return {'result': 'blocked', 'error': state.get('decision_reason') or 'shared_event_expired'}
@@ -161,17 +161,19 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
                     != (policy['policy_id'], policy['revision'])
                     or not any(item['teaching_id'] == intent['teaching_id']
                                and item['revision'] == intent['revision']
+                               and item.get('entry_node') == intent.get('entry_node')
                                for item in current_response['candidates'])):
                 return {'result': 'blocked', 'error': 'response_selection_changed'}
             execution = replace(execution, response_policy_id=policy['policy_id'],
                                 response_policy_revision=policy['revision'],
-                                trigger_observation_id=event['id'])
+                                trigger_observation_id=event['id'], response_entry_node=intent.get('entry_node'))
         prepared = {'unit_id': 'go2', 'record': record, 'catalog': catalog,
                     'steps': record['definition']['steps'], 'training_ref': record['teaching_id'],
                     'training_revision': record['revision'], 'training_overrides': {},
                     'trigger_event': event, 'observation': event}
         if response['matched']:
             prepared.update(response_policy_id=execution.response_policy_id,
-                            response_policy_revision=execution.response_policy_revision)
+                            response_policy_revision=execution.response_policy_revision,
+                            response_entry_node=execution.response_entry_node)
         return await run_training_behavior(prepared, execution, run_id=run_id,
                                            availability=available)

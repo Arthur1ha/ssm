@@ -394,6 +394,33 @@ assert.deepEqual(B.graphDefinition(restoredBehavior),behaviorGraphDefinition,'Sa
 assert.equal(restoredBehavior.nodes.filter(node=>node.value==='OFF').length,2,'Initial and final instances may reference the same physical state.');
 assert.deepEqual(restoredBehavior.edges[1].definition.trigger,behaviorGraphDefinition.graph.transitions[1].trigger);
 assert.equal(B.allSteps(behaviorGraphDefinition).length,2);
+const decisionDefinition=B.copy(behaviorGraphDefinition);
+decisionDefinition.graph.decisions=[{source:'start',trigger:null,mode:'agent',instructions:'依据当次观察判断是否提醒'}];
+decisionDefinition.graph.transitions[0].situation='需要提醒时';
+const decisionBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'decision_behavior',revision:2,
+  name:'智能提醒',definition:decisionDefinition});
+assert.deepEqual(B.graphDefinition(decisionBoard),decisionDefinition,
+  'Editing and saving a graph must preserve its exact decision group and branch preference');
+const childDefinition=B.copy(behaviorGraphDefinition);
+childDefinition.graph.transitions[0].steps=[];
+childDefinition.graph.transitions[0].behavior={teaching_id:'shared_blink',completion:'return'};
+const childBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'parent_behavior',revision:3,
+  name:'调用共享行为',definition:childDefinition});
+assert.equal(childBoard.edges.length,2,'A behavior call remains a transition even without inline action steps');
+assert.deepEqual(B.graphDefinition(childBoard),childDefinition,
+  'An expanded resource roundtrip keeps the original child reference and return mode');
+const hierarchyFact={training_graph_run_id:'hierarchy-run',device_epoch:'connection-a',
+  public_result:{teaching_id:'shared_blink',revision:2,node_id:'child_wait',behavior_graph_waiting:true,
+    behavior_path:[{teaching_id:'parent_behavior',revision:3,node_id:'start',transition_id:'blink'},
+      {teaching_id:'shared_blink',revision:2,node_id:'child_wait',transition_id:null}]}};
+const parentFacts=B.runFactsFor({teaching_id:'parent_behavior',revision:3},[hierarchyFact],'connection-a');
+assert.equal(parentFacts.length,1);
+assert.equal(parentFacts[0].flow_node_id,'start','A parent view uses its own frame, never the child node ID');
+assert.equal(parentFacts[0].flow_transition_id,'blink');
+assert.equal(B.runFactsFor({teaching_id:'shared_blink',revision:2},[hierarchyFact],'connection-a')[0].flow_node_id,'child_wait');
+assert.equal(B.runFactsFor({teaching_id:'shared_blink',revision:3},[hierarchyFact],'connection-a').length,0,
+  'An edited child cannot acquire an old version execution position');
+assert.equal(B.runFactsFor({teaching_id:'parent_behavior',revision:3},[hierarchyFact],'connection-b').length,0);
 const noEntry=B.copy(behaviorGraphDefinition);noEntry.graph.entry='missing';
 assert(B.definitionIssues(noEntry,unboundCatalog).some(issue=>issue.includes('起点')));
 const internalTimer=B.copy(behaviorGraphDefinition);internalTimer.graph.transitions[1].trigger={event_id:'system.timer',where:{kind:'daily',time:'09:00',timezone:'Asia/Shanghai'}};

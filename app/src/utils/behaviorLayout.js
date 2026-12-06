@@ -5,7 +5,17 @@ function behaviorBoardSegmentBlocked(a,b,boxes) {
     ? a.x>box.x && a.x<box.x+box.width && Math.max(a.y,b.y)>box.y && Math.min(a.y,b.y)<box.y+box.height
     : a.y>box.y && a.y<box.y+box.height && Math.max(a.x,b.x)>box.x && Math.min(a.x,b.x)<box.x+box.width);
 }
-function behaviorBoardRoute(start,end,boxes,used=[]) {
+function behaviorBoardRouteCost(points) {
+  let cost=0,axis=null;
+  for(let index=1;index<points.length;index++){
+    const a=points[index-1],b=points[index],length=Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+    if(!length)continue;
+    const next=a.x===b.x?'y':'x';
+    cost+=length+(axis && axis!==next?24:0);axis=next;
+  }
+  return cost;
+}
+function behaviorBoardRoute(start,end,boxes,used=[],sides={}) {
   if(![start.x,start.y,end.x,end.y].every(Number.isFinite))return [];
   const margin=12,xs=[start.x,end.x],ys=[start.y,end.y];
   boxes.forEach(box=>{xs.push(box.x-margin,box.x+box.width+margin);ys.push(box.y-margin,box.y+box.height+margin);});
@@ -17,16 +27,20 @@ function behaviorBoardRoute(start,end,boxes,used=[]) {
   const id=(ix,iy)=>iy*width+ix,origin=id(x.indexOf(start.x),y.indexOf(start.y)),target=id(x.indexOf(end.x),y.indexOf(end.y));
   // Most board connections fit a clear three-segment corridor. Checking
   // these first avoids building a full visibility grid during pointer moves.
+  const reverses=(a,b,side)=>side==='left'?b.x>a.x && b.y===a.y:side==='right'?b.x<a.x && b.y===a.y
+    :side==='top'?b.y>a.y && b.x===a.x:side==='bottom'?b.y<a.y && b.x===a.x:false;
   const corridorCost=path=>{
     if(path.slice(1).some((b,index)=>behaviorBoardSegmentBlocked(path[index],b,boxes)))return Infinity;
-    let cost=0;
+    if(path.length>1 && (reverses(path[0],path[1],sides.start)
+      || reverses(path.at(-1),path.at(-2),sides.end)))return Infinity;
+    let cost=behaviorBoardRouteCost(path);
     for(let index=1;index<path.length;index++){
-      const a=path[index-1],b=path[index];cost+=Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+16;
+      const a=path[index-1],b=path[index];
       for(const [p,q] of used){
         if(a.y===b.y && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
-          || a.x===b.x && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))cost+=260;
+          || a.x===b.x && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))cost+=160;
         if(a.y===b.y && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
-          || a.x===b.x && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))cost+=140;
+          || a.x===b.x && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))cost+=24;
       }
     }
     return cost;
@@ -62,6 +76,7 @@ function behaviorBoardRoute(start,end,boxes,used=[]) {
     for(const [nx,ny,axis] of [[ix-1,iy,1],[ix+1,iy,1],[ix,iy-1,2],[ix,iy+1,2]]){
       if(nx<0 || nx>=width || ny<0 || ny>=y.length)continue;
       const next=id(nx,ny),b=points[next];if(!valid[next] || behaviorBoardSegmentBlocked(a,b,boxes))continue;
+      if(current.point===origin && reverses(a,b,sides.start) || next===target && reverses(b,a,sides.end))continue;
       let overlaps=0,crossings=0;
       for(const [p,q] of used){
         if(axis===1 && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
@@ -69,7 +84,7 @@ function behaviorBoardRoute(start,end,boxes,used=[]) {
         if(axis===1 && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
           || axis===2 && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))crossings++;
       }
-      const cost=current.cost+Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+(current.axis && current.axis!==axis?16:0)+overlaps*260+crossings*140,key=next+':'+axis;
+      const cost=current.cost+Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+(current.axis && current.axis!==axis?24:0)+overlaps*160+crossings*24,key=next+':'+axis;
       if(cost>=(distances.get(key)??Infinity))continue;
       distances.set(key,cost);parents.set(key,current.key);push({point:next,axis,cost,key,score:cost+Math.abs(b.x-end.x)+Math.abs(b.y-end.y)});
     }
@@ -126,6 +141,22 @@ function behaviorBoardEventConnection(item,state,event) {
   else delete next[input?'sourceAnchor':'targetAnchor'];
   return next;
 }
+/* A conversational revision can retain the previous layout while adding states
+ * or transitions. Partial geometry must not suppress the initial arrangement. */
+function behaviorBoardHasLayout(graph,layout) {
+  const finite=point=>point && Number.isFinite(point.x) && Number.isFinite(point.y);
+  return !!graph.nodes.length && graph.nodes.every(node=>layout?.nodes?.some(saved=>
+    saved.id===node.id && saved.field===node.field && saved.value===node.value && finite(saved)))
+    && graph.edges.every(edge=>layout?.edges?.some(saved=>saved.id===edge.id && finite(saved.position)));
+}
+/* Moving a state or action releases automatic side hints, including restored
+ * hints. Explicit perimeter attachments still belong to the user's connection. */
+function behaviorBoardReleasePorts(item) {
+  if(item.manualEndpoints || item.sourceAnchor || item.targetAnchor)return item;
+  const next={...item};
+  for(const key of ['sourcePort','targetPort','inputSide','outputSide'])delete next[key];
+  return next;
+}
 function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
   cache.cards ||= new Map();cache.routes ||= new Map();
   const ids=new Set(graph.edges.map(item=>item.id));
@@ -146,7 +177,7 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
     const midX=sourceNode && targetNode ? (sourceNode.x+targetNode.x)/2 : sourceNode?.x || targetNode?.x || 230;
     const baseline=sourceNode && targetNode ? (sourceNode.y+targetNode.y)/2 : sourceNode?.y || targetNode?.y || 180;
     let x=item.position?.x ?? saved?.x ?? midX-width/2;
-    let y=item.position?.y ?? saved?.y ?? (loop?baseline-120-height-index*65:baseline+(index%2===0?-75-height:80+Math.floor(index/2)*65));
+    let y=item.position?.y ?? saved?.y ?? (loop?baseline-120-height-index*65:baseline-height/2);
     if(!item.position && !saved){
       const collides=box=>occupied.some(other=>box.x<other.x+other.width+20 && box.x+box.width+20>other.x && box.y<other.y+other.height+20 && box.y+box.height+20>other.y);
       const desired={x,y};let found=false;
@@ -164,16 +195,24 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
       ? point.x<node.x?'left':'right' : point.y<node.y?'top':'bottom';
     const left={x,y:y+height/2},right={x:x+width,y:y+height/2};
     const outputNode=(item.via || []).map(id=>graph.nodes.find(node=>node.id===id)).find(Boolean) || targetNode;
-    const distance=(node,point)=>node?Math.abs(node.x-point.x)+Math.abs(node.y-point.y):0;
-    const forward=distance(sourceNode,left)+distance(outputNode,right),reverse=distance(sourceNode,right)+distance(outputNode,left);
-    const preferred=reverse<forward || reverse===forward && sourceNode && outputNode && sourceNode.x>outputNode.x?'right':'left';
     const opposite=side=>({left:'right',right:'left',top:'bottom',bottom:'top'})[side];
-    const inputSide=item.inputSide || (item.outputSide?opposite(item.outputSide):saved?.inputSide) || preferred;
-    const outputSide=item.outputSide || (item.inputSide?opposite(item.inputSide):saved?.outputSide) || opposite(inputSide);
     const cardPoint=side=>side==='left'?left:side==='right'?right:{x:x+width/2,y:side==='top'?y:y+height};
+    const placementKey=JSON.stringify([x,y,width,height,sourceNode?.x,sourceNode?.y,outputNode?.x,outputNode?.y]);
+    const stable=saved?.placementKey===placementKey;
+    const distance=(node,side)=>{
+      if(!node)return 0;
+      const p=cardPoint(side),out={x:p.x+(side==='left'?-20:side==='right'?20:0),y:p.y+(side==='top'?-20:side==='bottom'?20:0)};
+      return Math.abs(node.x-out.x)+Math.abs(node.y-out.y);
+    };
+    const sides=loop?['left','right']:['left','right','top','bottom'];
+    const choices=sides.flatMap(input=>sides.filter(output=>output!==input).map(output=>({input,output,
+      cost:distance(sourceNode,input)+distance(outputNode,output)+(output===opposite(input)?0:24)})));
+    const preferred=choices.sort((a,b)=>a.cost-b.cost)[0];
+    const inputSide=item.inputSide || (item.outputSide?opposite(item.outputSide):stable?saved.inputSide:null) || preferred.input;
+    const outputSide=item.outputSide || (item.inputSide?opposite(item.inputSide):stable?saved.outputSide:null) || preferred.output;
     const input=cardPoint(inputSide),output=cardPoint(outputSide);
-    const sourcePort=(item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor):null) || item.sourcePort || saved?.sourcePort || (sourceNode?facing(sourceNode,input):'bottom');
-    const targetPort=(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || saved?.targetPort || (targetNode?facing(targetNode,output):'top');
+    const sourcePort=(item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor):null) || item.sourcePort || (sourceNode?facing(sourceNode,input):'bottom');
+    const targetPort=(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || (targetNode?facing(targetNode,output):'top');
     const geometry={id:item.id,x,y,width,height,sourceNode,targetNode,index,left,right,input,output,inputSide,outputSide,sourcePort,targetPort,
       sourceAnchor:item.sourceAnchor,targetAnchor:item.targetAnchor,measured:!!measured};
     if(item.sources && !item.editing)geometry.sourceBranches=item.sources.map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean)
@@ -181,7 +220,7 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
         sourceAnchor:node.id===item.source?item.sourceAnchor:undefined,
         sourcePort:node.id===item.source && item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor)
           :cache.routes.get('slot:'+item.id+':from:'+node.id+':source')?.side || (node.x>x?'left':'right')}));
-    cache.cards.set(item.id,{x,y,width,height,sourcePort,targetPort,inputSide,outputSide,measured:!!measured});
+    cache.cards.set(item.id,{x,y,width,height,sourcePort,targetPort,inputSide,outputSide,placementKey,measured:!!measured});
     if(item.position && !saved)occupied.push(geometry);
     return geometry;
   });
@@ -252,8 +291,9 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
       ? {...box,x:box.x+5,y:box.y+5,width:box.width-10,height:box.height-10}:box);
     const previous=cache.routes.get(id);
     const valid=previous?.key===key && previous.points.length>1 && previous.points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(previous.points[index],p,obstacles));
-    const task={id,key,geometry,from,fromSide,to,toSide,obstacles,points:valid?previous.points:null};
-    if(task.points)task.points.slice(1).forEach((p,index)=>used.push([task.points[index],p]));
+    const obstacleKey=JSON.stringify(obstacles.map(({x,y,width,height})=>[x,y,width,height]));
+    const task={id,key,geometry,from,fromSide,to,toSide,obstacles,obstacleKey,review:valid && previous.obstacleKey!==obstacleKey,points:valid?previous.points:null,lanes:[]};
+    if(task.points)task.points.slice(1).forEach((p,index)=>{const lane=[task.points[index],p];used.push(lane);task.lanes.push(lane);});
     geometry.segments.push(task);tasks.push(task);routeIds.add(id);
   };
   for(const geometry of cards){
@@ -276,12 +316,15 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
       endpoint(geometry,'target'),geometry.targetPort,[geometry.sourceNode.id,geometry.targetNode.id]);
   }
   for(const task of tasks){
-    if(!task.points){
-      const middle=behaviorBoardRoute(stepOut(task.from,task.fromSide),stepOut(task.to,task.toSide),task.obstacles,used);
+    if(!task.points || task.review){
+      const own=new Set(task.lanes);
+      for(let index=used.length-1;index>=0;index--)if(own.has(used[index]))used.splice(index,1);
+      const middle=behaviorBoardRoute(stepOut(task.from,task.fromSide),stepOut(task.to,task.toSide),task.obstacles,used,{start:task.fromSide,end:task.toSide});
       const points=middle.length?[task.from,...middle,task.to].filter((p,index,all)=>!index || p.x!==all[index-1].x || p.y!==all[index-1].y):[];
-      task.points=points.length && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,task.obstacles))?points:[];
+      const clear=points.length && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,task.obstacles));
+      if(!task.points || clear && behaviorBoardRouteCost(points)+24<behaviorBoardRouteCost(task.points))task.points=clear?points:[];
       task.points.slice(1).forEach((p,index)=>used.push([task.points[index],p]));
-      cache.routes.set(task.id,{key:task.key,points:task.points});
+      cache.routes.set(task.id,{key:task.key,points:task.points,obstacleKey:task.obstacleKey});
     }
   }
   for(const id of cache.routes.keys())if(!routeIds.has(id))cache.routes.delete(id);
@@ -480,6 +523,9 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
     // Align the label's connector center with state grid rows so a simple
     // transition stays straight instead of adding a 1px height-offset dogleg.
     item.position={x:behaviorBoardSnap(model.x),y:behaviorBoardSnap(model.y+model.height/2)-model.height/2};});
+  // ELK port hints reserve layers; actual automatic sides follow the snapped
+  // geometry, using the same rules as dragging and hand-built behavior graphs.
+  if(next.kind!=='base')next.edges=next.edges.map(behaviorBoardReleasePorts);
   // Build exactly the same endpoint identities used by incremental dragging.
   // Keep an ELK route when snapping preserves clearance; otherwise the local
   // orthogonal router repairs only that relationship.

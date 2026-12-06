@@ -34,24 +34,12 @@ async function chat(selection,draft){
     assert.deepEqual(opened.params.selection,{...focus,...identity});
     assert.deepEqual(opened.clears,[],'Opened teaching/proposal remains scoped for successive messages');
   }
+  const parentFocus={unit_id:'esp32_desk_led',teaching_id:'parent-calls-only'};
+  assert.deepEqual((await chat(parentFocus,null)).params.selection,parentFocus,
+    'A parent composed only of child calls retains behavior-level chat context without inventing a native transition');
   assert.equal((await chat(focus,{...draft,complete:false})).params.selection,undefined,'Incomplete edits cannot become partial teaching context');
-  const selectionStart=page.indexOf('              const next=selection?.id ? {');
-  const selectionBody=page.slice(selectionStart,page.indexOf('            })}',selectionStart));
-  const projectSelection=new Function('selection','previous','unitId',selectionBody);
-  const pendingSelection=projectSelection({id:'hello',teaching_id:'wave',proposal_id:'bundle'},null,'go2');
-  assert.deepEqual(pendingSelection,{unit_id:'go2',transition_id:'hello',teaching_id:'wave',proposal_id:'bundle'},
-    'Selecting one of several pending behaviors preserves its own ID together with the bundle ID');
-  const workspace=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8');
-  const start=workspace.indexOf('    // Editing a base relationship');
-  const projection=workspace.slice(start,workspace.indexOf('  },[graph,selected,catalog,sizes]);',start));
-  const editedEdge={id:'blink',dirty:true,definition:draft.definition};
-  let result;
-  new Function('graph','editingEdge','saveEdge','payloadFor','issuesFor','callbacks',projection)(
-    {kind:'base',materials:[]},editedEdge,null,item=>item,()=>[],{current:{onDraftChange:value=>{result=value;}}});
-  assert.deepEqual(result.definition,draft.definition,'An actual base edit reaches the role Graph');
-  assert.equal(result.complete,true);assert.equal(result.workspace_kind,'base');
-  new Function('graph','editingEdge','saveEdge','payloadFor','issuesFor','callbacks',projection)(
-    {kind:'base',materials:[]},null,null,()=>{throw Error('Unedited control exported');},()=>[],{current:{onDraftChange:value=>{result=value;}}});
-  assert.equal(result,null);
-  console.log('PASS: actual chat handler scopes opened teachings and complete edits, ignores control focus, and exports actual base drafts.');
+  // Browser scenarios --teaching-bundle/--statechart-visual exercise the actual
+  // selection callbacks and embedded editor. Do not extract JSX fragments by
+  // indentation: their layout is not the selection or draft contract.
+  console.log('PASS: actual chat handler scopes opened teachings and complete edits, ignores control focus, and rejects incomplete draft context.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
