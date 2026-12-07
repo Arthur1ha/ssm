@@ -33,10 +33,10 @@ const intelligent={...policy,policy_id:'smart',name:'灯闪烁时智能回应',d
     {teaching_id:'wave',revision:1,conditions:[],situation:'适合简单招呼'}]}};
 const c=bundle([],[intelligent]);
 const aMarkup=render(a),bMarkup=render(b),cMarkup=render(c,[behavior,waving]);
-assert(aMarkup.includes('行为：跳舞')&&!aMarkup.includes('白板启动绑定：'),'A saves one independent behavior');
-for(const text of ['行为：跳舞','白板启动绑定：灯闪烁时跳舞','固定响应','灯照明变为闪烁','确认并保存','不执行动作'])
+assert(aMarkup.includes('行为：跳舞')&&!aMarkup.includes('自动响应设置：'),'A saves one independent behavior');
+for(const text of ['行为：跳舞','自动响应设置：灯闪烁时跳舞','固定响应','灯照明变为闪烁','确认并保存','不执行动作'])
   assert(bMarkup.includes(text),'B exposes the complete transaction: '+text);
-for(const text of ['白板启动绑定：灯闪烁时智能回应','智能选择','跳舞','挥手','暂不行动','信息不足'])
+for(const text of ['自动响应设置：灯闪烁时智能回应','智能选择','跳舞','挥手','暂不行动','信息不足'])
   assert(cMarkup.includes(text),'C names existing candidates and skip: '+text);
 assert(!cMarkup.includes('data-training-behavior='),'A policy-only teaching must not invent behavior copies');
 assert(!aMarkup.includes('reusable'),'Backend-derived scope must not become a user choice');
@@ -46,7 +46,7 @@ const saved=render({...b,confirmed:true},[{...behavior,load_status:'loaded',load
 assert(saved.includes('行为已由设备加载')&&!saved.includes('确认并保存'));
 const waiting=render({...b,confirmed:true},[behavior]);
 assert(waiting.includes('等待设备加载')&&waiting.includes('保存不表示已执行'));
-assert(render({...c,confirmed:true},[behavior,waving]).includes('白板启动绑定已保存'));
+assert(render({...c,confirmed:true},[behavior,waving]).includes('自动响应设置已保存'));
 assert.equal(context.trainingProposalBehavior(c),null,'A policy-only proposal has no canvas projection');
 assert.equal(context.trainingProposalBehavior(bundle([behavior,waving],[]),'wave').after.name,'挥手');
 const projected=context.trainingProposalBehavior(b,'dance');
@@ -105,7 +105,7 @@ const graph={...behavior,teaching_id:'routine',name:'阶段互动',definition:{.
 const graphMarkup=render(bundle([graph],[]));
 for(const text of ['从站立开始','持续等待内部事件','查看内部流程','等待：灯照明变为闪烁','条件：请求者是主人','到达后继续','次数 2'])
   assert(graphMarkup.includes(text),'Internal graph semantics remain inside their parent behavior: '+text);
-assert(!graphMarkup.includes('白板启动绑定：'),'An internal event is not presented as another external subscription');
+assert(!graphMarkup.includes('自动响应设置：'),'An internal event is not presented as another external subscription');
 const nativeBoard=bundle([graph],[{...policy,definition:{...policy.definition,
   candidates:[{teaching_id:graph.teaching_id,revision:graph.revision}]}}]);
 const board={board_id:'board-native',unit_id:'go2',name:'互动',revision:1,desired_status:'enabled',behavior_id:graph.teaching_id};
@@ -113,7 +113,7 @@ nativeBoard.boards=[{operation:'create',expected_revision:0,before:null,after:bo
 nativeBoard.behaviors[0].board_id=board.board_id;
 nativeBoard.policies[0].board_id=board.board_id;
 const boardMarkup=render(nativeBoard);
-assert(boardMarkup.includes('白板：互动') && boardMarkup.includes('启动事件：'));
+assert(boardMarkup.includes('任务编排：互动') && boardMarkup.includes('启动事件：'));
 assert(!boardMarkup.includes('<h3 class="training-event-sentence">行为：'),
   'The board root is an internal statechart, not an independent library behavior');
 const boardReceipt={saved:true,executed:false,proposal_id:'proposal',behaviors:[graph],
@@ -124,7 +124,7 @@ assert(!context.trainingBundleReceipt(nativeBoard,{...boardReceipt,boards:[]}),
 const removed=bundle([behavior],[policy]);
 removed.behaviors[0].operation='remove';removed.policies[0].operation='remove';
 const removedMarkup=render(removed);
-assert(removedMarkup.includes('删除行为：跳舞')&&removedMarkup.includes('删除启动绑定：灯闪烁时跳舞'),
+assert(removedMarkup.includes('删除行为：跳舞')&&removedMarkup.includes('删除自动响应设置：灯闪烁时跳舞'),
   'Response grouping cannot hide separately removed objects');
 assert(render(bundle([],[{...policy,desired_status:'disabled'}]),[behavior]).includes('保存后保持停用'),
   'A disabled response must not look active in its confirmation');
@@ -296,7 +296,7 @@ async function canvasResponseCheck(){
   await read().saveDraft({name:'手动行为',definition});
   assert.equal(boardSaves,1,'A manual behavior needs no response policy');
   partialReceipt=true;
-  await assert.rejects(()=>read().saveDraft({...draft,name:'不完整回执'}),/完整教导保存回执/);
+  await assert.rejects(()=>read().saveDraft({...draft,name:'不完整回执'}),/完整编排保存回执/);
 }
 hookCheck().then(canvasResponseCheck).then(()=>console.log('PASS: independent behavior, combined teaching, canvas event splitting/update/removal, lost-response recovery, existing candidate references, exact receipts, backend-derived scope, and retired draft rejection.'))
   .catch(error=>{console.error(error);process.exitCode=1;});

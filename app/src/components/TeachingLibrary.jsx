@@ -62,7 +62,7 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
         {children}
       </div>
       {canEdit && <button {...deleteProps} type="button" className="teaching-library__delete"
-        aria-label={'删除'+(kind==='board'?'白板':'行为')+'：'+label} aria-hidden={!(open || offset<0)} tabIndex={open?0:-1}
+        aria-label={'删除'+(kind==='board'?'编排':'行为')+'：'+label} aria-hidden={!(open || offset<0)} tabIndex={open?0:-1}
         disabled={busy} onClick={onRemove}>删除</button>}
     </div>
     {relations}
@@ -148,33 +148,33 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
       onRemove={()=>navigate({...navigation,action:'delete'})}>
       <button type="button" data-workboard-library-item={key} data-workboard-policy-projection={projection?navigation.policyId:undefined}
         className={'teaching-library__entry'+(selected?' is-selected':'')}
-        aria-label={'打开白板：'+board.name} aria-pressed={selected} aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
+        aria-label={'打开编排：'+board.name} aria-pressed={selected} aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
         onClick={()=>navigate(navigation)}><span>{board.name}</span></button>
     </TeachingLibrarySwipeRow>;
   };
-  return <nav className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="编排资源">
-    <button type="button" className="teaching-library__toggle" aria-label={expanded?'收起编排资源':'展开编排资源'}
-      aria-expanded={expanded} aria-controls={contentId} title={expanded?'收起编排资源':'展开编排资源'}
+  return <nav className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="编排目录">
+    <button type="button" className="teaching-library__toggle" aria-label={expanded?'收起编排目录':'展开编排目录'}
+      aria-expanded={expanded} aria-controls={contentId} title={expanded?'收起编排目录':'展开编排目录'}
       onClick={()=>setExpanded(value=>!value)}>
       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
-      {expanded && <span>编排资源</span>}
+      {expanded && <span>编排目录</span>}
     </button>
     <div id={contentId} className="teaching-library__content" hidden={!expanded}>
       <button type="button" className={'teaching-library__entry teaching-library__base'+(!responseActive && !target?' is-selected':'')}
         aria-pressed={!responseActive && !target} onClick={()=>onNavigate({kind:'base'})}>
         <span>基础状态机</span></button>
       <div className="teaching-library__list">
-        <section className="teaching-library__group" aria-label="我的白板">
-          <span className="teaching-library__group-label">我的白板 <span>{boards.length+projected.length}</span></span>
+        <section className="teaching-library__group" aria-label="任务编排">
+          <span className="teaching-library__group-label">任务编排 <span>{boards.length+projected.length}</span></span>
           {boards.map(board=>renderBoard(board,{kind:'board',id:board.board_id},responseActive && responseSelection?.board_id===board.board_id))}
           {projected.map(policy=>renderBoard({...policy,policy_ids:[policy.policy_id]},policyNavigation(policy.policy_id),
             responseActive && !!responseSelection?.projection && responseSelection.policy_id===policy.policy_id,true))}
-          {responseActive && responseSelection?.workboard && !responseSelection.board_id && !responseSelection.projection && <span className="teaching-library__entry is-selected">新的白板</span>}
+          {responseActive && responseSelection?.workboard && !responseSelection.board_id && !responseSelection.projection && <span className="teaching-library__entry is-selected">新的编排</span>}
           {workboards?.error && <p className="teaching-library__error" role="alert">{workboards.error}</p>}
-          {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建白板"
-            onClick={()=>navigate({kind:'board',fresh:true})}>＋ 新建白板</button>}
+          {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建编排"
+            onClick={()=>navigate({kind:'board',fresh:true})}>＋ 新建编排</button>}
         </section>
-        <section className="teaching-library__group" aria-label="行为资源">
+        <section className="teaching-library__group" aria-label="行为库">
         <span className="teaching-library__group-label">行为库 <span>{records.length}</span></span>
         {records.map(record=>{
           const proposal=proposals.find(item=>item.teaching_id===record.teaching_id);

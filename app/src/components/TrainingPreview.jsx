@@ -1,7 +1,7 @@
 function TrainingEventChain({view}) {
   const paths = view.paths?.length ? view.paths : [{source:view.source,target:view.target,stepIndex:0}];
   const steps = [...new Set(paths.map(path => path.stepIndex ?? 0))].sort((a,b) => a-b);
-  if (steps.length > 1) return <div className="training-event-chain training-event-chain--ordered" aria-label="规则执行顺序">
+  if (steps.length > 1) return <div className="training-event-chain training-event-chain--ordered" aria-label="动作执行顺序">
     <span className="training-event-chain__trigger">{view.eventText}</span>
     {steps.map((stepIndex,index)=>{
       const alternatives=paths.filter(path=>path.stepIndex===stepIndex);
@@ -126,13 +126,13 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
     finally{latch.current=false;setPending('');}
   };
   return <section className={`training-change${editable?' training-change--open':''}${loaded?' training-change--active':''}`}
-    data-training-bundle={proposal.proposal_id} aria-label={editable?'待确认教导':'教导确认结果'} aria-busy={!!pending}>
-    <div className="training-change__meta"><span className="training-change__kind">{proposal.confirmed && <Icon name="check" size={14}/>}教导</span>
+    data-training-bundle={proposal.proposal_id} aria-label={editable?'待确认编排建议':'编排保存结果'} aria-busy={!!pending}>
+    <div className="training-change__meta"><span className="training-change__kind">{proposal.confirmed && <Icon name="check" size={14}/>}编排建议</span>
       <span className="training-change__status" role="status">{status}</span></div>
     {boards.map(change=>{
       const board=change.after,root=knownBehaviors.find(item=>item.teaching_id===board.behavior_id);
       return <section key={board.board_id} className="training-bundle-object" data-training-board={board.board_id}>
-        <h3 className="training-event-sentence">{change.operation==='update'?'更新白板':'白板'}：{board.name}</h3>
+        <h3 className="training-event-sentence">{change.operation==='update'?'更新编排':'任务编排'}：{board.name}</h3>
         {policies.filter(item=>item.board_id===board.board_id && item.operation!=='remove').map(item=><p key={item.after.policy_id}>
           启动事件：{trainingSharedEventText(item.after.definition.trigger,catalog) || '事件待同步'}
         </p>)}
@@ -142,7 +142,7 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
     {policies.filter(change=>!change.board_id).map(change=>{
       const policy=change.after || change.before;
       return <section key={policy.policy_id} className="training-bundle-object" data-training-policy={policy.policy_id}>
-        <h3 className="training-event-sentence">{change.operation==='remove'?'删除启动绑定':change.operation==='update'?'更新白板启动绑定':'白板启动绑定'}：{policy.name}</h3>
+        <h3 className="training-event-sentence">{change.operation==='remove'?'删除自动响应设置':change.operation==='update'?'更新自动响应设置':'自动响应设置'}：{policy.name}</h3>
         {change.operation!=='remove' && <>
           {policy.desired_status==='disabled' && <p className="training-rule-group__description">保存后保持停用。</p>}
           <TrainingPolicySummary policy={policy} behaviors={knownBehaviors} catalog={catalog} changes={behaviors}
@@ -155,18 +155,18 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
       return <section key={behavior.teaching_id} className="training-bundle-object" data-training-behavior={behavior.teaching_id}>
         <h3 className="training-event-sentence">{removed?'删除行为':change.operation==='update'?'更新行为':'行为'}：{behavior.name}</h3>
         {!removed && <TrainingBehaviorDefinition behavior={behavior} catalog={catalog} knownBehaviors={knownBehaviors}/>}
-        {!removed && <p className="training-rule-group__description">可以直接执行，也可以在白板中引用。</p>}
+        {!removed && <p className="training-rule-group__description">可以直接执行，也可以在任务编排中引用。</p>}
         {!removed && onLocate && <button type="button" className="training-event-locate" onClick={()=>locateBehavior(behavior,change)} aria-label={`展开行为：${behavior.name}`}>展开行为</button>}
       </section>;
     })}
     {editable && <p className="training-event-notice">确认后一起保存以上编排与行为，不执行动作。</p>}
     {proposal.confirmed && active.length>0 && <p className="training-event-notice" role="status">{loaded?'行为已由设备加载。':'行为已保存，等待设备加载；保存不表示已执行。'}</p>}
     {proposal.confirmed && policies.some(change=>change.operation!=='remove' && change.after?.desired_status==='enabled')
-      && <p className="training-event-notice">白板启动绑定已保存，后续事件发生时按编排执行。</p>}
-    {proposal.cancelled && <p className="training-event-notice">本次教导未保存。</p>}
-    {(proposal.superseded || proposal.superseded_by) && <p className="training-event-notice">后续对话已调整这份教导，请查看新的提案。</p>}
-    {proposal.expired && !proposal.confirmed && <p className="training-event-notice">这份教导提案已过期。</p>}
-    {editable && proposal.confirmation_allowed===false && <p className="training-event-notice">{proposal.reasonText || '当前无法保存，请重新检查行为、策略和设备能力。'}</p>}
+      && <p className="training-event-notice">自动响应设置已保存，后续事件发生时按编排执行。</p>}
+    {proposal.cancelled && <p className="training-event-notice">本次编排建议未保存。</p>}
+    {(proposal.superseded || proposal.superseded_by) && <p className="training-event-notice">后续对话已调整这份编排建议，请查看新的提案。</p>}
+    {proposal.expired && !proposal.confirmed && <p className="training-event-notice">这份编排建议已过期。</p>}
+    {editable && proposal.confirmation_allowed===false && <p className="training-event-notice">{proposal.reasonText || '当前无法保存，请重新检查编排、行为和设备能力。'}</p>}
     {(error || actionError) && <p className="training-error" role="alert">{error || actionError}</p>}
     {editable && <div className="training-actions">
       <button type="button" className="btn training-actions__cancel" disabled={!!pending} onClick={()=>run('cancel',onCancel)}>{pending==='cancel'?'正在取消…':'先不保存'}</button>

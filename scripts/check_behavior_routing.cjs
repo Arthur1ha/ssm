@@ -6,7 +6,7 @@ const code=fs.readFileSync('app/src/utils/behaviorLayout.js','utf8')+'\n'+worksp
 const context=vm.createContext({});vm.runInContext(code,context);
 // ELK uses realm-local Array checks; instantiate its graph adapter in Node's
 // realm rather than passing graph objects across a VM boundary.
-const autoEngine=new Function('ELK',code+';return {auto:behaviorBoardAutoLayout,layout:behaviorBoardLayout};')(require('../app/vendor/elk.bundled.js'));
+const autoEngine=new Function('ELK',code+';return {auto:behaviorBoardAutoLayout,layout:behaviorBoardLayout,scene:behaviorBoardSceneLayout,structureKey:behaviorBoardStructureKey,measurementKey:behaviorBoardMeasurementKey,geometryKey:behaviorBoardGeometryKey};')(require('../app/vendor/elk.bundled.js'));
 const layout=(graph,sizes,cache)=>context.behaviorBoardLayout(graph,sizes,cache);
 const clone=value=>JSON.parse(JSON.stringify(value));
 const graph={nodes:[{id:'a',x:200,y:200},{id:'b',x:650,y:200},{id:'c',x:650,y:550},{id:'d',x:1050,y:550}],
@@ -249,6 +249,189 @@ assert.deepEqual(clone(sharedEdit.edges[0].sources),['off','on','blink'],
   assert.equal(groupedPaths[0].paths.length,4,'ELK renders each grouped input and the real output');
   assert(!groupedPaths[0].blocked,'Legacy grouped routing remains complete after arrangement');
   console.log('PASS: ELK grid alignment, reserved label/node space, reciprocal endpoints, distinct outgoing routes, perimeter loops and orthogonal paths.');
+
+  // All editable elements share one spatial model. Identities intentionally use
+  // generic phases and events rather than device actions or one example flow.
+  const phase=id=>({id,field:'phase',value:id,x:0,y:0});
+  const transition=(id,source,target,event=null)=>({id,source,target,via:[],
+    definition:{steps:[],trigger:event?{event_id:event,where:{detected:true}}:null}});
+  const editable={kind:'draft',behaviorGraph:true,entry:'alpha',terminals:['delta'],
+    nodes:['alpha','beta','gamma','delta','unconnected'].map(phase),
+    edges:[transition('stay','alpha','alpha'),transition('advance','alpha','beta'),
+      transition('alternative','alpha','gamma'),transition('return','beta','alpha','event.one'),
+      transition('finish','gamma','delta','event.two'),transition('next','beta','delta','event.three'),
+      {...transition('incomplete',null,null,'event.four')}],
+    materials:[{id:'loose-one',kind:'action',x:0,y:0},{id:'loose-two',kind:'event',x:0,y:0}],links:[]};
+  const dimensions=Object.fromEntries(editable.edges.map((edge,index)=>[edge.id,{width:150+index*31,height:38+(index%3)*17}]));
+  dimensions['material:loose-one']={width:340,height:92};
+  dimensions['material:loose-two']={width:210,height:76};
+  const originalEditable=clone(editable),organized=await autoEngine.auto(editable,dimensions,120,56);
+  assert.deepEqual(editable,originalEditable,'Arranging a complete whiteboard does not mutate business data');
+  const scene=autoEngine.scene(organized.graph,dimensions,organized.cache,120,56);
+  const visualBoxes=[...organized.graph.nodes.map(node=>({id:'state:'+node.id,x:node.x-60,y:node.y-28,width:120,height:56})),
+    ...scene.geometries.filter(item=>!item.isLink),
+    ...scene.decisions.map(item=>({id:'decision:'+item.key,x:item.x-item.width/2,y:item.y-item.height/2,width:item.width,height:item.height})),
+    ...scene.materials];
+  assert.equal(scene.decisions.length,4,'Every distinct source/event group gets a shared decision, including single candidates');
+  assert.equal(scene.decisions.find(item=>item.source.id==='alpha').branches.length,3,'A decision owns all its candidate responses');
+  assert.equal(scene.materials.length,2,'Disconnected materials participate in the same arrangement');
+  assert(scene.geometries.every(item=>!item.blocked),'Complete and partially connected drafts both remain routable');
+  assert(!scene.hasBlockedRoutes && scene.decisions.every(item=>!item.blocked && item.paths.length===1),
+    'Every shared input retains one continuous state-to-decision connection');
+  for(let index=0;index<visualBoxes.length;index++)for(const other of visualBoxes.slice(index+1))
+    assert(!intersects(visualBoxes[index],other),`The full scene reserves space: ${visualBoxes[index].id}/${other.id}`);
+  for(const box of visualBoxes){
+    assert(box.x>=scene.bounds.x && box.y>=scene.bounds.y
+      && box.x+box.width<=scene.bounds.x+scene.bounds.width && box.y+box.height<=scene.bounds.y+scene.bounds.height,
+      `Fit bounds include every visible element: ${box.id}`);
+  }
+  assert(!scene.boxes.some(item=>item.type==='event'),'Inline trigger summaries do not reserve detached event-label boxes');
+  assert(scene.decisions.every(item=>!Object.hasOwn(item,'label')),'Decision geometry contains no invisible event-label reservation');
+  assert.equal(scene.materials.find(item=>item.id==='loose-one').height,92,'Measured loose material height participates in occupancy');
+  const decisionsByBranch=new Map(scene.decisions.flatMap(decision=>decision.branches.map(branch=>[branch.id,decision])));
+  for(const item of scene.geometries.filter(item=>decisionsByBranch.has(item.id))){
+    const route=organized.cache.routes.get(item.id+':0');
+    assert(route?.points?.length>1,`Every candidate retains an input route: ${item.id}`);
+    assert.deepEqual(clone(route.points.at(-1)),clone(item.input),`The displayed input uses the actual action port: ${item.id}`);
+  }
+  for(const [id,row] of organized.cache.routes)if(row.points){
+    assert(row.points.slice(1).every((point,index)=>point.x===row.points[index].x || point.y===row.points[index].y),
+      `Every final scene route is orthogonal: ${id}`);
+    assert(row.points.slice(1).every((point,index)=>!context.behaviorBoardSegmentBlocked(row.points[index],point,visualBoxes)),
+      `Every final scene route avoids visible nodes, decisions, labels and materials: ${id}`);
+  }
+  const permuted={...editable,nodes:[...editable.nodes].reverse(),edges:[...editable.edges].reverse(),materials:[...editable.materials].reverse()};
+  const reorder=await autoEngine.auto(permuted,dimensions,120,56),reorderedScene=autoEngine.scene(reorder.graph,dimensions,reorder.cache,120,56);
+  const positions=value=>value.map(({id,x,y})=>({id,x,y})).sort((a,b)=>a.id.localeCompare(b.id));
+  assert.deepEqual(positions(reorder.graph.nodes),positions(organized.graph.nodes),'State positions do not depend on editor array order');
+  assert.deepEqual(positions(reorderedScene.geometries),positions(scene.geometries),'Action positions do not depend on candidate insertion order');
+  assert.deepEqual(positions(reorderedScene.decisions.map(item=>({...item,id:item.key}))),positions(scene.decisions.map(item=>({...item,id:item.key}))),
+    'Shared decision placement is independent of whichever branch appears first');
+  const topologyKey=autoEngine.structureKey(editable);
+  assert.equal(autoEngine.structureKey(permuted),topologyKey,'Equivalent graph permutations have the same structural identity');
+  const presentation=clone(editable);presentation.nodes[0].x=999;presentation.edges[0].position={x:400,y:300};
+  presentation.edges[0].runtime_run_id='telemetry';presentation.edges[0].definition.steps=[{defaults:{speed:.2}}];
+  assert.equal(autoEngine.structureKey(presentation),topologyKey,'Coordinates, runtime presentation and action parameters do not alter topology');
+  const reattached=clone(presentation);reattached.edges[0].sourceAnchor={x:.7,y:0};reattached.edges[0].sourcePort='top';
+  assert.notEqual(autoEngine.geometryKey(reattached),autoEngine.geometryKey(presentation),
+    'Reconnecting the same logical endpoints at a different perimeter point invalidates routing geometry');
+  for(const change of [
+    graph=>graph.nodes.push(phase('added')),
+    graph=>graph.edges.push(transition('added','delta','alpha')),
+    graph=>{graph.edges[0].target='delta';},
+    graph=>{graph.edges[0].definition.trigger={event_id:'another.event'};},
+    graph=>graph.edges.pop(),
+    graph=>graph.materials.push({id:'new-material',kind:'action',x:0,y:0}),
+  ]){const changedGraph=clone(editable);change(changedGraph);assert.notEqual(autoEngine.structureKey(changedGraph),topologyKey,'All structural editing operations invalidate the shared layout');}
+  assert.notEqual(autoEngine.measurementKey(editable,dimensions),autoEngine.measurementKey(editable,{...dimensions,'material:loose-two':{width:210,height:110}}),
+    'Resizing any whiteboard element invalidates the shared occupied-space calculation');
+  const extendedScene=clone(organized.graph);
+  extendedScene.nodes.push({...phase('new-island'),x:scene.bounds.x+scene.bounds.width+300,y:scene.bounds.y});
+  const increment=await autoEngine.auto(extendedScene,dimensions,120,56,{cache:organized.cache,preservePositions:true});
+  const incrementalScene=autoEngine.scene(increment.graph,dimensions,increment.cache,120,56);
+  assert(!incrementalScene.hasBlockedRoutes && incrementalScene.decisions.every(item=>!item.blocked && item.paths.length===1),
+    'Incremental edits retain shared input routes as well as visible node positions');
+  assert.deepEqual(positions(increment.graph.nodes.filter(node=>node.id!=='new-island')),positions(organized.graph.nodes),
+    'Automatically admitting a new isolated node preserves every existing clear state position');
+  assert.deepEqual(positions(increment.graph.edges.map(edge=>({id:edge.id,...edge.position}))),positions(organized.graph.edges.map(edge=>({id:edge.id,...edge.position}))),
+    'Incremental organization preserves clear action positions instead of rearranging the board');
+  const incomingAnchor={x:.25,y:0},outgoingAnchor={x:.75,y:1};
+  const explicit={kind:'draft',behaviorGraph:true,entry:'source',terminals:['target'],
+    nodes:[{...phase('source'),x:100,y:300},{...phase('target'),x:900,y:300}],materials:[],links:[],
+    edges:[{...transition('attached','source','target'),sourceAnchor:incomingAnchor,targetAnchor:outgoingAnchor,
+      sourcePort:'top',targetPort:'bottom',manualEndpoints:true,position:{x:480,y:200}}]};
+  const attached=await autoEngine.auto(explicit,{attached:{width:210,height:55}},120,56,{preservePositions:true});
+  const attachedScene=autoEngine.scene(attached.graph,{attached:{width:210,height:55}},attached.cache,120,56);
+  const stateStart=attached.graph.nodes.find(node=>node.id==='source'),stateEnd=attached.graph.nodes.find(node=>node.id==='target');
+  assert.deepEqual(clone(attachedScene.decisions[0].routePoints[0]),{x:stateStart.x-30,y:stateStart.y-28},
+    'Inserting a shared decision preserves the original state perimeter attachment');
+  assert.deepEqual(clone(attached.cache.routes.get('attached:1').points.at(-1)),{x:stateEnd.x+30,y:stateEnd.y+28},
+    'The action output retains the independently chosen target attachment');
+  const fresh={kind:'draft',nodes:[{id:'from',x:100,y:200},{id:'to',x:700,y:200}],materials:[],
+    edges:[{id:'a-unplaced',source:'from',target:'to'},
+      {id:'z-placed',source:'from',target:'to',position:{x:310,y:179}}]};
+  const freshSizes={'a-unplaced':{width:180,height:42},'z-placed':{width:180,height:42}};
+  const admitted=await autoEngine.auto(fresh,freshSizes,110,48,{preservePositions:true});
+  const admittedScene=autoEngine.scene(admitted.graph,freshSizes,admitted.cache,110,48);
+  assert(!intersects(...admittedScene.geometries),'Fresh allocation reserves explicit positions before placing any unpositioned action');
+  assert.deepEqual(admitted.graph.edges.find(edge=>edge.id==='z-placed').position,{x:310,y:179},
+    'A later explicitly placed action retains its clear position when an earlier action is new');
+  const narrow={nodes:[{id:'from',x:100,y:200},{id:'nearby',x:225,y:200},{id:'to',x:700,y:200}],
+    edges:[{id:'narrow',source:'from',target:'to',position:{x:300,y:179},inputSide:'left',outputSide:'right'}]};
+  const narrowCache={},narrowRoute=layout(narrow,{narrow:{width:180,height:42}},narrowCache)[0];
+  assert(!narrowRoute.blocked && narrowRoute.paths.length===2,
+    'A clear narrow corridor near an endpoint remains routable even when a full lead would enter neighboring clearance');
+  const nearby={x:170,y:176,width:110,height:48};
+  const points=narrowCache.routes.get('narrow:0').points;
+  assert(points.slice(1).every((point,index)=>!context.behaviorBoardSegmentBlocked(points[index],point,[nearby])),
+    'Shortening the endpoint lead preserves real obstacle clearance throughout the detour');
+  const sideAt=(point,box)=>Math.abs(point.x-box.x)<.001?'left':Math.abs(point.x-box.x-box.width)<.001?'right'
+    :Math.abs(point.y-box.y)<.001?'top':Math.abs(point.y-box.y-box.height)<.001?'bottom':null;
+  const noReverse=(points,id)=>{
+    const clean=points.filter((point,index)=>!index || point.x!==points[index-1].x || point.y!==points[index-1].y);
+    for(let index=1;index<clean.length-1;index++){
+      const a=clean[index-1],b=clean[index],c=clean[index+1];
+      assert((b.x-a.x)*(c.x-b.x)+(b.y-a.y)*(c.y-b.y)>=0,`A continuous route never reverses at an automatic join: ${id}`);
+    }
+  };
+  const semanticCases=[
+    {entry:'root',nodes:['root'].map(phase),edges:[transition('repeat','root','root')]},
+    {entry:'root',nodes:['root','branch','end'].map(phase),edges:[transition('repeat','root','root'),
+      transition('advance','root','branch'),transition('complete','branch','end','event.continue')]},
+    {entry:'root',nodes:['root','same-pose-later'].map(id=>({...phase(id),value:'same-pose'})),
+      edges:[transition('same-pose-transition','root','same-pose-later')]},
+  ];
+  for(const [caseIndex,input] of semanticCases.entries())for(const renamed of [false,true]){
+    const rename=id=>renamed?'renamed_'+id:id;
+    const semantic={kind:'draft',behaviorGraph:true,entry:rename(input.entry),materials:[],links:[],
+      nodes:input.nodes.map(node=>({...node,id:rename(node.id),value:'arbitrary_'+node.value})),
+      edges:input.edges.map(edge=>({...clone(edge),source:rename(edge.source),target:rename(edge.target)}))};
+    if(renamed){semantic.nodes.reverse();semantic.edges.reverse();}
+    const measured=Object.fromEntries(semantic.edges.map(edge=>[edge.id,{width:180,height:48}]));
+    const result=await autoEngine.auto(semantic,measured,120,56),full=autoEngine.scene(result.graph,measured,result.cache,120,56);
+    assert.equal(result.graph.nodes.length,semantic.nodes.length,'Equal physical values never merge independently identified flow states');
+    for(const decision of full.decisions){
+      const originalState=result.graph.nodes.find(node=>node.id===decision.source.id);
+      const stateBox={x:originalState.x-60,y:originalState.y-28,width:120,height:56};
+      const decisionBox={x:decision.x-decision.width/2,y:decision.y-decision.height/2,width:decision.width,height:decision.height};
+      const shared=result.cache.routes.get(decision.labelId+':0')?.points;
+      assert.equal(decision.paths.length,1,'Inline trigger text does not interrupt the semantic state-to-decision connection');
+      assert(shared?.length>1 && sideAt(shared[0],stateBox),'The shared input begins at its original source state');
+      const decisionInputSide=sideAt(shared.at(-1),decisionBox);
+      assert(decisionInputSide,'The shared input terminates at its own decision boundary');
+      noReverse(shared,decision.key);
+      for(const branch of decision.branches){
+        const action=full.geometries.find(item=>item.id===branch.id),incoming=result.cache.routes.get(branch.id+':0').points;
+        const outgoing=result.cache.routes.get(branch.id+':1').points;
+        assert.notEqual(decisionInputSide,sideAt(incoming[0],decisionBox),'Decision inputs and candidate outputs use distinct faces');
+        assert.deepEqual(clone(incoming.at(-1)),clone(action.input),'The next semantic segment ends at the actual action input');
+        assert.deepEqual(clone(outgoing[0]),clone(action.output),'The return segment begins at the actual action output');
+        const target=result.graph.nodes.find(node=>node.id===branch.target);
+        const targetBox={x:target.x-60,y:target.y-28,width:120,height:56};
+        assert(sideAt(outgoing.at(-1),targetBox),'The action output returns to its declared original target state');
+        noReverse(incoming,branch.id+':input');noReverse(outgoing,branch.id+':output');
+        if(branch.source===branch.target){
+          assert(stateBox.x+stateBox.width<decisionBox.x && decisionBox.x+decisionBox.width<action.x,
+            `A logical self-loop preserves state, decision and action order: ${caseIndex}/${renamed}`);
+          assert.notEqual(sideAt(shared[0],stateBox),sideAt(outgoing.at(-1),stateBox),'A self-loop departs and returns at different state faces');
+          const lower=Math.max(stateBox.y+stateBox.height,decisionBox.y+decisionBox.height,action.y+action.height);
+          assert(outgoing.some(point=>point.y>lower),'Logical feedback returns around the outside of the forward state/decision/action chain');
+        }
+      }
+    }
+  }
+  // Trigger summaries belong to the existing action card. Removing their
+  // separate reservation retains the state, decision and action themselves.
+  const compactInput={...clone(semanticCases[0]),kind:'draft',behaviorGraph:true,materials:[],links:[]};
+  const compactSizes={repeat:{width:180,height:48}};
+  const compacted=await autoEngine.auto(compactInput,compactSizes,120,56);
+  const compactScene=autoEngine.scene(compacted.graph,compactSizes,compacted.cache,120,56);
+  assert.deepEqual(compactScene.boxes.map(item=>item.type).sort(),['action','decision','state'],
+    'A fixed self-loop retains exactly its original state, decision and action');
+  const state=compacted.graph.nodes[0],decision=compactScene.decisions[0],action=compactScene.geometries[0];
+  const inputGap=decision.x-decision.width/2-state.x-60,actionGap=action.x-decision.x-decision.width/2;
+  assert(inputGap<=actionGap+20,'State-to-decision spacing contains the ordinary node gap and grid rounding, with no ghost label allowance');
+  console.log('PASS: complete whiteboard occupancy, routed decisions and measured labels/materials, exact action inputs, permutation stability and central structural invalidation.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 

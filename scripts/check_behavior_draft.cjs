@@ -506,7 +506,7 @@ assert.equal(B.runFactsFor({teaching_id:'parent_behavior',revision:3},[hierarchy
 const noEntry=B.copy(behaviorGraphDefinition);noEntry.graph.entry='missing';
 assert(B.definitionIssues(noEntry,unboundCatalog).some(issue=>issue.includes('起点')));
 const internalTimer=B.copy(behaviorGraphDefinition);internalTimer.graph.transitions[1].trigger={event_id:'system.timer',where:{kind:'daily',time:'09:00',timezone:'Asia/Shanghai'}};
-assert(B.definitionIssues(internalTimer,unboundCatalog).some(issue=>issue.includes('外部事件规则')));
+assert(B.definitionIssues(internalTimer,unboundCatalog).some(issue=>issue.includes('自动响应设置')));
 const unavailable=items.events.filter(event=>event.available===false);
 assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
 assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');

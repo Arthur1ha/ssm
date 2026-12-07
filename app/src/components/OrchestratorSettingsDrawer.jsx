@@ -12,8 +12,8 @@ function OrchestratorSettingsDrawer({ open, onClose }) {
     <aside className={`management-dialog space-drawer orchestrator-settings-drawer ${open ? 'is-open' : ''}`}
       role="dialog" aria-modal="true" aria-hidden={!open} inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }} aria-labelledby="orchestrator-settings-title">
       <header className="space-drawer__header">
-        <div><h2 id="orchestrator-settings-title">{getAgentDisplayName('cloud_orchestrator')}管理</h2></div>
-        <button type="button" className="icon-button space-drawer__close" onClick={onClose} aria-label="关闭管家管理">
+        <div><h2 id="orchestrator-settings-title">{getAgentDisplayName('cloud_orchestrator')}设置</h2></div>
+        <button type="button" className="icon-button space-drawer__close" onClick={onClose} aria-label="关闭空间管家设置">
           <Icon name="x" size={16}/>
         </button>
       </header>

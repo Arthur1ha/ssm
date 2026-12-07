@@ -457,9 +457,9 @@
     const firstEdges=stepEdges(definition.steps[0],catalog);
     const first=firstEdges.find(edge=>edge.state_field===record?.display_source?.field && edge.src===record?.display_source?.value) || firstEdges[0];
     if (!first) return {nodes:[],materials:[],kind:record?.proposal_id && !record?.confirmed?'proposal':'saved',dirty:false,
-      error:'教导中的能力已变化，请展开动作重新选择。',
+      error:'编排中的能力已变化，请展开动作重新选择。',
       edges:[{id:'behavior_main',source:null,target:null,via:[],definition,
-        name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
+        name:record?.name || record?.after?.name || record?.summaryText || '新的行为',
         ...recordIdentity(record),...responseContext,base:false,dirty:false}]};
     let current = nodeFor(card,catalog,first.state_field,first.src,'behavior_start',120,230);
     const sources=new Map();
@@ -481,7 +481,7 @@
     if (via[via.length-1]===current.id) via.pop();
     const graph={nodes,materials:[],kind:record?.proposal_id && !record?.confirmed?'proposal':'saved',dirty:false,
       edges:[{id:'behavior_main',source:nodes[0].id,target:current.id,via,definition,
-        name:record?.name || record?.after?.name || record?.summaryText || '新的教导',
+        name:record?.name || record?.after?.name || record?.summaryText || '新的行为',
         ...recordIdentity(record),...responseContext,base:false,dirty:false}]};
     return restoreLayout(graph,record?.layout || record?.after?.layout);
   }
@@ -581,7 +581,7 @@
         const from=nodes.find(node=>node.id===edge.source),to=nodes.find(node=>node.id===edge.target);
         if(!from || !to){issues.push('请连接转换的输入与输出状态。');continue;}
         const nested=definitionFor(edge.steps || [],edge.trigger);
-        if(edge.trigger?.event_id==='system.timer')issues.push('定时事件请在外部事件规则中配置，用于启动整个行为。');
+        if(edge.trigger?.event_id==='system.timer')issues.push('定时事件请在自动响应设置中配置，用于启动整个流程。');
         if(edge.behavior){
           if(edge.steps?.length)issues.push('同一转换只能选择直接动作或引用行为。');
           if(!edge.behavior.teaching_id)issues.push('请选择要执行的已有行为。');
@@ -617,7 +617,7 @@
       if(nodes.some(node=>autoCycle(node.id)))issues.push('循环中至少需要一个等待事件，不能无限自动执行。');
       return unique(issues);
     }
-    if (!definition?.steps?.length) return ['请添加要执行的动作或技能。'];
+    if (!definition?.steps?.length) return ['请添加要执行的动作。'];
     const issues = [], known = {};
     if (definition.steps.length > 12) issues.push('一条行为最多包含 12 个步骤。');
     for (const [index, step] of definition.steps.entries()) {
@@ -761,7 +761,7 @@
     if(edge?.readOnly || edge?.observation)return {definition:null,name:edge.name,dirty:false,complete:false,
       readOnly:true,issues:['这是设备真实反馈，只用于展示状态变化。']};
     const issues = definitionIssues(edge?.definition, catalog);
-    return {definition: copy(edge?.definition), name: edge?.name || '新的教导',
+    return {definition: copy(edge?.definition), name: edge?.name || '新的行为',
       ...(Object.hasOwn(edge || {},'response_trigger')?{response_trigger:copy(edge.response_trigger)}:{}),
       ...(edge?.response_policy?{response_policy:copy(edge.response_policy)}:{}),
       teaching_id: edge?.teaching_id, revision: edge?.revision,

@@ -18,7 +18,7 @@ function useSessionTranscript(sessionId, scope, initialRows = []) {
   return [rows, setRows];
 }
 function trainingRuleText(record) {
-  return record?.summaryText || record?.name || record?.source_text || '设备规则';
+  return record?.summaryText || record?.name || record?.source_text || '编排与行为';
 }
 // A teaching proposal is one transaction. Canvas navigation projects one of
 // its behaviors while the conversation card always owns the complete bundle.
@@ -203,7 +203,7 @@ function trainingRuleView(record, catalog) {
   const field = (key,value,schema,path,label) => ({key,value,schema:schema || {},path,
     label:label || schema?.title || trainingParameterLabels[key] || key,editable:!!schema && !schema.readOnly && !('const' in schema)
       && simple(value) && ['string','number','integer','boolean'].includes(schema.type)});
-  const triggerGroup={label:'启动',value:'用户调用或响应策略',fields:[]};
+  const triggerGroup={label:'启动',value:'用户调用或自动响应',fields:[]};
   const steps = trainingSteps(record).map(step => {
     const edges = (step.transition_ids || []).map(id => catalog?.transitions?.find(edge => edge.id === id));
     const schemas = key => {
@@ -399,7 +399,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       snapshotValue.current = data; setSnapshot(data);
       setCatalogs(previous=>({...previous,[unitId]:data.catalog}));
       setReadErrors(previous => ({...previous,snapshot:''})); return data;
-    } catch (e) { if (current(token) && sequence === snapshotRequest.current) setReadErrors(previous => ({...previous,snapshot:apiErrorText(e, '设备规则读取失败，请重试')})); }
+    } catch (e) { if (current(token) && sequence === snapshotRequest.current) setReadErrors(previous => ({...previous,snapshot:apiErrorText(e, '编排与行为读取失败，请重试')})); }
   }, [unitId, sessionId]);
   const loadAll = useCallback(async agents => {
     if (agents) allUnits.current = agents.map(agent => typeof agent === 'string' ? agent : agent.unit_id);
@@ -412,7 +412,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         setCatalogs(previous=>({...previous,...Object.fromEntries(data.map((item,index)=>[item.unit_id || allUnits.current[index],item.catalog]))}));
         setReadErrors(previous => ({...previous,all:''}));
       }
-    } catch (e) { if (current(token) && sequence === allRequest.current) setReadErrors(previous => ({...previous,all:apiErrorText(e, '设备规则读取失败，请重试')})); }
+    } catch (e) { if (current(token) && sequence === allRequest.current) setReadErrors(previous => ({...previous,all:apiErrorText(e, '编排与行为读取失败，请重试')})); }
   }, [unitId, sessionId]);
   const loadHistory = useCallback(async () => {
     if (!canEdit) return;
@@ -423,7 +423,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       if (current(token) && sequence === historyRequest.current) {
         setProposals(data.proposals || []); setReadErrors(previous => ({...previous,history:''}));
       }
-    } catch (e) { if (current(token) && sequence === historyRequest.current) setReadErrors(previous => ({...previous,history:apiErrorText(e, '对话中的规则暂时无法读取，请重试')})); }
+    } catch (e) { if (current(token) && sequence === historyRequest.current) setReadErrors(previous => ({...previous,history:apiErrorText(e, '对话中的编排建议暂时无法读取，请重试')})); }
   }, [unitId, sessionId, canEdit]);
   const getProposal = useCallback(async id => {
     if (!canEdit) return;
@@ -517,7 +517,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       if (!current(token)) return false;
       // A successful write owns its feedback even if a following read fails.
       if(action==='confirm' && !trainingBundleReceipt(target,result))
-        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+        throw new Error('尚未取得完整编排保存回执，请重新读取后确认');
       if(action==='confirm')applyReceipt(result,target.unit_id);
       setProposals(previous=>previous.map(item=>item.proposal_id!==target.proposal_id ? item : {
         ...item,...(action==='confirm' ? {confirmed:true,behaviors:(item.behaviors || []).map(change=>({...change,
@@ -533,7 +533,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       return true;
     } catch (e) {
       if (current(token)) setProposalErrors(previous => ({...previous,[target.proposal_id]:e.status === 409
-        ? '规则已经变化，请继续在对话中说明新的要求。' : apiErrorText(e, '这次修改没有保存，请稍后重试')}));
+        ? '编排内容已经变化，请继续在对话中说明新的要求。' : apiErrorText(e, '这次修改没有保存，请稍后重试')}));
       return false;
     }
   };
@@ -579,7 +579,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       const code=error.data?.detail?.code;
       if (error.status===409) {
         await load(); if (allUnits.current.length) await loadAll();
-        throw new Error(code==='capability_changed' ? '设备能力已变化，请重新确认规则' : '规则已更新，请重新载入后再修改');
+        throw new Error(code==='capability_changed' ? '设备能力已变化，请重新确认内容' : '内容已更新，请重新载入后再修改');
       }
       const reason={parameter_not_editable:'当前行为不支持修改此参数',invalid_parameter_value:'动作参数不符合设备能力要求，请检查后重试',
         teaching_removed:'此行为已删除，请重新打开行为'}[code];
@@ -610,7 +610,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       invalidateReads();
       const request=pending.request;
       const change=pending.behaviors?.find(item=>(item.after || item.before)?.teaching_id===draft.teaching_id);
-      if(!request || !change)throw new Error('请重新读取完整教导后再保存行为。');
+      if(!request || !change)throw new Error('请重新读取完整编排建议后再保存行为。');
       const body={...request,supersedes_proposal_id:pending.proposal_id,
         behaviors:request.behaviors.map(item=>item.key===change.key?{...item,
           name:draft.name?.trim() || '新的行为',definition:BehaviorDraft.authorDefinition(draft.definition),
@@ -620,7 +620,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       if(editingTrigger) {
         if(draft.response_policy) {
           linkedPolicy=(pending.policies || []).findIndex(item=>(item.after || item.before)?.policy_id===draft.response_policy.policy_id);
-          if(linkedPolicy<0)throw new Error('关联事件规则已变化，请重新读取完整教导');
+          if(linkedPolicy<0)throw new Error('关联自动响应设置已变化，请重新读取完整编排建议');
         } else {
           const related=request.policies.map((item,index)=>({item,index})).filter(({item})=>item.operation!=='remove'
             && item.definition?.mode==='fixed' && item.definition.candidates?.length===1
@@ -633,11 +633,11 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
           if(!draft.response_trigger) {
             // A superseding bundle must retain all newly allocated members.
             // Never silently retain an event after the user selected manual.
-            if(policy.operation==='create')throw new Error('这份教导包含新建事件规则，不能在原草案中移除；请取消原教导后创建手动行为');
+            if(policy.operation==='create')throw new Error('这份编排建议包含新建自动响应设置，不能在原草案中移除；请取消原建议后创建手动行为');
             body.policies[linkedPolicy]={operation:'remove',policy_id:policy.policy_id,
               expected_revision:policy.expected_revision};
           } else {
-            if(policy.operation==='remove')throw new Error('关联事件规则正在删除，请重新读取完整教导');
+            if(policy.operation==='remove')throw new Error('关联自动响应设置正在删除，请重新读取完整编排建议');
             body.policies[linkedPolicy]={...policy,definition:{...policy.definition,trigger:draft.response_trigger}};
           }
         } else if(draft.response_trigger) {
@@ -653,7 +653,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       if(!attempt.proposal) {
         try {
           attempt.proposal=await apiClient.request('/api/training/proposals',{method:'POST',body:{...body,
-            user_text:'通过行为画布修改教导：'+(draft.name?.trim() || '新的行为')}});
+            user_text:'通过状态机画布修改行为：'+(draft.name?.trim() || '新的行为')}});
         } catch(error) {
           // A lost proposal response can still have superseded the original.
           // Recover that exact descendant instead of creating another bundle.
@@ -667,7 +667,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       const receipt=await apiClient.request(`/api/training/proposals/${encodeURIComponent(proposal.proposal_id)}/confirm`,{
         method:'POST',body:{expected_revision:0,capability_hash:catalog.hash}});
       if(!trainingBundleReceipt(proposal,receipt))
-        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+        throw new Error('尚未取得完整编排保存回执，请重新读取后确认');
       const saved=receipt.behaviors.find(item=>item.teaching_id===(proposal.behaviors.find(item=>item.key===change.key)?.after?.teaching_id));
       if(!saved)throw new Error('尚未取得行为保存回执，请重新读取后确认');
       if(current(token)){
@@ -688,7 +688,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       // outside the authored behavior and confirm both objects atomically.
       const linked=draft.response_policy,trigger=draft.response_trigger || null;
       if(linked && (!linked.policy_id || !Number.isInteger(linked.revision) || linked.revision<1))
-        throw new Error('关联事件规则版本缺失，请重新读取后保存');
+        throw new Error('关联自动响应设置版本缺失，请重新读取后保存');
       const name=draft.name?.trim() || '新的行为',key='canvas_behavior';
       const body={unit_id:unitId,capability_hash:catalog.hash,supersedes_proposal_id:null,
         behaviors:[{key,operation:updating?'update':'create',teaching_id:updating?draft.teaching_id:null,
@@ -706,7 +706,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         const history=await apiClient.request(`/api/training/proposals?unit_id=${encodeURIComponent(unitId)}`);
         const found=(history.proposals || []).filter(item=>!attempt.baseline.has(item.proposal_id)
           && item.unit_id===unitId && item.source_text===sourceText && trainingRequestMatches(item.request,body));
-        if(found.length!==1)throw new Error('教导创建结果尚未确认，请重新读取后重试');
+        if(found.length!==1)throw new Error('编排建议创建结果尚未确认，请重新读取后重试');
         attempt.proposal=found[0];
       };
       invalidateReads();
@@ -729,11 +729,11 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       const receipt=await apiClient.request(`/api/training/proposals/${encodeURIComponent(proposal.proposal_id)}/confirm`,{
         method:'POST',body:{expected_revision:0,capability_hash:catalog.hash}});
       if(!trainingBundleReceipt(proposal,receipt))
-        throw new Error('尚未取得完整教导保存回执，请重新读取后确认');
+        throw new Error('尚未取得完整编排保存回执，请重新读取后确认');
       const identity=proposal.behaviors.find(item=>item.key===key)?.after?.teaching_id;
       const saved=receipt.behaviors.find(item=>item.teaching_id===identity);
       const savedPolicy=receipt.policies.find(item=>item.policy_id===(proposal.policies[0].after || proposal.policies[0].before)?.policy_id);
-      if(!saved || !savedPolicy)throw new Error('尚未取得行为与事件规则保存回执，请重新读取后确认');
+      if(!saved || !savedPolicy)throw new Error('尚未取得行为与自动响应设置保存回执，请重新读取后确认');
       if(current(token)){
         applyReceipt(receipt,unitId);setError('');
         setProposals(previous=>[...previous.filter(item=>item.proposal_id!==proposal.proposal_id),{...proposal,confirmed:true}]);

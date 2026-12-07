@@ -9,7 +9,8 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+scenarios.push('--capabilities');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -78,7 +79,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         __records=[record];__emit({type:'training.updated',unit_id:card.unit_id});
       },{key,action,source});
       await page.waitForSelector('[data-teaching-library-item="independent-edit"]');
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[data-teaching-library-item="independent-edit"]');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       await page.$eval('[data-behavior-edge="behavior_main"]',node=>node.click());
@@ -303,6 +304,51 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.equal(await page.$eval('.behavior-board__heading .workspace-title--readonly',node=>node.textContent),'基础状态机');
     assert.equal(await page.$('.behavior-board__context,[aria-label="撤销修改"]'),null);
     assert.equal(await page.evaluate(()=>__writes.length),0,'Entering the editor must not dispatch or save anything');
+    assert.equal(await page.$('[data-capability-tab="skills"]'),null,'Skills share the Actions category');
+    assert.equal(await page.$eval('[data-capability-tab][aria-selected="true"]',node=>node.dataset.capabilityTab),'states',
+      'First entry displays the device states');
+    if(process.argv.includes('--capabilities')) {
+      for(const width of [1440,390])for(const key of ['go2','lamp']) {
+        await page.setViewport({width,height:1000});
+        await page.evaluate(key=>__render(key),key);
+        await page.waitForFunction(()=>document.querySelector('[data-capability-tab="states"][aria-selected="true"]'));
+        const toggle='.behavior-shelf__heading button';
+        if(await page.$eval(toggle,node=>node.getAttribute('aria-expanded')==='false'))await page.click(toggle);
+        await page.click('[data-capability-tab="events"]');
+        const target=key==='go2'?'.behavior-shelf [data-behavior-capability="group:vision"] select'
+          :'.behavior-shelf [data-behavior-capability="system.timer"] select[data-field="kind"]';
+        await page.waitForSelector(target,{visible:true});
+        assert.deepEqual(await page.$$eval('.behavior-shelf [role="tabpanel"]:not([hidden]) select',nodes=>
+          nodes.filter(node=>node.disabled).map(node=>node.getAttribute('aria-label'))),[],
+          'Base event parameters stay editable before selecting a transition');
+        const before=await page.$eval(target,node=>node.value);
+        // Use real pointer/keyboard events: page.select would also change a disabled select.
+        await page.click(target);
+        await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+        await page.waitForFunction(({target,before})=>document.querySelector(target).value!==before,{}, {target,before});
+        assert.equal(await page.$('[aria-label="保存状态机"],.behavior-notice--error'),null,
+          'Preparing event parameters does not modify the base state machine');
+        await page.click('[data-capability-tab="actions"]');
+        assert.deepEqual(await page.$$eval('.behavior-shelf [role="tabpanel"]:not([hidden]) select',nodes=>
+          nodes.filter(node=>node.disabled).map(node=>node.getAttribute('aria-label'))),[]);
+        assert.equal(await page.evaluate(()=>__writes.length),0,'Browsing capabilities never saves or executes');
+      }
+      assert.deepEqual(errors,[]);
+      console.log('PASS: robot/lamp first entry shows states; desktop/mobile event dropdowns respond before transition selection without writes.');
+      return;
+    }
+    await page.click('[data-capability-tab="actions"]');
+    const actionShelf=await page.evaluate(()=>{
+      const {card,catalog}=__fixtures[__key],capabilities=BehaviorDraft.capabilities(card,catalog);
+      return {expected:[...capabilities.actions,...capabilities.skills].map(item=>({id:item.id,kind:item.kind})),
+        actual:[...document.querySelectorAll('[role="tabpanel"]:not([hidden]) [data-behavior-capability]')]
+          .map(node=>({id:node.dataset.behaviorCapability,kind:node.classList.contains('behavior-capability--skill')?'skill':'action'}))};
+    });
+    assert.deepEqual(actionShelf.actual,actionShelf.expected,'The Actions category retains every native action and skill with its original kind');
+    const actionRow=await page.$eval('.behavior-shelf__items--actions',node=>({wrap:getComputedStyle(node).flexWrap,
+      overflow:getComputedStyle(node).overflowX,rows:[...new Set([...node.children].map(child=>child.offsetTop))]}));
+    assert.equal(actionRow.wrap,'nowrap');assert.equal(actionRow.overflow,'auto');
+    assert.equal(actionRow.rows.length,1,'Actions remain on one horizontally scrollable row');
     const previousCapabilityTab=await page.$eval('[data-capability-tab][aria-selected="true"]',node=>node.dataset.capabilityTab);
     await page.click('[data-capability-tab="events"]');
     await page.waitForSelector('.behavior-shelf [data-behavior-capability="manual"]',{visible:true});
@@ -365,16 +411,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[data-workboard-policy-projection="greeting"]');
       const canvas='.device-workspace-panel:not([hidden])';
       await page.waitForFunction(()=>document.querySelectorAll('.device-workspace-panel:not([hidden]) [data-behavior-node]').length>=3);
-      assert.equal(await page.$(`${canvas} [aria-label="保存白板"]`),null,'Opening an unchanged board does not show Save');
+      assert.equal(await page.$(`${canvas} [aria-label="保存编排"]`),null,'Opening an unchanged board does not show Save');
       const rename=async(label,name)=>{
         await page.click(`${canvas} [aria-label="${label}"]`);
         await page.keyboard.down('Control');await page.keyboard.press('KeyA');await page.keyboard.up('Control');
         await page.keyboard.type(name);await page.keyboard.press('Enter');
       };
-      await rename('白板名称','新的互动白板');
-      await page.waitForSelector(`${canvas} [aria-label="保存白板"]`);
-      await rename('白板名称','主人互动');
-      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存白板"]'));
+      await rename('编排名称','新的互动白板');
+      await page.waitForSelector(`${canvas} [aria-label="保存编排"]`);
+      await rename('编排名称','主人互动');
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存编排"]'));
       assert.deepEqual(await page.$$eval('[data-workboard-library-row="policy:greeting"] [data-workboard-behavior-link]',nodes=>nodes.map(node=>node.textContent)),['礼貌致意','安静陪伴']);
       assert.equal(await page.$('[aria-label="行为资源"] .teaching-library__relations'),null);
       assert.equal(await page.$(`${canvas} .response-eyebrow,${canvas} .statechart-save-first`),null);
@@ -396,16 +442,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
         await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-desktop.png')});}
       await page.setViewport({width:390,height:844});
-      await rename('白板名称','一个比较长的互动白板名称');
-      await page.waitForSelector(`${canvas} [aria-label="保存白板"]`);
+      await rename('编排名称','一个比较长的互动编排名称');
+      await page.waitForSelector(`${canvas} [aria-label="保存编排"]`);
       const mobileHeader=await page.$eval(`${canvas} .behavior-board__heading`,node=>{
         const input=node.querySelector('input').getBoundingClientRect(),save=node.querySelector('button').getBoundingClientRect();
         return {inputRight:input.right,saveLeft:save.left,saveRight:save.right};
       });
       assert(mobileHeader.inputRight<=mobileHeader.saveLeft && mobileHeader.saveRight<=390,'The mobile header keeps the name and save button separate and visible');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-mobile.png')});
-      await rename('白板名称','主人互动');
-      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存白板"]'));
+      await rename('编排名称','主人互动');
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存编排"]'));
       await page.setViewport({width:1440,height:1000});
       await page.$eval(`${canvas} button[data-behavior-call="wave"],${canvas} [data-behavior-call="wave"] button`,node=>node.click());
       await page.waitForSelector(`${canvas} [data-statechart-composite="wave"]`);
@@ -425,7 +471,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         'The visible save button saves the edited shared behavior');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-save'));
       await page.click(`${canvas} .workspace-heading-path button`);
-      await page.waitForSelector(`${canvas} [aria-label="白板名称"]`);
+      await page.waitForSelector(`${canvas} [aria-label="编排名称"]`);
       await page.$eval(`${canvas} [data-behavior-decision]`,node=>node.click());
       // Editors may attach to the viewport when the canvas is short.
       const focus='[data-behavior-focus-edge]';
@@ -490,10 +536,10 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[data-workboard-delete="policy:greeting"]');
       await page.waitForSelector('[role="dialog"][aria-labelledby="teaching-navigation-title"]');
       await page.$$eval('[role="dialog"][aria-labelledby="teaching-navigation-title"] button',nodes=>nodes.find(node=>node.textContent==='放弃修改并切换').click());
-      await page.waitForSelector('[role="dialog"][aria-label="删除白板"]');
+      await page.waitForSelector('[role="dialog"][aria-label="删除编排"]');
       assert.equal(await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/response-policies/')).length),0,
         'Opening the deletion confirmation does not delete anything');
-      await page.click('[role="dialog"][aria-label="删除白板"] .btn--danger');
+      await page.click('[role="dialog"][aria-label="删除编排"] .btn--danger');
       await page.waitForFunction(()=>!document.querySelector('[data-workboard-library-item="policy:greeting"]'));
       assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/response-policies/greeting').body.expected_revision),1);
       assert.equal(await page.evaluate(()=>__records.some(record=>record.teaching_id==='wave' && record.desired_status!=='removed')),true,
@@ -527,7 +573,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector('[data-training-bundle="proposal_1"] [data-training-policy="response"]');
       const text=await page.$eval('[data-training-bundle="proposal_1"]',node=>node.textContent);
       for(const label of ['行为：跳舞','行为：挥手','响应策略：灯闪烁时智能回应','暂不行动','确认并保存'])assert(text.includes(label),label);
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[data-teaching-library-item="wave"]');
       await page.waitForFunction(()=>document.querySelector('.behavior-board__heading .workspace-title input').value==='挥手');
       await page.type('[aria-label="聊天消息"]','保留当前挥手行为');await page.keyboard.press('Enter');
@@ -773,6 +819,235 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: offline base event/action editing saves and reopens on the original canvas, none removes event admission, all three editors share their shell, declarations remain protected and continuous motion stays manual.');
       return;
     }
+    if(process.argv.includes('--board-layout')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{
+        const sceneLayout=behaviorBoardSceneLayout;
+        behaviorBoardSceneLayout=(...args)=>{const scene=sceneLayout(...args);window.__lastBoardScene=scene;return scene;};
+        const {card,catalog}=__fixtures.go2;
+        const step=(action,src)=>BehaviorDraft.stepFor(catalog.transitions.find(edge=>edge.action===action && edge.src===src));
+        const graph={entry:'a',terminals:['c'],
+          nodes:[{id:'a',field:'body_state',value:'standing'},{id:'b',field:'body_state',value:'sitting'},
+            {id:'c',field:'body_state',value:'standing'}],
+          transitions:[{id:'aa',source:'a',target:'a',trigger:null,conditions:[],steps:[step('Hello','standing')]},
+            {id:'ab',source:'a',target:'b',trigger:null,conditions:[],steps:[step('Sit','standing')]},
+            {id:'bc',source:'b',target:'c',trigger:{event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}},
+              conditions:[],steps:[step('RiseSit','sitting')]}]};
+        window.__mixedBoardLayoutDefinition=graph;
+        window.__boardLayoutProps={key:'complete-board-layout',card,catalog,canEdit:true,
+          proposal:{proposal_id:'complete-board-layout',after:{name:'完整白板布局',definition:{steps:[],reusable:true,
+            graph:{entry:'a',terminals:[],nodes:graph.nodes.slice(0,1),transitions:[]}}}},
+          liveState:{...__state},onDraftChange:draft=>{window.__boardLayoutDraft=draft;}};
+        __root.render(React.createElement(BehaviorWorkspace,__boardLayoutProps));
+      });
+      const settled=async previous=>{
+        if(previous!==undefined)await page.waitForFunction(previous=>__layoutRuns>previous,{},previous);
+        await page.waitForFunction(()=>document.querySelector('.behavior-board')?.getAttribute('aria-busy')==='false');
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      };
+      await page.waitForSelector('[data-behavior-node="a"]');
+      await settled();
+      const beforeLoop=await page.evaluate(()=>__layoutRuns);
+      await page.evaluate(()=>{
+        const {card,catalog}=__fixtures.go2;
+        const action=BehaviorDraft.capabilities(card,catalog).actions.flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello');
+        const material={...action,kind:'action',params:BehaviorDraft.schemaDefaults(action.schema)},dataTransfer=new DataTransfer();
+        dataTransfer.setData('application/ssm-behavior',JSON.stringify(material));
+        const node=document.querySelector('[data-behavior-node="a"]'),rect=node.getBoundingClientRect();
+        node.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
+      });
+      await page.waitForSelector('[data-behavior-edge]');await settled(beforeLoop);
+      assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),1);
+      assert.equal(await page.$$eval('[data-behavior-decision]',nodes=>nodes.length),1,'A fixed response retains its independent decision node');
+      assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),1);
+      const spatialIntegrity=async()=>{
+        await page.keyboard.press('Escape');await settled();
+        const result=await page.evaluate(()=>{
+          const selector='[data-behavior-node],[data-behavior-edge],[data-behavior-decision],[data-behavior-material]';
+          const boxes=[...document.querySelectorAll('.behavior-board__world '+selector.split(',').join(',.behavior-board__world '))]
+            .map(node=>({id:node.dataset.behaviorNode || node.dataset.behaviorEdge || node.dataset.behaviorDecision
+              || node.dataset.behaviorMaterial,rect:node.getBoundingClientRect()}));
+          const overlaps=boxes.flatMap((box,index)=>boxes.slice(index+1)
+            .filter(other=>box.rect.left<other.rect.right-1 && box.rect.right>other.rect.left+1
+              && box.rect.top<other.rect.bottom-1 && box.rect.bottom>other.rect.top+1).map(other=>[box.id,other.id]));
+          const penetrations=[],wrongInputs=[],curves=[],missingRoutes=[],semanticErrors=[];
+          const decisions=[...document.querySelectorAll('[data-behavior-decision]')];
+          const shared=[...document.querySelectorAll('.behavior-decision-input')];
+          if(shared.length!==decisions.length)missingRoutes.push('shared-input-count');
+          if(document.querySelector('.behavior-board__connections foreignObject,[data-behavior-event-label]'))semanticErrors.push({error:'floating-event-label'});
+          for(const input of shared){
+            const paths=[...input.querySelectorAll('.behavior-connection-line')];
+            if(paths.length!==1 || paths.some(path=>!path.getTotalLength() || !path.getAttribute('marker-end')))
+              missingRoutes.push(input.dataset.behaviorDecisionInput || 'shared-input');
+          }
+          for(const card of document.querySelectorAll('[data-behavior-edge]')){
+            const id=card.dataset.behaviorEdge,group=document.querySelector(`[data-behavior-connection="${id}"]`);
+            if(!group || group.querySelectorAll('.behavior-connection-line').length!==2)missingRoutes.push(id);
+            const summary=card.querySelector('.behavior-transition__summary');
+            if(!summary?.querySelector('.behavior-transition__action'))semanticErrors.push({edge:id,error:'missing-original-action-summary'});
+            if(summary?.querySelector('.behavior-transition__event,.behavior-transition__divider'))semanticErrors.push({edge:id,error:'added-inline-event-summary'});
+          }
+          for(const path of document.querySelectorAll('.behavior-board__connections .behavior-connection-line')){
+            const id=path.closest('[data-behavior-connection]')?.dataset.behaviorConnection || 'shared-decision-input';
+            if(path.getAttribute('d').includes(' C '))curves.push(id);
+            const matrix=path.getScreenCTM(),length=path.getTotalLength(),hit=new Set();
+            for(let at=0;at<=length;at+=Math.max(1,length/1200)){
+              const point=path.getPointAtLength(at),p=new DOMPoint(point.x,point.y).matrixTransform(matrix);
+              for(const {id,rect} of boxes)if(p.x>rect.left+1.5 && p.x<rect.right-1.5 && p.y>rect.top+1.5 && p.y<rect.bottom-1.5)hit.add(id);
+            }
+            if(hit.size)penetrations.push({id,through:[...hit]});
+          }
+          for(const group of document.querySelectorAll('[data-behavior-connection]')){
+            const id=group.dataset.behaviorConnection,card=document.querySelector(`[data-behavior-edge="${id}"]`);
+            if(!card)continue;
+            const path=group.querySelector('.behavior-connection-line'),port=card.querySelector('[data-port-role="input"]');
+            if(!path || !port)continue;
+            const endpoint=path.getPointAtLength(path.getTotalLength()),p=new DOMPoint(endpoint.x,endpoint.y).matrixTransform(path.getScreenCTM());
+            const r=port.getBoundingClientRect();
+            if(Math.hypot(p.x-r.left-r.width/2,p.y-r.top-r.height/2)>2)wrongInputs.push(id);
+          }
+          const endPoint=(path,end)=>{
+            const point=path.getPointAtLength(end?path.getTotalLength():0);
+            return new DOMPoint(point.x,point.y).matrixTransform(path.getScreenCTM());
+          };
+          const side=(point,rect)=>Math.abs(point.x-rect.left)<2?'left':Math.abs(point.x-rect.right)<2?'right'
+            :Math.abs(point.y-rect.top)<2?'top':Math.abs(point.y-rect.bottom)<2?'bottom':null;
+          for(const decision of __lastBoardScene.decisions){
+            const input=document.querySelector(`[data-behavior-decision-input="${CSS.escape(decision.key)}"] .behavior-connection-line`);
+            const source=document.querySelector(`[data-behavior-node="${decision.source.id}"]`);
+            const button=[...document.querySelectorAll('[data-behavior-decision]')].find(node=>node.dataset.behaviorDecision===decision.key);
+            if(!input || !source || !button){semanticErrors.push({decision:decision.key,error:'missing-state-decision-relation'});continue;}
+            const sourceBox=source.getBoundingClientRect(),decisionBox=button.getBoundingClientRect();
+            const departure=endPoint(input,false),arrival=endPoint(input,true),arrivalSide=side(arrival,decisionBox);
+            if(!side(departure,sourceBox) || !arrivalSide)semanticErrors.push({decision:decision.key,error:'shared-input-endpoints'});
+            for(const branch of decision.branches){
+              const paths=[...document.querySelectorAll(`[data-behavior-connection="${branch.id}"] .behavior-connection-line`)];
+              const target=document.querySelector(`[data-behavior-node="${branch.target}"]`);
+              if(paths.length!==2 || !target){semanticErrors.push({edge:branch.id,error:'incomplete-action-relation'});continue;}
+              const candidateDeparture=endPoint(paths[0],false),returnPoint=endPoint(paths[1],true);
+              if(side(candidateDeparture,decisionBox)===arrivalSide)semanticErrors.push({edge:branch.id,error:'same-decision-input-output-face'});
+              if(!side(returnPoint,target.getBoundingClientRect()))semanticErrors.push({edge:branch.id,error:'wrong-target'});
+              if(branch.source===branch.target){
+                const action=document.querySelector(`[data-behavior-edge="${branch.id}"]`).getBoundingClientRect();
+                if(!(sourceBox.right<decisionBox.left && decisionBox.right<action.left))semanticErrors.push({edge:branch.id,error:'reversed-forward-chain'});
+                if(side(departure,sourceBox)===side(returnPoint,sourceBox))semanticErrors.push({edge:branch.id,error:'same-state-departure-return-face'});
+              }
+            }
+          }
+          return {overlaps,penetrations,wrongInputs,curves,missingRoutes,semanticErrors};
+        });
+        assert.deepEqual(result,{overlaps:[],penetrations:[],wrongInputs:[],curves:[],missingRoutes:[],semanticErrors:[]},
+          'Final rendered geometry preserves continuous semantic flow, directional ports, every visible node and every connection');
+      };
+      await spatialIntegrity();
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'single-loop-incremental.png')});}
+      await page.evaluate(()=>{
+        const {proposal,...props}=__boardLayoutProps;
+        __boardLayoutProps={...props,key:'reopened-loop-layout',record:{teaching_id:'reopened-loop-layout',revision:1,name:'恢复自环任务编排',
+          definition:structuredClone(__boardLayoutDraft.definition),layout:structuredClone(__boardLayoutDraft.layout)}};
+        __root.render(React.createElement(BehaviorWorkspace,__boardLayoutProps));
+      });
+      await page.waitForSelector('[data-teaching-id="reopened-loop-layout"]');await settled();await spatialIntegrity();
+      const beforeMixed=await page.evaluate(()=>{
+        const {record,...props}=__boardLayoutProps;
+        __boardLayoutProps={...props,key:'complete-board-layout-mixed',proposal:{proposal_id:'complete-board-layout-mixed',after:{name:'完整白板布局',
+          definition:{steps:[],reusable:true,graph:__mixedBoardLayoutDefinition}}}};
+        const count=__layoutRuns;__root.render(React.createElement(BehaviorWorkspace,__boardLayoutProps));return count;
+      });
+      await page.waitForSelector('[data-behavior-edge="aa"]');await settled(beforeMixed);await spatialIntegrity();
+      const snapshot=()=>page.$$eval('[data-behavior-node],[data-behavior-edge],[data-behavior-decision]',nodes=>
+        nodes.map(node=>({id:node.dataset.behaviorNode || node.dataset.behaviorEdge || node.dataset.behaviorDecision,
+          left:node.style.left,top:node.style.top})).sort((a,b)=>a.id.localeCompare(b.id)));
+      const beforeSelection=await snapshot(),beforeRuns=await page.evaluate(()=>__layoutRuns);
+      await page.$eval('[data-behavior-node="a"] .behavior-state__content',node=>node.click());
+      await page.evaluate(()=>{
+        __boardLayoutProps={...__boardLayoutProps,liveState:{...__boardLayoutProps.liveState,body_state:'sitting',revision:2}};
+        __root.render(React.createElement(BehaviorWorkspace,__boardLayoutProps));
+      });
+      await settled();
+      assert.deepEqual(await snapshot(),beforeSelection,'Selection and telemetry preserve the entire visible layout');
+      assert.equal(await page.evaluate(()=>__layoutRuns),beforeRuns,'Selection and telemetry never request a whole-board arrangement');
+      const drop=async kind=>{
+        await page.evaluate(kind=>{
+          const {card,catalog}=__fixtures.go2,capabilities=BehaviorDraft.capabilities(card,catalog);
+          const value=kind==='state'?capabilities.states.find(item=>item.value==='lying')
+            :capabilities.actions.flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello');
+          if(!value)throw new Error('Missing fixture material '+kind);
+          const material={...value,id:value.key || value.id,kind,params:BehaviorDraft.schemaDefaults(value.schema)};
+          const node=document.querySelector('.behavior-board__canvas'),rect=node.getBoundingClientRect(),dataTransfer=new DataTransfer();
+          dataTransfer.setData('application/ssm-behavior',JSON.stringify(material));
+          node.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer,clientX:rect.left+rect.width*.7,clientY:rect.top+rect.height*.7}));
+        },kind);
+      };
+      let previous=await page.evaluate(()=>__layoutRuns);
+      await drop('state');await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===4);
+      await settled(previous);await spatialIntegrity();
+      const addedState=await page.$$eval('[data-behavior-node]',nodes=>nodes.find(node=>!['a','b','c'].includes(node.dataset.behaviorNode)).dataset.behaviorNode);
+      previous=await page.evaluate(()=>__layoutRuns);
+      await page.$eval(`[data-behavior-node="${addedState}"] .behavior-state__menu`,node=>node.click());
+      await page.$eval(`[data-behavior-node="${addedState}"] .behavior-state__popover button:last-child`,node=>node.click());
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===3);
+      await settled(previous);await spatialIntegrity();
+      previous=await page.evaluate(()=>__layoutRuns);
+      await drop('action');await page.waitForSelector('[data-behavior-material]');
+      await settled(previous);await spatialIntegrity();
+      const relocate=occupied=>page.evaluate(occupied=>{
+        const {card,catalog}=__fixtures.go2;
+        const value=BehaviorDraft.capabilities(card,catalog).actions.flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello');
+        const element=document.querySelector('[data-behavior-material]'),canvas=document.querySelector('.behavior-board__canvas'),rect=canvas.getBoundingClientRect();
+        const target=occupied?document.querySelector('[data-behavior-node="a"]').getBoundingClientRect():null;
+        const matrix=new DOMMatrix(getComputedStyle(document.querySelector('.behavior-board__world')).transform);
+        const free={x:__lastBoardScene.bounds.x+__lastBoardScene.bounds.width+100,y:__lastBoardScene.bounds.y+__lastBoardScene.bounds.height+100};
+        const clientX=target?target.left+target.width/2:rect.left+matrix.e+matrix.a*free.x;
+        const clientY=target?target.top+target.height/2:rect.top+matrix.f+matrix.d*free.y;
+        const material={...value,id:value.id,kind:'action',material_id:element.dataset.behaviorMaterial,params:BehaviorDraft.schemaDefaults(value.schema)};
+        const dataTransfer=new DataTransfer();dataTransfer.setData('application/ssm-behavior',JSON.stringify(material));
+        const event=new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer,clientX,clientY});
+        canvas.dispatchEvent(event);
+        return {x:(event.clientX-rect.left-matrix.e)/matrix.a,y:(event.clientY-rect.top-matrix.f)/matrix.d};
+      },occupied);
+      const beforeRelocation=await snapshot(),freePosition=await relocate(false);
+      await page.waitForFunction(point=>{
+        const node=document.querySelector('[data-behavior-material]');
+        return Math.abs(parseFloat(node.style.left)-point.x)<1 && Math.abs(parseFloat(node.style.top)-point.y)<1;
+      },{timeout:5000},freePosition).catch(async error=>{
+        console.error('Material relocation',freePosition,await page.evaluate(()=>({
+          positions:[...document.querySelectorAll('[data-behavior-material]')].map(node=>({id:node.dataset.behaviorMaterial,left:node.style.left,top:node.style.top})),
+          scene:__lastBoardScene.materials,notices:[...document.querySelectorAll('.behavior-notice')].map(node=>node.textContent),
+        })));throw error;
+      });
+      await settled();await spatialIntegrity();
+      assert.deepEqual(await snapshot(),beforeRelocation,'Moving an existing material into free space preserves all previously placed nodes');
+      previous=await page.evaluate(()=>__layoutRuns);
+      await relocate(true);await settled(previous);await spatialIntegrity();
+      const statePositions=items=>items.filter(item=>['a','b','c','aa','ab','bc'].includes(item.id));
+      assert.deepEqual(statePositions(await snapshot()),statePositions(beforeRelocation),'Repairing a material collision retains clear state and action positions');
+      const materialSize=await page.$eval('[data-behavior-material]',node=>{
+        node.style.width='350px';node.style.minHeight='125px';return {width:node.offsetWidth,height:node.offsetHeight};
+      });
+      await page.waitForFunction(size=>__lastBoardScene.materials.some(material=>material.width===size.width && material.height===size.height),{},materialSize);
+      await settled();await spatialIntegrity();
+      previous=await page.evaluate(()=>__layoutRuns);
+      await page.$eval('[data-behavior-material] [aria-label="删除未连接组件"]',node=>node.click());
+      await page.waitForFunction(()=>!document.querySelector('[data-behavior-material]'));
+      await settled(previous);await spatialIntegrity();
+      await openDecisionForSource('a');
+      previous=await page.evaluate(()=>__layoutRuns);
+      await page.select('[data-behavior-focus-decision] [aria-label="响应决策"]','fixed');
+      await page.$eval('.behavior-response-choice button',node=>node.click());
+      await settled(previous);await spatialIntegrity();
+      assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),1,'Fixed selection removes inactive branches from the spatial graph');
+      await openDecisionForSource('a');
+      previous=await page.evaluate(()=>__layoutRuns);
+      await page.select('[data-behavior-focus-decision] [aria-label="响应决策"]','conditions');
+      await settled(previous);await spatialIntegrity();
+      assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),3,'Restored branches automatically rejoin the same layout');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Automatic arrangement across edits, resizes and branch restoration never saves or executes');
+      assert.deepEqual(errors,[]);
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'complete-board-layout.png')});}
+      console.log('PASS: final rendered routes and occupied space, centralized additions/deletions/resizing/branch restoration, telemetry stability and no execution side effects.');
+      return;
+    }
     if(process.argv.includes('--routing')) {
       await page.setViewport({width:1440,height:1000});
       const initialRuns=await page.evaluate(()=>{
@@ -863,7 +1138,7 @@ const html = fs.readFileSync('app/index.html','utf8');
           liveState:{state:__state},actor:'admin',sessionId:'workspace-test',onBack(){}}));
       });
       await page.waitForSelector('[data-teaching-library-item="graph_interaction"]');
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[data-teaching-library-item="graph_interaction"]');
       await page.waitForSelector('[data-behavior-edge="rise"]');
       assert.equal(await page.$('[aria-label="保存状态机"]'),null,'Opening an unchanged library behavior does not show Save');
@@ -920,8 +1195,8 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.deepEqual(await page.$$eval(`${decision} [aria-label="响应决策"] option`,nodes=>nodes.map(node=>node.value)),['fixed','conditions','agent']);
       await page.select(`${decision} [aria-label="触发事件"]`,'');
       assert.equal(await page.$(`${decision} [data-field="gesture"]`),null,'Automatic continuation hides event parameters');
-      assert.equal(await page.$$eval('.behavior-decision-event',nodes=>nodes.filter(node=>node.textContent==='自动衔接').length),2,
-        'Automatic continuation remains explicitly labeled on the common decision inputs');
+      assert.equal(await page.$$eval('.behavior-decision-event,[data-behavior-event-label]',nodes=>nodes.length),0,
+        'Event editing remains in the decision editor without floating canvas text');
       await page.select(`${decision} [aria-label="触发事件"]`,'group:vision');
       await page.select(`${decision} .behavior-material__variant`,'vision.target_presence');
       await page.waitForSelector(`${decision} [data-field="target"]`);
@@ -1124,7 +1399,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$$eval('[data-teaching-library-item]',rows=>rows.length),2);
       assert.equal(await page.$eval('.teaching-library__toggle',node=>node.getAttribute('aria-expanded')),'true');
       const beforeExpand=await page.$eval('.behavior-board__world',node=>node.innerHTML);
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       assert.equal(await page.$eval('.teaching-library__toggle',node=>node.getAttribute('aria-expanded')),'true');
       assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),beforeExpand,
         'Expanding navigation does not change the current graph');
@@ -1190,7 +1465,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false,
         'Opening and switching state machines never dispatch physical actions');
       assert.deepEqual(errors,[]);
-      await page.click('[aria-label="收起编排资源"]');
+      await page.click('[aria-label="收起编排目录"]');
       assert.equal(await page.$eval('.teaching-library',node=>node.getBoundingClientRect().width),32);
       assert.equal(await page.$$eval('[data-behavior-edge]',nodes=>nodes.length),1,'Collapsing preserves the opened teaching');
       await page.click('.device-header__settings');
@@ -1198,7 +1473,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.doesNotMatch(await page.$eval('.device-settings-body',node=>node.textContent),/我的教导/,
         'Device settings must not duplicate the left teaching navigation');
       await page.keyboard.press('Escape');
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       const opened=await page.$eval('.behavior-board__world',node=>node.innerHTML);
       await page.focus('[data-teaching-library-item="paused_greeting"]');await page.keyboard.press('ArrowLeft');
       await page.waitForSelector('[data-teaching-delete="paused_greeting"]');
@@ -1243,7 +1518,7 @@ const html = fs.readFileSync('app/index.html','utf8');
             edges:[{id:'behavior_main',position:{x:290,y:220},inputSide:'right',outputSide:'left'}]}};
         __records=[record];__emit({type:'training.updated',unit_id:'go2'});
       });
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.waitForSelector('[data-teaching-library-item="port-layout"]');
       verbose('Ports: opening saved teaching');
       await page.click('[data-teaching-library-item="port-layout"]');
@@ -1385,7 +1660,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$$eval('.behavior-board__footer button',buttons=>buttons.some(button=>button.textContent==='存为教导')),false,
         'The base state machine has no save-as-teaching entry');
       await closeEditor();
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[aria-label="新建行为"]');
       assert.equal(await page.$('.teaching-navigation-confirm'),null,'Viewing unchanged base transitions does not produce an unsaved-teaching navigation prompt');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===0);
@@ -1407,7 +1682,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===3);
       await page.evaluate(()=>__render('go2'));
       await page.waitForSelector('[data-teaching-library-item="existing"]');
-      if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[data-teaching-library-item="existing"]');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       await page.$eval('[data-behavior-edge="behavior_main"]',node=>node.click());
@@ -1636,12 +1911,12 @@ const html = fs.readFileSync('app/index.html','utf8');
       },{node:dragged.id,edges:unrelated.map(edge=>edge.id)});
       assert(clearRoutes.length>0,'The sample includes unblocked unrelated routes');
       for(const id of clearRoutes)assert.deepEqual(after.routes[id],before.routes[id],`Unblocked unrelated route ${id} remains stable`);
-      await page.click('[aria-label="自动整理白板"]');
+      await page.click('[aria-label="自动整理画布"]');
       await page.waitForFunction(count=>__layoutRuns>count && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true',{},initialLayoutRuns);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Dragging and arranging never dispatch or save');
       assert.deepEqual(errors,[]);
       await page.evaluate(()=>{window.__delayLayout=true;});
-      await page.click('[aria-label="自动整理白板"]');
+      await page.click('[aria-label="自动整理画布"]');
       await page.waitForFunction(()=>typeof window.__releaseLayout==='function');
       const stalePoint=await page.$eval(nodeSelector,node=>{const r=node.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};});
       await page.mouse.move(stalePoint.x,stalePoint.y);await page.mouse.down();

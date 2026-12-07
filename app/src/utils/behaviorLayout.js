@@ -49,8 +49,41 @@ function behaviorBoardRouteCost(points) {
   }
   return cost;
 }
+function behaviorBoardRouteDirections(points,fromSide,toSide) {
+  const distinct=points.filter((point,index,all)=>!index || point.x!==all[index-1].x || point.y!==all[index-1].y);
+  if(distinct.length<2)return false;
+  const outward=(a,b,side)=>side==='left'?b.x<a.x && b.y===a.y:side==='right'?b.x>a.x && b.y===a.y
+    :side==='top'?b.y<a.y && b.x===a.x:b.y>a.y && b.x===a.x;
+  if(!outward(distinct[0],distinct[1],fromSide) || !outward(distinct.at(-1),distinct.at(-2),toSide))return false;
+  return distinct.slice(1,-1).every((at,index)=>{
+    const before=distinct[index],after=distinct[index+2];
+    return !(before.x===at.x && at.x===after.x && (at.y-before.y)*(after.y-at.y)<0
+      || before.y===at.y && at.y===after.y && (at.x-before.x)*(after.x-at.x)<0);
+  });
+}
+function behaviorBoardLabelAdjacent(label,points) {
+  return points.slice(1).some((b,index)=>{
+    const a=points[index];
+    if(a.y===b.y){const gap=a.y<label.y?label.y-a.y:a.y-label.y-label.height;
+      return gap>=6 && gap<=24 && Math.max(a.x,b.x)>label.x && Math.min(a.x,b.x)<label.x+label.width;}
+    if(a.x===b.x){const gap=a.x<label.x?label.x-a.x:a.x-label.x-label.width;
+      return gap>=6 && gap<=24 && Math.max(a.y,b.y)>label.y && Math.min(a.y,b.y)<label.y+label.height;}
+    return false;
+  });
+}
 function behaviorBoardRoute(start,end,boxes,used=[],sides={}) {
   if(![start.x,start.y,end.x,end.y].every(Number.isFinite))return [];
+  if(Number.isFinite(sides.perimeterY)){
+    const rows=[...new Set([sides.perimeterY,...boxes.map(box=>box.y+box.height+12).filter(y=>y>=sides.perimeterY)])].sort((a,b)=>a-b);
+    for(const y of rows){
+      const from={x:start.x,y},to={x:end.x,y};
+      if(behaviorBoardSegmentBlocked(from,to,boxes))continue;
+      const left=behaviorBoardRoute(start,from,boxes,used,{start:sides.start,end:'top'});
+      const right=behaviorBoardRoute(to,end,boxes,used,{start:'top',end:sides.end});
+      if(left.length && right.length)return [...left,to,...right.slice(1)].filter((point,index,all)=>!index || point.x!==all[index-1].x || point.y!==all[index-1].y);
+    }
+    return [];
+  }
   const margin=12,xs=[start.x,end.x],ys=[start.y,end.y];
   boxes.forEach(box=>{xs.push(box.x-margin,box.x+box.width+margin);ys.push(box.y-margin,box.y+box.height+margin);});
   used.forEach(([a,b])=>{if(a.x===b.x)xs.push(a.x-margin,a.x+margin);else ys.push(a.y-margin,a.y+margin);});
@@ -191,42 +224,37 @@ function behaviorBoardReleasePorts(item) {
   for(const key of ['sourcePort','targetPort','inputSide','outputSide'])delete next[key];
   return next;
 }
-function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
-  cache.cards ||= new Map();cache.routes ||= new Map();
+function behaviorBoardRouteLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48,{labelPass=0}={}) {
+  cache.cards ||= new Map();cache.routes ||= new Map();cache.labels ||= new Map();
   const ids=new Set(graph.edges.map(item=>item.id));
   for(const id of cache.cards.keys())if(!ids.has(id))cache.cards.delete(id);
-  const nodeBoxes=graph.nodes.map(node=>({id:node.id,x:node.x-nodeWidth/2-5,y:node.y-nodeHeight/2-5,width:nodeWidth+10,height:nodeHeight+10}));
+  const nodeBoxes=graph.nodes.map(node=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);return {id:node.id,x:node.x-size.width/2-5,y:node.y-size.height/2-5,width:size.width+10,height:size.height+10};});
   // The first real measurement may replace an estimate. Subsequent parameter
   // or selection changes resize only that card, retaining all saved positions.
   for(const item of graph.edges){const saved=cache.cards.get(item.id);if(saved && !saved.measured && sizes[item.id])cache.cards.delete(item.id);}
   const occupied=[...nodeBoxes],pairs=new Map();
-  for(const item of graph.edges){const saved=cache.cards.get(item.id);if(saved)occupied.push({id:item.id,x:item.position?.x ?? saved.x,y:item.position?.y ?? saved.y,
-    width:sizes[item.id]?.width || saved.width,height:sizes[item.id]?.height || saved.height});}
+  for(const item of graph.edges){const saved=cache.cards.get(item.id),position=item.position || saved;if(position)occupied.push({id:item.id,x:position.x,y:position.y,
+    width:sizes[item.id]?.width || saved?.width || behaviorBoardCardSize(item,sizes).width,height:sizes[item.id]?.height || saved?.height || behaviorBoardCardSize(item,sizes).height});}
   const cards=graph.edges.map(item=>{
     const sourceNode=graph.nodes.find(node=>node.id===item.source),targetNode=graph.nodes.find(node=>node.id===item.target);
     const measured=sizes[item.id],saved=cache.cards.get(item.id);
     const width=measured?.width || (item.observation?150:Math.min(520,195+Math.max(0,(item.definition?.steps?.length || 1)-1)*95)),height=measured?.height || (item.observation?32:42);
     const pair=[item.source,item.target].sort().join(':'),index=pairs.get(pair)||0;pairs.set(pair,index+1);
-    const loop=sourceNode && targetNode && item.source===item.target;
+    const loop=!!item._layoutLoop || sourceNode && targetNode && item.source===item.target;
     const midX=sourceNode && targetNode ? (sourceNode.x+targetNode.x)/2 : sourceNode?.x || targetNode?.x || 230;
     const baseline=sourceNode && targetNode ? (sourceNode.y+targetNode.y)/2 : sourceNode?.y || targetNode?.y || 180;
     let x=item.position?.x ?? saved?.x ?? midX-width/2;
     let y=item.position?.y ?? saved?.y ?? (loop?baseline-120-height-index*65:baseline-height/2);
-    if(!item.position && !saved){
-      const collides=box=>occupied.some(other=>box.x<other.x+other.width+20 && box.x+box.width+20>other.x && box.y<other.y+other.height+20 && box.y+box.height+20>other.y);
-      const desired={x,y};let found=false;
-      for(let ring=0;ring<40 && !found;ring++){
-        for(const dy of ring?[ring*75,-ring*75]:[0]){
-          for(const dx of [0,-100,100,-200,200]){
-            const box={x:desired.x+dx,y:desired.y+dy,width,height};
-            if(!collides(box)){x=box.x;y=box.y;found=true;break;}
-          }if(found)break;
-        }
-      }
-      occupied.push({id:item.id,x,y,width,height});
+    if(item._layoutLogicalSource && !item.position && !saved && sourceNode){
+      const direction=sourceNode._layoutOutputSide==='left'?-1:1,size=behaviorBoardNodeSize(sourceNode,nodeWidth,nodeHeight);
+      x=sourceNode.x+direction*(size.width/2+80)+(direction<0?-width:0);y=sourceNode.y-height/2;
     }
-    const facing=(node,point)=>Math.abs(point.x-node.x)/nodeWidth>Math.abs(point.y-node.y)/nodeHeight
-      ? point.x<node.x?'left':'right' : point.y<node.y?'top':'bottom';
+    if(!item.position && !saved){
+      const placed=behaviorBoardFreeBox({id:item.id,x,y,width,height},occupied);
+      x=placed.x;y=placed.y;occupied.push(placed);
+    }
+    const facing=(node,point)=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);return Math.abs(point.x-node.x)/size.width>Math.abs(point.y-node.y)/size.height
+      ? point.x<node.x?'left':'right' : point.y<node.y?'top':'bottom';};
     const left={x,y:y+height/2},right={x:x+width,y:y+height/2};
     const outputNode=(item.via || []).map(id=>graph.nodes.find(node=>node.id===id)).find(Boolean) || targetNode;
     const opposite=side=>({left:'right',right:'left',top:'bottom',bottom:'top'})[side];
@@ -245,8 +273,8 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
     const inputSide=item.inputSide || (item.outputSide?opposite(item.outputSide):stable?saved.inputSide:null) || preferred.input;
     const outputSide=item.outputSide || (item.inputSide?opposite(item.inputSide):stable?saved.outputSide:null) || preferred.output;
     const input=cardPoint(inputSide),output=cardPoint(outputSide);
-    const sourcePort=(item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor):null) || item.sourcePort || (sourceNode?facing(sourceNode,input):'bottom');
-    const targetPort=(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || (targetNode?facing(targetNode,output):'top');
+    const sourcePort=(item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor):null) || item.sourcePort || sourceNode?._layoutOutputSide || (sourceNode?facing(sourceNode,input):'bottom');
+    const targetPort=(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || (item._layoutLoop || item._layoutFeedback?'bottom':null) || (targetNode?facing(targetNode,output):'top');
     const geometry={id:item.id,x,y,width,height,sourceNode,targetNode,index,left,right,input,output,inputSide,outputSide,sourcePort,targetPort,
       sourceAnchor:item.sourceAnchor,targetAnchor:item.targetAnchor,measured:!!measured};
     if(item.sources && !item.editing)geometry.sourceBranches=item.sources.map(id=>graph.nodes.find(node=>node.id===id)).filter(Boolean)
@@ -261,15 +289,25 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
   const links=(graph.links || []).flatMap(item=>{
     const sourceNode=graph.nodes.find(node=>node.id===item.source),targetNode=graph.nodes.find(node=>node.id===item.target);
     if(!sourceNode || !targetNode)return [];
-    const facing=(from,to)=>Math.abs(to.x-from.x)/nodeWidth>Math.abs(to.y-from.y)/nodeHeight
-      ? to.x<from.x?'left':'right' : to.y<from.y?'top':'bottom';
+    const facing=(from,to)=>{const size=behaviorBoardNodeSize(from,nodeWidth,nodeHeight);return Math.abs(to.x-from.x)/size.width>Math.abs(to.y-from.y)/size.height
+      ? to.x<from.x?'left':'right' : to.y<from.y?'top':'bottom';};
     return [{id:item.id,sourceNode,targetNode,isLink:true,title:item.observationTransition?.trigger_condition || item.label,
       x:sourceNode.x,y:sourceNode.y,width:0,height:0,sourceAnchor:item.sourceAnchor,targetAnchor:item.targetAnchor,
       sourcePort:(item.sourceAnchor?behaviorBoardAnchorSide(item.sourceAnchor):null) || item.sourcePort || cache.routes.get('slot:'+item.id+':source')?.side || facing(sourceNode,targetNode),
-      targetPort:(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || cache.routes.get('slot:'+item.id+':target')?.side || facing(targetNode,sourceNode)}];
+      targetPort:(item.targetAnchor?behaviorBoardAnchorSide(item.targetAnchor):null) || item.targetPort || targetNode._layoutInputSide || cache.routes.get('slot:'+item.id+':target')?.side || facing(targetNode,sourceNode),
+      _layoutLabel:item._layoutLabel}];
   });
+  const labelBoxes=[],labelIds=new Set();
+  for(const link of links.filter(item=>item._layoutLabel)){
+    const descriptor=link._layoutLabel,saved=cache.labels.get(link.id),key=JSON.stringify([link.sourceNode.x,link.sourceNode.y,link.targetNode.x,link.targetNode.y,descriptor.width,descriptor.height]);
+    const desired={id:descriptor.id,x:saved && (!saved.key || saved.key===key)?saved.x:(link.sourceNode.x+link.targetNode.x-descriptor.width)/2,
+      y:saved && (!saved.key || saved.key===key)?saved.y:(link.sourceNode.y+link.targetNode.y)/2-descriptor.height-12,width:descriptor.width,height:descriptor.height};
+    link.label=behaviorBoardFreeBox(desired,[...nodeBoxes,...cards,...labelBoxes],8);labelBoxes.push(link.label);labelIds.add(link.id);
+    cache.labels.set(link.id,{...link.label,key});
+  }
+  for(const id of cache.labels.keys())if(!labelIds.has(id))cache.labels.delete(id);
   if(cache.suspendRouting)return [...cards,...links].map(geometry=>({...geometry,paths:[],routePoints:[],blocked:false}));
-  const boxes=[...nodeBoxes,...cards],tasks=[],used=[],routeIds=new Set();
+  const boxes=[...nodeBoxes,...cards,...labelBoxes],tasks=[],used=[],routeIds=new Set();
   const slotGroups=new Map();
   for(const geometry of [...cards,...cards.flatMap(item=>item.sourceBranches || []),...links]){
     for(const role of ['source','target']){
@@ -281,11 +319,12 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
   }
   for(const slots of slotGroups.values()) {
     const side=slots[0].geometry[slots[0].role+'Port'];
-    const limit=['top','bottom'].includes(side)?nodeWidth/2-13:nodeHeight/2-7;
-    const gap=Math.min(16,limit*2/Math.max(1,slots.length-1));
+    const node=slots[0].geometry[slots[0].role+'Node'],size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);
+    const limit=['top','bottom'].includes(side)?size.width/2-13:size.height/2-7;
+    const gap=node._layoutSinglePort?0:Math.min(16,limit*2/Math.max(1,slots.length-1));
     const fixed=slots.map(({geometry,role})=>{
       const anchor=geometry[role+'Anchor'];
-      return anchor?(['top','bottom'].includes(side)?(anchor.x-.5)*nodeWidth:(anchor.y-.5)*nodeHeight):null;
+      return anchor?(['top','bottom'].includes(side)?(anchor.x-.5)*size.width:(anchor.y-.5)*size.height):null;
     });
     const offsets=slots.map(({geometry,role},index)=>{
       if(fixed[index]!==null)return fixed[index];
@@ -314,19 +353,29 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
       cache.routes.set('slot:'+geometry.id+':'+role,{side,offset});routeIds.add('slot:'+geometry.id+':'+role);
     });
   }
-  const point=(node,side,offset=0)=>({x:node.x+(side==='left'?-nodeWidth/2:side==='right'?nodeWidth/2:offset),y:node.y+(side==='top'?-nodeHeight/2:side==='bottom'?nodeHeight/2:offset)});
+  const point=(node,side,offset=0)=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);if(node._layoutSinglePort)offset=0;return {x:node.x+(side==='left'?-size.width/2:side==='right'?size.width/2:offset),y:node.y+(side==='top'?-size.height/2:side==='bottom'?size.height/2:offset)};};
   const endpoint=(geometry,role,node=geometry[role+'Node'])=>geometry[role+'Anchor']
-    ? behaviorBoardAnchorPoint(node,geometry[role+'Anchor'],nodeWidth,nodeHeight)
+    ? behaviorBoardAnchorPoint(node,geometry[role+'Anchor'],behaviorBoardNodeSize(node,nodeWidth,nodeHeight).width,behaviorBoardNodeSize(node,nodeWidth,nodeHeight).height)
     :point(node,geometry[role+'Port'],geometry[role+'Offset']);
-  const stepOut=(p,side)=>({x:p.x+(side==='left'?-20:side==='right'?20:0),y:p.y+(side==='top'?-20:side==='bottom'?20:0)});
-  const add=(geometry,from,fromSide,to,toSide,excluded)=>{
-    const id=geometry.id+':'+geometry.segments.length,key=JSON.stringify([from,fromSide,to,toSide]);
+  const stepOut=(p,side,obstacles)=>{
+    // A narrow clear corridor may be shorter than the preferred 20px lead.
+    // Reserve an outward lead that actually fits instead of putting the
+    // router's start point inside the neighbouring node's padded obstacle.
+    for(const distance of [20,12,6,1]){
+      const point={x:p.x+(side==='left'?-distance:side==='right'?distance:0),y:p.y+(side==='top'?-distance:side==='bottom'?distance:0)};
+      if(!behaviorBoardSegmentBlocked(p,point,obstacles))return point;
+    }
+    return p;
+  };
+  const add=(geometry,from,fromSide,to,toSide,excluded,perimeterY=null)=>{
+    const id=geometry.id+':'+geometry.segments.length,key=JSON.stringify([from,fromSide,to,toSide,...(perimeterY===null?[]:[perimeterY])]);
     const obstacles=boxes.map(box=>excluded.includes(box.id) && nodeBoxes.some(node=>node.id===box.id)
       ? {...box,x:box.x+5,y:box.y+5,width:box.width-10,height:box.height-10}:box);
     const previous=cache.routes.get(id);
-    const valid=previous?.key===key && previous.points.length>1 && previous.points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(previous.points[index],p,obstacles));
+    const valid=previous?.key===key && previous.points.length>1 && behaviorBoardRouteDirections(previous.points,fromSide,toSide)
+      && (perimeterY===null || previous.points.some(point=>point.y>=perimeterY)) && previous.points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(previous.points[index],p,obstacles));
     const obstacleKey=JSON.stringify(obstacles.map(({x,y,width,height})=>[x,y,width,height]));
-    const task={id,key,geometry,from,fromSide,to,toSide,obstacles,obstacleKey,review:valid && previous.obstacleKey!==obstacleKey,points:valid?previous.points:null,lanes:[]};
+    const task={id,key,geometry,from,fromSide,to,toSide,obstacles,obstacleKey,perimeterY,review:valid && previous.obstacleKey!==obstacleKey,points:valid?previous.points:null,lanes:[]};
     if(task.points)task.points.slice(1).forEach((p,index)=>{const lane=[task.points[index],p];used.push(lane);task.lanes.push(lane);});
     geometry.segments.push(task);tasks.push(task);routeIds.add(id);
   };
@@ -340,7 +389,9 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
     let previous=output,previousSide=geometry.outputSide,previousNode=null;
     routeNodes.forEach((node,index)=>{
       const side=index<routeNodes.length-1?'left':geometry.targetPort;
-      add(geometry,previous,previousSide,index===routeNodes.length-1?endpoint(geometry,'target',node):point(node,side),side,[node.id,...(previousNode?[previousNode.id]:[])]);
+      const perimeterY=item._layoutLoop?Math.max(geometry.y+geometry.height,sourceNode.y+behaviorBoardNodeSize(sourceNode,nodeWidth,nodeHeight).height/2,
+        node.y+behaviorBoardNodeSize(node,nodeWidth,nodeHeight).height/2)+24:null;
+      add(geometry,previous,previousSide,index===routeNodes.length-1?endpoint(geometry,'target',node):point(node,side),side,[node.id,...(previousNode?[previousNode.id]:[])],perimeterY);
       previous=point(node,'right');previousSide='right';previousNode=node;
     });
   }
@@ -353,16 +404,39 @@ function behaviorBoardLayout(graph,sizes,cache,nodeWidth=110,nodeHeight=48) {
     if(!task.points || task.review){
       const own=new Set(task.lanes);
       for(let index=used.length-1;index>=0;index--)if(own.has(used[index]))used.splice(index,1);
-      const middle=behaviorBoardRoute(stepOut(task.from,task.fromSide),stepOut(task.to,task.toSide),task.obstacles,used,{start:task.fromSide,end:task.toSide});
+      const middle=behaviorBoardRoute(stepOut(task.from,task.fromSide,task.obstacles),stepOut(task.to,task.toSide,task.obstacles),task.obstacles,used,
+        {start:task.fromSide,end:task.toSide,perimeterY:task.perimeterY});
       const points=middle.length?[task.from,...middle,task.to].filter((p,index,all)=>!index || p.x!==all[index-1].x || p.y!==all[index-1].y):[];
-      const clear=points.length && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,task.obstacles));
+      const clear=points.length && behaviorBoardRouteDirections(points,task.fromSide,task.toSide) && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,task.obstacles));
       if(!task.points || clear && behaviorBoardRouteCost(points)+24<behaviorBoardRouteCost(task.points))task.points=clear?points:[];
       task.points.slice(1).forEach((p,index)=>used.push([task.points[index],p]));
       cache.routes.set(task.id,{key:task.key,points:task.points,obstacleKey:task.obstacleKey});
     }
   }
+  if(labelPass<=labelBoxes.length){
+    let moved=false;
+    for(const geometry of links.filter(item=>item.label)){
+      const points=geometry.segments[0]?.points || [];if(!points.length || behaviorBoardLabelAdjacent(geometry.label,points))continue;
+      const candidates=[];
+      for(let index=1;index<points.length;index++){
+        const a=points[index-1],b=points[index],{width,height}=geometry.label,length=Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+        if(a.y===b.y)for(const x of [(a.x+b.x-width)/2,Math.min(a.x,b.x)+8,Math.max(a.x,b.x)-width-8]){
+          candidates.push({...geometry.label,x,y:a.y-height-12,length},{...geometry.label,x,y:a.y+12,length});
+        }else for(const y of [(a.y+b.y-height)/2,Math.min(a.y,b.y)+8,Math.max(a.y,b.y)-height-8]){
+          candidates.push({...geometry.label,x:a.x-width-12,y,length},{...geometry.label,x:a.x+12,y,length});
+        }
+      }
+      const others=[...nodeBoxes,...cards,...links.filter(item=>item!==geometry && item.label).map(item=>item.label)];
+      const candidate=candidates.sort((a,b)=>b.length-a.length).find(label=>behaviorBoardLabelAdjacent(label,points)
+        && !others.some(box=>behaviorBoardOverlaps(label,box,8))
+        && points.slice(1).every((point,index)=>!behaviorBoardSegmentBlocked(points[index],point,[label])));
+      if(candidate){const {length,...label}=candidate;const saved=cache.labels.get(geometry.id);cache.labels.set(geometry.id,{...saved,...label});moved=true;}
+    }
+    if(moved)return behaviorBoardRouteLayout(graph,sizes,cache,nodeWidth,nodeHeight,{labelPass:labelPass+1});
+  }
   for(const id of cache.routes.keys())if(!routeIds.has(id))cache.routes.delete(id);
   return [...cards,...links].map(({segments,...geometry})=>({...geometry,blocked:segments.some(task=>!task.points.length),
+    ...(geometry.label?{labelAdjacent:behaviorBoardLabelAdjacent(geometry.label,segments[0]?.points || [])}:{}),
     paths:segments.map(task=>behaviorBoardPath(task.points)).filter(Boolean),routePoints:segments.flatMap(task=>task.points)}));
 }
 
@@ -377,7 +451,7 @@ function behaviorBoardCardSize(item,sizes={}) {
  * connected state is the hub, paired peers flank it, passive returns sit below
  * and peer-to-peer transitions take the outer perimeter. */
 function behaviorBoardCenteredLayout(graph,sizes,nodeWidth,nodeHeight) {
-  if(graph.kind!=='base' || !graph.nodes.length)return null;
+  if(graph.kind!=='base' || !graph.nodes.length || graph._layoutProjection || graph.nodes.some(node=>node._layoutSize))return null;
   const known=new Set(graph.nodes.map(node=>node.id)),relations=[...graph.edges,...(graph.links || [])];
   if(relations.some(item=>item.sources?.length>1 || !known.has(item.source) || !known.has(item.target)))return null;
   const neighbors=new Map(graph.nodes.map(node=>[node.id,new Set()]));
@@ -456,10 +530,10 @@ function behaviorBoardCenteredLayout(graph,sizes,nodeWidth,nodeHeight) {
   // necessary space rather than allowing either a label or a state to overlap.
   if(labels.some((label,index)=>nodes.some(node=>overlaps(label,node)) || labels.slice(0,index).some(other=>overlaps(label,other))))return null;
   const cache={cards:new Map(),routes:new Map()};
-  behaviorBoardLayout(next,sizes,cache,nodeWidth,nodeHeight);
+  behaviorBoardRouteLayout(next,sizes,cache,nodeWidth,nodeHeight);
   return {graph:next,cache};
 }
-async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=48) {
+async function behaviorBoardArrangeLayout(graph,sizes={},nodeWidth=110,nodeHeight=48) {
   const centered=behaviorBoardCenteredLayout(graph,sizes,nodeWidth,nodeHeight);
   if(centered)return centered;
   if(typeof ELK==='undefined')throw new Error('自动布局组件未能加载，请刷新页面后重试。');
@@ -469,8 +543,8 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
   const children=[],modelEdges=[],stateModels=new Map(),specs=[],portGroups=new Map();
   const sides={left:'WEST',right:'EAST',top:'NORTH',bottom:'SOUTH'};
   next.nodes.forEach((node,index)=>{
-    const model={id:'state_'+index,width:nodeWidth,height:nodeHeight,ports:[],
-      layoutOptions:{'elk.portConstraints':'FIXED_POS'}};
+    const model={id:'state_'+index,...behaviorBoardNodeSize(node,nodeWidth,nodeHeight),ports:[],_layoutSinglePort:!!node._layoutSinglePort,
+      layoutOptions:{'elk.portConstraints':'FIXED_POS',...(node._layoutPrimary?{'elk.layered.layering.layerConstraint':'FIRST'}:{})}};
     children.push(model);stateModels.set(node.id,model);
   });
   const relations=[...next.edges,...next.links];
@@ -485,6 +559,8 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
   };
   const stateSide=(item,role)=>{
     if(item[role+'Anchor'])return behaviorBoardAnchorSide(item[role+'Anchor']);
+    if(item._layoutSharedInput)return role==='source'?'right':'left';
+    if(item._layoutLogicalSource)return role==='source'?'right':item._layoutLoop || item._layoutFeedback?'bottom':'left';
     if(item.source===item.target)return 'top';
     // Reciprocal relationships leave the state on separate sides. Feedback
     // paths take the lower corridor rather than retracing their command.
@@ -492,7 +568,7 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
     return role==='source'?'right':'left';
   };
   next.edges.forEach((item,index)=>{
-    const size=behaviorBoardCardSize(item,sizes),reversed=reciprocal(item) && order.get(item.source)>order.get(item.target);
+    const size=behaviorBoardCardSize(item,sizes),reversed=!item._layoutLogicalSource && reciprocal(item) && order.get(item.source)>order.get(item.target);
     delete item.position;delete item.sourcePort;delete item.targetPort;delete item.inputSide;delete item.outputSide;
     const model={id:'event_'+index,...size,ports:[],layoutOptions:{'elk.portConstraints':'FIXED_POS'}};
     children.push(model);
@@ -519,7 +595,7 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
       const endpoint=port(state,side,final?'slot:'+item.id+':target':null,final?item.targetAnchor:null);
       specs.push({id:item.id+':'+segment++,from:previous.id,to:state.id});
       modelEdges.push({id:specs[specs.length-1].id,sources:[previousPort],targets:[endpoint],
-        layoutOptions:{'elk.layered.priority.direction':reversed?'1':'10'}});
+        layoutOptions:{'elk.layered.priority.direction':item._layoutLoop || item._layoutFeedback?'1':reversed?'1':'10'}});
       previous=state;if(!final)previousPort=port(state,'right');
     });
   });
@@ -528,18 +604,20 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
     item.sourcePort=stateSide(item,'source');item.targetPort=stateSide(item,'target');
     specs.push({id:item.id+':0',from:source.id,to:target.id});
     modelEdges.push({id:item.id+':0',sources:[port(source,item.sourcePort,'slot:'+item.id+':source',item.sourceAnchor)],
-      targets:[port(target,item.targetPort,'slot:'+item.id+':target',item.targetAnchor)],layoutOptions:{'elk.layered.priority.direction':'1'}});
+      targets:[port(target,item.targetPort,'slot:'+item.id+':target',item.targetAnchor)],
+      ...(item._layoutLabel?{labels:[{id:item._layoutLabel.id,text:' ',width:item._layoutLabel.width,height:item._layoutLabel.height,layoutOptions:{'elk.edgeLabels.placement':'HEAD','elk.edgeLabels.inline':'false'}}]}:{}),
+      layoutOptions:{'elk.layered.priority.direction':item._layoutSharedInput?'100':'1'}});
   });
   const cache={cards:new Map(),routes:new Map()};
   for(const group of portGroups.values())group.forEach(({model,side,port:entry,slotKey,anchor},index)=>{
     const vertical=side==='left' || side==='right',limit=vertical?model.height/2-7:model.width/2-13;
     const offset=anchor?(vertical?(anchor.y-.5)*model.height:(anchor.x-.5)*model.width)
-      :(index-(group.length-1)/2)*Math.min(16,limit*2/Math.max(1,group.length-1));
+      :model._layoutSinglePort?0:(index-(group.length-1)/2)*Math.min(16,limit*2/Math.max(1,group.length-1));
     entry.x=side==='left'?0:side==='right'?model.width:model.width/2+offset;
     entry.y=side==='top'?0:side==='bottom'?model.height:model.height/2+offset;
     if(slotKey)cache.routes.set(slotKey,{side,offset});
   });
-  const elk=behaviorBoardAutoLayout.engine || (behaviorBoardAutoLayout.engine=new ELK());
+  const elk=behaviorBoardArrangeLayout.engine || (behaviorBoardArrangeLayout.engine=new ELK());
   const result=await elk.layout({id:'behavior_board',layoutOptions:{
       'elk.algorithm':'layered','elk.direction':'RIGHT','elk.edgeRouting':'ORTHOGONAL',
       'elk.padding':'[top=60,left=60,bottom=60,right=60]',
@@ -552,7 +630,7 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
     throw new Error('自动布局没有返回有效坐标，请重试。');
   const placed=new Map(result.children.map(child=>[child.id,child]));
   for(const node of next.nodes){const model=placed.get(stateModels.get(node.id).id);
-    node.x=behaviorBoardSnap(model.x+nodeWidth/2);node.y=behaviorBoardSnap(model.y+nodeHeight/2);}
+    node.x=behaviorBoardSnap(model.x+model.width/2);node.y=behaviorBoardSnap(model.y+model.height/2);}
   next.edges.forEach((item,index)=>{const model=placed.get('event_'+index);
     // Align the label's connector center with state grid rows so a simple
     // transition stays straight instead of adding a 1px height-offset dogleg.
@@ -560,18 +638,21 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
   // ELK port hints reserve layers; actual automatic sides follow the snapped
   // geometry, using the same rules as dragging and hand-built behavior graphs.
   if(next.kind!=='base')next.edges=next.edges.map(behaviorBoardReleasePorts);
+  cache.labels=new Map((result.edges || []).filter(edge=>edge.labels?.[0]).map(edge=>{
+    const label=edge.labels[0];return [edge.id.replace(/:0$/,''),{id:label.id,x:label.x,y:label.y,width:label.width,height:label.height}];
+  }));
   // Build exactly the same endpoint identities used by incremental dragging.
   // Keep an ELK route when snapping preserves clearance; otherwise the local
   // orthogonal router repairs only that relationship.
-  behaviorBoardLayout(next,sizes,cache,nodeWidth,nodeHeight);
-  const boxes=[...next.nodes.map(node=>({id:node.id,x:node.x-nodeWidth/2-5,y:node.y-nodeHeight/2-5,width:nodeWidth+10,height:nodeHeight+10})),
-    ...next.edges.map(item=>({id:item.id,...item.position,...behaviorBoardCardSize(item,sizes)}))];
+  behaviorBoardRouteLayout(next,sizes,cache,nodeWidth,nodeHeight);
+  const boxes=[...next.nodes.map(node=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);return {id:node.id,x:node.x-size.width/2-5,y:node.y-size.height/2-5,width:size.width+10,height:size.height+10};}),
+    ...next.edges.map(item=>({id:item.id,...item.position,...behaviorBoardCardSize(item,sizes)})),...cache.labels.values()];
   const sections=new Map((result.edges || []).map(edge=>[edge.id,edge.sections?.[0]]));
   const simplify=points=>points.filter((point,index,all)=>!index || point.x!==all[index-1].x || point.y!==all[index-1].y)
     .filter((point,index,all)=>!index || index===all.length-1 || !((all[index-1].x===point.x && point.x===all[index+1].x) || (all[index-1].y===point.y && point.y===all[index+1].y)));
   for(const spec of specs){
     const section=sections.get(spec.id),saved=cache.routes.get(spec.id);if(!section || !saved)continue;
-    const [from,fromSide,to,toSide]=JSON.parse(saved.key);
+    const [from,fromSide,to,toSide,perimeterY]=JSON.parse(saved.key);
     const raw=[section.startPoint,...(section.bendPoints || []),section.endPoint].map(point=>({x:point.x,y:point.y}));
     const excluded=[...stateModels.entries()].filter(([,model])=>model.id===spec.from || model.id===spec.to).map(([id])=>id);
     // An ELK endpoint may shift by up to half a grid cell. Add an orthogonal
@@ -589,9 +670,212 @@ async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=4
       ? {...box,x:box.x+5,y:box.y+5,width:box.width-10,height:box.height-10}:box);
     const orthogonal=points.slice(1).every((p,index)=>p.x===points[index].x || p.y===points[index].y);
     const cost=route=>route.slice(1).reduce((sum,p,index)=>sum+Math.abs(p.x-route[index].x)+Math.abs(p.y-route[index].y)+16,0);
-    if(orthogonal && (!saved.points.length || points.length<=saved.points.length && cost(points)<=cost(saved.points)*1.05)
+    if(orthogonal && behaviorBoardRouteDirections(points,fromSide,toSide) && (perimeterY===undefined || points.some(point=>point.y>=perimeterY))
+      && (!saved.points.length || points.length<=saved.points.length && cost(points)<=cost(saved.points)*1.05)
       && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,obstacles)))
       cache.routes.set(spec.id,{key:saved.key,points});
   }
   return {graph:next,cache};
+}
+
+/* A board has one visual graph. Presentation-only nodes are projected here,
+ * before either arrangement or routing, and never enter executable definitions. */
+function behaviorBoardNodeSize(node,nodeWidth=110,nodeHeight=48) {
+  return {width:node._layoutSize?.width || nodeWidth,height:node._layoutSize?.height || nodeHeight};
+}
+function behaviorBoardOrdered(value) {
+  return Array.isArray(value)?value.map(behaviorBoardOrdered):value && typeof value==='object'
+    ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,behaviorBoardOrdered(value[key])])):value;
+}
+function behaviorBoardDecisionKey(source,trigger) {
+  return `${source}:${JSON.stringify(behaviorBoardOrdered(trigger || null))}`;
+}
+function behaviorBoardStructureKey(graph) {
+  const sorted=rows=>rows.sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+  return JSON.stringify([!!graph.behaviorGraph,graph.kind==='base',
+    sorted((graph.nodes || []).map(node=>[node.id,node.field,node.value])),
+    sorted((graph.edges || []).map(edge=>[edge.id,edge.source,edge.target,edge.completionTarget,
+      edge.via || [],edge.sources?[...edge.sources].sort():null,!!edge.definition,!!edge.readOnly,
+      behaviorBoardOrdered(edge.definition?.trigger || null),behaviorBoardOrdered(edge.external_trigger || null)])),
+    sorted((graph.links || []).map(edge=>[edge.id,edge.source,edge.target])),
+    sorted((graph.materials || []).map(material=>[material.id,material.kind]))]);
+}
+function behaviorBoardMeasurementKey(graph,sizes={}) {
+  return JSON.stringify(Object.keys(sizes).sort().map(id=>[id,sizes[id].width,sizes[id].height]));
+}
+function behaviorBoardGeometryKey(graph) {
+  const sorted=rows=>rows.sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+  const endpoints=edge=>[edge.sourcePort,edge.targetPort,edge.inputSide,edge.outputSide,
+    behaviorBoardOrdered(edge.sourceAnchor || null),behaviorBoardOrdered(edge.targetAnchor || null)];
+  return JSON.stringify([
+    sorted((graph.nodes || []).map(node=>[node.id,node.x,node.y,node._layoutSize?.width,node._layoutSize?.height])),
+    sorted((graph.edges || []).map(edge=>[edge.id,edge.position?.x ?? null,edge.position?.y ?? null,...endpoints(edge)])),
+    sorted((graph.links || []).map(edge=>[edge.id,...endpoints(edge)])),
+    sorted((graph.materials || []).map(material=>[material.id,material.x,material.y]))]);
+}
+function behaviorBoardOverlaps(a,b,gap=0) {
+  return a.x<b.x+b.width+gap && a.x+a.width+gap>b.x && a.y<b.y+b.height+gap && a.y+a.height+gap>b.y;
+}
+/* The same nearest-free placement rule allocates all newly introduced or
+ * conflicting rectangles. Existing clear positions remain constraints. */
+function behaviorBoardFreeBox(box,occupied,gap=20) {
+  if(!occupied.some(other=>behaviorBoardOverlaps(box,other,gap)))return {...box};
+  const candidates=[];
+  for(const other of occupied){
+    const left=other.x-box.width-gap,right=other.x+other.width+gap;
+    const top=other.y-box.height-gap,bottom=other.y+other.height+gap;
+    candidates.push({x:left,y:box.y},{x:right,y:box.y},{x:box.x,y:top},{x:box.x,y:bottom},
+      {x:left,y:top},{x:right,y:top},{x:left,y:bottom},{x:right,y:bottom});
+  }
+  candidates.sort((a,b)=>(Math.abs(a.x-box.x)+Math.abs(a.y-box.y))-(Math.abs(b.x-box.x)+Math.abs(b.y-box.y)) || a.y-b.y || a.x-b.x);
+  for(const position of candidates){const candidate={...box,...position};
+    if(!occupied.some(other=>behaviorBoardOverlaps(candidate,other,gap)))return candidate;}
+  return {...box,x:Math.max(box.x,...occupied.map(other=>other.x+other.width))+gap};
+}
+function behaviorBoardProject(graph,sizes,cache,nodeWidth,nodeHeight) {
+  cache.sceneNodes ||= new Map();
+  const originalNodes=new Map((graph.nodes || []).map(node=>[node.id,node]));
+  const next={...graph,nodes:(graph.nodes || []).map(node=>({...node})),edges:(graph.edges || []).map(edge=>({...edge})),links:(graph.links || []).map(edge=>({...edge}))};
+  const primary=graph.entry || [...(graph.nodes || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id))).find(node=>!(graph.edges || []).some(edge=>edge.target===node.id && edge.source!==node.id))?.id || [...(graph.nodes || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id)))[0]?.id;
+  const ranks=new Map(primary?[[primary,0]]:[]);
+  for(let pass=0;pass<next.nodes.length;pass++)for(const edge of graph.edges || [])
+    if(ranks.has(edge.source) && (ranks.get(edge.target) ?? Infinity)>ranks.get(edge.source)+1)ranks.set(edge.target,ranks.get(edge.source)+1);
+  if(graph.behaviorGraph)for(const node of next.nodes)node._layoutPrimary=node.id===primary;
+  const projectedSizes={...sizes},decisions=[],materials=[];
+  const known=new Set([...next.nodes,...next.edges,...next.links].map(item=>item.id));
+  const synthetic=prefix=>{let id=prefix;while(known.has(id))id='@'+id;known.add(id);return id;};
+  const occupied=next.nodes.map(node=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);
+    return {id:node.id,x:node.x-size.width/2,y:node.y-size.height/2,...size};});
+  for(const edge of next.edges){const saved=cache.cards?.get(edge.id),position=edge.position || saved;
+    if(position)occupied.push({id:edge.id,x:position.x,y:position.y,...behaviorBoardCardSize(edge,sizes)});}
+  for(const material of [...(graph.materials || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id)))){
+    const size={width:sizes['material:'+material.id]?.width || 300,height:sizes['material:'+material.id]?.height || 65};
+    const id=synthetic('@material:'+material.id);
+    const node={id,x:(material.x || 0)+size.width/2,y:(material.y || 0)+size.height/2,_layoutSize:size,_layoutType:'material'};
+    next.nodes.push(node);materials.push({id:material.id,nodeId:id,...size});
+    occupied.push({id,x:node.x-size.width/2,y:node.y-size.height/2,...size});
+  }
+  if(graph.behaviorGraph){
+    const groups=new Map();
+    for(const edge of next.edges.filter(edge=>edge.definition && !edge.readOnly && originalNodes.has(edge.source))){
+      const key=behaviorBoardDecisionKey(edge.source,edge.definition.trigger);
+      if(!groups.has(key))groups.set(key,[]);groups.get(key).push(edge);
+    }
+    for(const [key,branches] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
+      branches.sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+      const source=originalNodes.get(branches[0].source),trigger=branches[0].definition.trigger || null;
+      const explicit=(graph.decisions || graph.behaviorDefinition?.graph?.decisions || []).find(item=>behaviorBoardDecisionKey(item.source,item.trigger)===key);
+      const originals=branches.map(branch=>(graph.edges || []).find(edge=>edge.id===branch.id));
+      const decision={key,source:source.id,trigger,mode:explicit?.mode || (branches.length>1?'conditions':'fixed'),instructions:explicit?.instructions || '',branches:originals,explicit:!!explicit};
+      const id=synthetic('@decision:'+key),labelId=synthetic('@event:'+key);
+      const size={width:Math.max(68,sizes['decision:'+key]?.width || 68),height:Math.max(68,sizes['decision:'+key]?.height || 68)};
+      const branchCenters=branches.map(branch=>{
+        const position=branch.position || cache.cards?.get(branch.id),target=originalNodes.get(branch.target);
+        return position?{x:position.x+behaviorBoardCardSize(branch,sizes).width/2,y:position.y+behaviorBoardCardSize(branch,sizes).height/2}:target || source;
+      });
+      const center=branchCenters.reduce((point,next)=>({x:point.x+next.x/branchCenters.length,y:point.y+next.y/branchCenters.length}),{x:0,y:0});
+      const right=center.x>=source.x,direction=right?1:-1;
+      const saved=cache.sceneNodes.get(id);
+      const desired={id,x:saved?saved.x-size.width/2:source.x+direction*(nodeWidth/2+130)-size.width/2,
+        y:saved?saved.y-size.height/2:(source.y+center.y)/2-size.height/2,...size};
+      const placed=behaviorBoardFreeBox(desired,occupied);occupied.push(placed);
+      const inputSide=placed.x+size.width/2>=source.x?'left':'right';
+      const node={id,x:placed.x+size.width/2,y:placed.y+size.height/2,_layoutSize:size,_layoutType:'decision',_layoutSinglePort:true,
+        _layoutInputSide:inputSide,_layoutOutputSide:inputSide==='left'?'right':'left'};
+      next.nodes.push(node);
+      const anchored=originals.find(branch=>branch.sourceAnchor) || originals[0];
+      next.links.push({id:labelId,source:source.id,target:id,_layoutSharedInput:true,
+        sourceAnchor:anchored.sourceAnchor,sourcePort:anchored.sourceAnchor || anchored.manualEndpoints?anchored.sourcePort:undefined});
+      for(const branch of branches){
+        branch._layoutLogicalSource=branch.source;branch._layoutLogicalTarget=branch.target;
+        branch._layoutLoop=branch.source===branch.target;
+        branch._layoutFeedback=!branch._layoutLoop && (ranks.get(branch.target) ?? Infinity)<=(ranks.get(branch.source) ?? -1);
+        branch.source=id;delete branch.sourceAnchor;delete branch.sourcePort;delete branch.sources;
+      }
+      decisions.push({key,decision,source,branches:originals,nodeId:id,labelId});
+    }
+    // Array order is not a spatial relationship. Stable semantic identities
+    // give arrangement, ports and fan-out the same order on every entry path.
+    next.nodes.sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+    next.edges.sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+    next.links.sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+  }
+  if(decisions.length || materials.length)next._layoutProjection=true;
+  return {graph:next,sizes:projectedSizes,decisions,materials};
+}
+function behaviorBoardSceneResult(original,projection,geometries,cache,nodeWidth,nodeHeight) {
+  const byGeometry=new Map(geometries.map(item=>[item.id,item])),byNode=new Map(projection.graph.nodes.map(node=>[node.id,node]));
+  const syntheticIds=new Set(projection.decisions.map(group=>group.nodeId));
+  for(const id of cache.sceneNodes.keys())if(!syntheticIds.has(id))cache.sceneNodes.delete(id);
+  const decisions=projection.decisions.map(group=>{
+    const node=byNode.get(group.nodeId),input=byGeometry.get(group.labelId),size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);
+    cache.sceneNodes.set(group.nodeId,{x:node.x,y:node.y});
+    // Persisted layout belongs to the logical state/action relationship. The
+    // decision's output side is only a port in the projected visual graph.
+    for(const branch of group.branches){const placement=cache.cards.get(branch.id);
+      if(placement && input)placement.sourcePort=input.sourcePort;}
+    return {...group,x:node.x,y:node.y,...size,right:node.x>=group.source.x,
+      paths:input?.paths || [],routePoints:input?.routePoints || [],blocked:!!input?.blocked};
+  });
+  const hidden=new Set(projection.decisions.map(group=>group.labelId));
+  const regular=geometries.filter(item=>!hidden.has(item.id));
+  const boxes=[...projection.graph.nodes.map(node=>{const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight);return {id:node.id,type:node._layoutType || 'state',x:node.x-size.width/2,y:node.y-size.height/2,...size};}),
+    ...geometries.filter(item=>!item.isLink).map(item=>({id:item.id,type:'action',x:item.x,y:item.y,width:item.width,height:item.height})),
+    ...geometries.filter(item=>item.label).map(item=>({...item.label,type:'event'}))];
+  const materials=projection.materials.map(material=>{const node=byNode.get(material.nodeId);return {...material,x:node.x-material.width/2,y:node.y-material.height/2};});
+  const all=[...boxes,...geometries.flatMap(item=>item.routePoints.map(point=>({...point,width:0,height:0})))];
+  const left=all.length?Math.min(...all.map(box=>box.x))-18:0,top=all.length?Math.min(...all.map(box=>box.y))-18:0;
+  const bounds=all.length?{x:left,y:top,width:Math.max(...all.map(box=>box.x+box.width))-left+18,height:Math.max(...all.map(box=>box.y+box.height))-top+18}:{x:0,y:0,width:800,height:300};
+  const hasBlockedRoutes=geometries.some(item=>item.blocked);
+  const hasDetachedLabels=geometries.some(item=>item.label && !item.labelAdjacent);
+  const scene={geometries:regular,decisions,materials,boxes,bounds,hasBlockedRoutes,hasDetachedLabels,
+    needsArrangement:hasBlockedRoutes || hasDetachedLabels || boxes.some((box,index)=>boxes.slice(index+1).some(other=>behaviorBoardOverlaps(box,other)))};
+  cache.scene=scene;return scene;
+}
+function behaviorBoardSceneLayout(graph,sizes={},cache={},nodeWidth=110,nodeHeight=48) {
+  const projection=behaviorBoardProject(graph,sizes,cache,nodeWidth,nodeHeight);
+  const geometries=behaviorBoardRouteLayout(projection.graph,projection.sizes,cache,nodeWidth,nodeHeight);
+  return behaviorBoardSceneResult(graph,projection,geometries,cache,nodeWidth,nodeHeight);
+}
+function behaviorBoardLayout(graph,sizes={},cache={},nodeWidth=110,nodeHeight=48) {
+  return behaviorBoardSceneLayout(graph,sizes,cache,nodeWidth,nodeHeight).geometries;
+}
+async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=48,{cache:previousCache,preservePositions=false}={}) {
+  const source={...graph,nodes:(graph.nodes || []).map(node=>({...node})),edges:(graph.edges || []).map(edge=>({...edge})),
+    links:(graph.links || []).map(edge=>({...edge})),materials:(graph.materials || []).map(material=>({...material}))};
+  if(preservePositions){
+    const cache=previousCache || {cards:new Map(),routes:new Map()},occupied=[];
+    const retain=(box)=>{const placed=behaviorBoardFreeBox(box,occupied);occupied.push(placed);return placed;};
+    for(const node of source.nodes){const size=behaviorBoardNodeSize(node,nodeWidth,nodeHeight),placed=retain({x:node.x-size.width/2,y:node.y-size.height/2,...size});node.x=placed.x+size.width/2;node.y=placed.y+size.height/2;}
+    for(const edge of source.edges){const saved=edge.position || cache.cards?.get(edge.id);if(!saved)continue;
+      const placed=retain({x:saved.x,y:saved.y,...behaviorBoardCardSize(edge,sizes)});edge.position={x:placed.x,y:placed.y};}
+    for(const material of source.materials){const size={width:sizes['material:'+material.id]?.width || 300,height:sizes['material:'+material.id]?.height || 65};
+      const placed=retain({x:material.x,y:material.y,...size});material.x=placed.x;material.y=placed.y;}
+    cache.suspendRouting=false;
+    const scene=behaviorBoardSceneLayout(source,sizes,cache,nodeWidth,nodeHeight);
+    for(const edge of source.edges){const placement=scene.geometries.find(item=>item.id===edge.id);if(placement)edge.position={x:placement.x,y:placement.y};}
+    // Retained positions are a preference. If they cannot accommodate a
+    // complete route, reserve space with the same whole-scene ELK model once.
+    if(scene.needsArrangement)return behaviorBoardAutoLayout(source,sizes,nodeWidth,nodeHeight);
+    return {graph:source,cache};
+  }
+  const cache={cards:new Map(),routes:new Map(),sceneNodes:new Map()};
+  const projection=behaviorBoardProject(source,sizes,cache,nodeWidth,nodeHeight);
+  if(behaviorBoardAutoLayout.engine)behaviorBoardArrangeLayout.engine=behaviorBoardAutoLayout.engine;
+  const arranged=await behaviorBoardArrangeLayout(projection.graph,projection.sizes,nodeWidth,nodeHeight);
+  behaviorBoardAutoLayout.engine=behaviorBoardArrangeLayout.engine;
+  const placedNodes=new Map(arranged.graph.nodes.map(node=>[node.id,node])),placedEdges=new Map(arranged.graph.edges.map(edge=>[edge.id,edge]));
+  for(const node of source.nodes){const placed=placedNodes.get(node.id);node.x=placed.x;node.y=placed.y;}
+  for(const edge of source.edges){const placed=placedEdges.get(edge.id);for(const key of ['position','inputSide','outputSide','targetPort']){
+      if(placed[key]!==undefined)edge[key]=placed[key];else delete edge[key];}
+    if(!projection.decisions.some(group=>group.branches.some(branch=>branch.id===edge.id))){
+      for(const key of ['sourcePort','sourceAnchor','targetAnchor'])if(placed[key]!==undefined)edge[key]=placed[key];
+    }
+  }
+  for(const material of projection.materials){const placed=placedNodes.get(material.nodeId),original=source.materials.find(item=>item.id===material.id);
+    original.x=placed.x-material.width/2;original.y=placed.y-material.height/2;}
+  arranged.cache.sceneNodes=new Map(projection.decisions.map(group=>{const node=placedNodes.get(group.nodeId);return [group.nodeId,{x:node.x,y:node.y}];}));
+  const scene=behaviorBoardSceneLayout(source,sizes,arranged.cache,nodeWidth,nodeHeight);
+  if(scene.needsArrangement)throw new Error('画布空间不足以完整连接所有节点，请调整节点后重试。');
+  return {graph:source,cache:arranged.cache};
 }

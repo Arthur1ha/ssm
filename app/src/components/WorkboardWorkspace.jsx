@@ -21,13 +21,13 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
 
   useEffect(()=>{
     if(initialized.current===scope || !catalog || !workboards.loaded || !policies.loaded)return;
-    if(selection.board_id && !currentBoard){setError('白板已不可用，请重新选择。');return;}
+    if(selection.board_id && !currentBoard){setError('编排已不可用，请重新选择。');return;}
     const projected=selection.projection?policies.policies.find(item=>item.policy_id===selection.policy_id && item.desired_status!=='removed'):null;
     if(selection.projection && !projected){setError('原入口已不可用，请重新选择。');return;}
-    const next=currentBoard?JSON.parse(JSON.stringify(currentBoard)):{board_id:null,revision:0,name:projected?.name || '新的白板',policy_ids:projected?[projected.policy_id]:[],layout:{positions:{}}};
+    const next=currentBoard?JSON.parse(JSON.stringify(currentBoard)):{board_id:null,revision:0,name:projected?.name || '新的编排',policy_ids:projected?[projected.policy_id]:[],layout:{positions:{}}};
     const inputs=next.policy_ids.map(id=>policies.policies.find(item=>item.policy_id===id)).filter(Boolean);
     const saved=next.behavior_id?records.find(record=>record.teaching_id===next.behavior_id):null;
-    if(next.behavior_id && !saved){setError('正在读取白板主状态图…');return;}
+    if(next.behavior_id && !saved){setError('正在读取编排主状态图…');return;}
     let root,entries,issues=[];
     if(saved){
       entries=inputs.flatMap(policy=>policy.definition.candidates.filter(candidate=>candidate.teaching_id===saved.teaching_id).map(candidate=>({
@@ -70,7 +70,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       const original=exact || (sameSource.length===1 && sameSource[0].trigger.event_id===trigger.event_id?sameSource[0]:null);
       const triggerKey=B.decisionKey('',trigger),sameEvent=entryBindings.find(entry=>B.decisionKey('',entry.trigger)===triggerKey);
       groups.set(key,{policy_id:original?.policy_id || null,expected_revision:original?.policy_id?original.expected_revision:0,
-        name:original?.name || sameEvent?.name || (board?.name || '白板')+' · '+(trainingSharedEventText(trigger,catalog) || '事件入口'),
+        name:original?.name || sameEvent?.name || (board?.name || '编排')+' · '+(trainingSharedEventText(trigger,catalog) || '事件入口'),
         trigger,entry_node:edge.source,desired_status:sameEvent?.desired_status || original?.desired_status || 'enabled',...entryOverrides[triggerKey]});
     }
     for(const binding of entryBindings){
@@ -132,7 +132,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     const payload=rootSnapshot.current;if(!board || workboards.busy || childDirty || stale)return;
     if(projectionIssues.length){setError(projectionIssues.join('；'));return;}
     const hasGraph=!!payload?.definition?.graph?.nodes.length;
-    if(board.behavior_id && !hasGraph){setError('已有主状态图不能保存为空；请保留完整流程，或明确删除白板。');return;}
+    if(board.behavior_id && !hasGraph){setError('已有主状态图不能保存为空；请保留完整流程，或明确删除编排。');return;}
     if(hasGraph && !payload.complete){setError(payload.issues?.join('；') || '状态图尚未完整。');return;}
     if(hasGraph){
       const timed=new Set((payload.external_entries || []).filter(entry=>entry.trigger?.event_id==='system.timer').map(entry=>entry.entry_node));
@@ -160,7 +160,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       }
       setNotice('已保存');setError('');onBoardSaved?.(saved);
       return receipt.behavior;
-    }catch(error){if(owner.current===token)setError(apiErrorText(error,'白板未保存，请检查图和入口。'));throw error;}
+    }catch(error){if(owner.current===token)setError(apiErrorText(error,'编排未保存，请检查图和入口。'));throw error;}
   };
   const saveChild=async payload=>{
     const token=editorKey,saved=await onSaveBehavior(payload);
@@ -174,11 +174,11 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       if(board.board_id){const receipt=await workboards.remove(board);if(owner.current!==token || !receipt)return;policies.acceptReceipt?.(receipt);}
       else if(selection.projection){const original=initialPolicies.current.find(policy=>policy.policy_id===selection.policy_id);if(original && !await policies.remove(original))return;}
       if(owner.current===token)onBoardRemoved?.(board);
-    }catch(error){if(owner.current===token)setError(apiErrorText(error,'白板未删除。'));}
+    }catch(error){if(owner.current===token)setError(apiErrorText(error,'编排未删除。'));}
   };
   const parent=currentRoot();
   const rootIssues=projectionIssues.length?projectionIssues:rootDraft?.issues || [];
-  return <section className="response-workspace response-workspace--canvas statechart-workspace" aria-label="智能编排白板" data-workboard-id={board?.board_id || (selection.projection?'policy:'+selection.policy_id:'draft')}>
+  return <section className="response-workspace response-workspace--canvas statechart-workspace" aria-label="状态机画布" data-workboard-id={board?.board_id || (selection.projection?'policy:'+selection.policy_id:'draft')}>
     {!board || !rootRecord || initialized.current!==scope?<div className="response-workspace__loading">{error || '正在读取状态图…'}</div>:<>
       <BehaviorWorkspace key={editorKey} instanceId={`workboard-${unitId}`} active={active} card={card} catalog={catalog}
         record={childMode?child:rootRecord} workboardRoot={!childMode} canEdit={canEdit} busy={workboards.busy || training.busy || executionBusy}
@@ -192,25 +192,25 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
             <div className="workspace-heading-title">
               {childMode && <nav className="workspace-heading-path" aria-label="行为层级路径"><button type="button" title={board.name} onClick={()=>goBack(-1)}>{board.name}</button><span>/</span></nav>}
               <WorkspaceTitle key={childMode?'child':'board'} name={childMode?workspaceName:board.name}
-                label={childMode?'行为名称':'白板名称'} disabled={!canEdit || workboards.busy || training.busy || executionBusy}
+                label={childMode?'行为名称':'编排名称'} disabled={!canEdit || workboards.busy || training.busy || executionBusy}
                 onRename={childMode?renameBehavior:name=>setBoard(previous=>({...previous,name}))}/>{stateCount}
             </div>
             <div className="workspace-heading-actions">
               {!childMode && authoredEntries.length>0 && <>
                 <span className="workspace-entry-status" data-automatic-status={pausedEntryCount?'paused':'enabled'}>{automaticStatus}{entryDirty?'（待保存）':''}</span>
                 {canEdit && <button type="button" className="btn workspace-entry-toggle" disabled={workboards.busy || training.busy || executionBusy || stale || !!projectionIssues.length}
-                  title={`${automaticStatus}；保存白板后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'恢复自动响应':'暂停自动响应'}</button>}
+                  title={`${automaticStatus}；保存编排后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'恢复自动响应':'暂停自动响应'}</button>}
               </>}
-              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
+              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存编排" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
             </div></>,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} catalog={catalog} records={records}
             path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,
         }}/>
-      {(error || notice || stale || projectionIssues.length>0) && <div className="response-canvas-feedback" role={error || stale || projectionIssues.length?'alert':'status'}>{error || (stale?'白板已有新版本，当前草稿已保留，请重新打开。':projectionIssues.join('；')) || notice}</div>}
-      {menu==='delete' && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="删除白板" onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
+      {(error || notice || stale || projectionIssues.length>0) && <div className="response-canvas-feedback" role={error || stale || projectionIssues.length?'alert':'status'}>{error || (stale?'编排已有新版本，当前草稿已保留，请重新打开。':projectionIssues.join('；')) || notice}</div>}
+      {menu==='delete' && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="删除编排" onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
         <section><header><strong>删除“{board.name}”？</strong><button type="button" aria-label="关闭配置" onClick={()=>setMenu(null)}>×</button></header>
-          <button type="button" className="btn btn--danger" disabled={workboards.busy || policies.busy} onClick={deleteBoard}>确认删除白板</button>
+          <button type="button" className="btn btn--danger" disabled={workboards.busy || policies.busy} onClick={deleteBoard}>确认删除编排</button>
         </section>
       </div>}
       {pending && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="共享行为尚未保存"><section><h3>共享行为尚未保存</h3>

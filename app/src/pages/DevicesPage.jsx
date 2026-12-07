@@ -44,7 +44,7 @@ function DevicesScreen({ agents, unitData, connected, recentEvents = [], spaceNa
     </div>}
 
     {latestEvent && <div className="home-space__recent">
-      <span>最近</span>
+      <span>最近动态</span>
       <strong>{latestEvent.description}</strong>
       <time>{new Date(latestEvent.receivedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</time>
     </div>}

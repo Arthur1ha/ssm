@@ -15,7 +15,7 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
       if(!current(token) || reads.current!==request || data.unit_id!==unitId)return;
       if(value.current?.cursor!=null && data.cursor<value.current.cursor)return;
       value.current=data;setSnapshot(data);setError('');return data;
-    }catch(e){if(current(token) && reads.current===request && e.name!=='AbortError')setError(apiErrorText(e,'白板读取失败，请重试。'));}
+    }catch(e){if(current(token) && reads.current===request && e.name!=='AbortError')setError(apiErrorText(e,'编排读取失败，请重试。'));}
   },[unitId,sessionId]);
   useEffect(()=>{
     value.current=null;setSnapshot(null);setError('');pending.current=false;setBusy(false);void load();
@@ -39,11 +39,11 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
       const receipt=await apiClient.request(path,{method,body}),board=receipt?.board;
       if(!current(token))return null;
       if(receipt?.saved!==true || receipt.executed!==false || !board?.board_id || board.unit_id!==unitId
-        || board.revision!==body.expected_revision+1)throw new Error('尚未取得完整保存回执，请重新读取白板。');
+        || board.revision!==body.expected_revision+1)throw new Error('尚未取得完整保存回执，请重新读取编排。');
       if(method==='POST' && (board.source_transition_id || null)!==(body.source_transition_id || null))
         throw new Error('尚未取得完整转换编排保存回执，请重新读取。');
       if(body.behavior && (!receipt.behavior?.teaching_id || receipt.behavior.unit_id!==unitId
-        || receipt.behavior.revision!==body.behavior.expected_revision+1 || board.behavior_id!==receipt.behavior.teaching_id))throw new Error('尚未取得完整状态图保存回执，请重新读取白板。');
+        || receipt.behavior.revision!==body.behavior.expected_revision+1 || board.behavior_id!==receipt.behavior.teaching_id))throw new Error('尚未取得完整状态图保存回执，请重新读取编排。');
       reads.current++;
       const next={...(value.current || {unit_id:unitId}),cursor:receipt.cursor,
         owned_behavior_ids:[...new Set([...(value.current?.owned_behavior_ids || []),...(board.behavior_id?[board.behavior_id]:[])])],

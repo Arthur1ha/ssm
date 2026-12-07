@@ -39,7 +39,7 @@ function getAgentBubbleColor(agent) {
 }
 
 const defaultAgentNames = {
-  cloud_orchestrator: '总管家',
+  cloud_orchestrator: '空间管家',
   esp32_desk_led: '皮皮灯',
   go2: '呆呆狗',
 };

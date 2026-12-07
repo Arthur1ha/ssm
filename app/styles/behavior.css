@@ -58,6 +58,7 @@
 }
 .behavior-tabs button[aria-selected="true"] { border-bottom-color: var(--color-text); color: var(--color-text); }
 .behavior-shelf__items { display: flex; flex-wrap: wrap; gap: 7px; min-height: 34px; align-items: center; }
+.behavior-shelf__items--actions { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 5px; }
 .behavior-shelf__items--events { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 16px; overflow-x: auto; padding-bottom: 5px; }
 .behavior-event-group { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; }
 .behavior-event-group__title { flex: 0 0 auto; color: var(--color-text-muted); font-size: var(--text-caption, 12px); white-space: nowrap; }

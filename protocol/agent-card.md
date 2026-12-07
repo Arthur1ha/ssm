@@ -53,7 +53,9 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 教导与事件
 
-`GET /api/devices/{unit_id}/training` 按 Card 的区域和技能派生目录，不回灌 Card。教导是创建或修改白板编排与多动作行为的统一入口，定义和请求结构见 [models.py](../cloud/agents/common/training/models.py)，目录及许可见 [catalog.py](../cloud/agents/common/training/catalog.py)。
+`GET /api/devices/{unit_id}/training` 按 Card 的区域和技能派生目录，不回灌 Card。教导是创建或修改任务编排与多动作行为的统一入口，定义和请求结构见 [models.py](../cloud/agents/common/training/models.py)，目录及许可见 [catalog.py](../cloud/agents/common/training/catalog.py)。
+
+面向用户，独立任务的编排白板称为“任务编排”，编辑区域称为“状态机画布”，待确认组合草案称为“编排建议”，事件启动绑定称为“自动响应设置”；Card 技能与原生动作统一显示为“动作”。这些名称不改变接口字段、能力声明、可编排许可或执行语义。
 
 - 行为的执行定义在有序 `steps` 与完整行为 `graph` 中二选一。一个行为只有一个 ID、版本和启用/加载状态；不能将完整图的多条转换分别保存为独立教导。
 - 图的节点、转换和可选 `decisions` 以 [models.py](../cloud/agents/common/training/models.py) 的 `BehaviorGraph` 为准。节点引用 Card 状态，节点身份与实时设备姿态不同，同一姿态可以用于不同起点或结束点。转换引用已有动作转换及参数；同一步 `transition_ids` 是合法源状态备选，不是执行顺序。

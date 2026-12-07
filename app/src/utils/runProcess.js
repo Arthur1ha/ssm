@@ -21,7 +21,7 @@ function processCapability(event, agents = []) {
 function processFactTitle(event, agents = []) {
   if (event.result_kind === 'response_selection') return '响应选择';
   if (event.result_kind === 'training' && event.public_result?.training_run_finished)
-    return processUserText(event.name) || '规则执行结果';
+    return processUserText(event.name) || '执行结果';
   const id = event.skill_id || event.tool || event.action;
   if (id === 'go2_push_cargo') {
     const title = {assess:'观察货物与目的地',approach:'接近货物',push:'推送货物'}[event.arguments?.operation];
@@ -300,10 +300,10 @@ function processResultNotes(event) {
     const name = processUserText(event.name || result.name);
     const step = event.step_number ?? result.step_number
       ?? (Number.isInteger(result.step_index) ? result.step_index+1 : null);
-    if (name || step != null) add([name ? `「${name}」` : '当前教导',step != null ? `第 ${step} 步` : ''].filter(Boolean).join(' · '));
-    if (result.saved === true) add('教导已保存。');
-    if (result.loaded === true) add('设备已加载这份教导。');
-    else if (result.loaded === false) add('设备尚未确认加载这份教导。',true);
+    if (name || step != null) add([name ? `「${name}」` : '当前流程',step != null ? `第 ${step} 步` : ''].filter(Boolean).join(' · '));
+    if (result.saved === true) add('编排内容已保存。');
+    if (result.loaded === true) add('设备已加载编排内容。');
+    else if (result.loaded === false) add('设备尚未确认加载编排内容。',true);
     if (result.skipped === true) add('当前已满足目标，这一步无需重复执行。');
     if (result.training_run_finished && Number.isInteger(result.step_count)
       && Number.isInteger(result.total_steps) && result.total_steps > 0)

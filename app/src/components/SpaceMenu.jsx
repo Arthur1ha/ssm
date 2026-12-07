@@ -69,7 +69,7 @@ function SpaceMenu({ onShareSpace, onTraining, onSpaceSettings, onOrchestratorSe
               </button>
               <button type="button" className="space-menu__item" onClick={() => select(onTraining)}>
                 <span className="space-menu__item-icon"><Icon name="list" size={18}/></span>
-                <span className="space-menu__item-copy"><strong>设备规则</strong><small>按设备查看和修改你制定的规则</small></span>
+                <span className="space-menu__item-copy"><strong>编排管理</strong><small>按设备查看和修改已保存的编排与行为</small></span>
                 <Icon name="arrow" size={16}/>
               </button>
               <button type="button" className="space-menu__item" onClick={() => select(onSpaceSettings)}>
@@ -79,7 +79,7 @@ function SpaceMenu({ onShareSpace, onTraining, onSpaceSettings, onOrchestratorSe
               </button>
               <button type="button" className="space-menu__item" onClick={() => select(onOrchestratorSettings)}>
                 <span className="space-menu__item-icon"><Icon name="sparkles" size={18}/></span>
-                <span className="space-menu__item-copy"><strong>空间管家</strong><small>人格与特质</small></span>
+                <span className="space-menu__item-copy"><strong>空间管家设置</strong><small>人格与特质</small></span>
                 <Icon name="arrow" size={16}/>
               </button>
               <button type="button" className="space-menu__item" onClick={() => select(onPeople)}>
@@ -89,7 +89,7 @@ function SpaceMenu({ onShareSpace, onTraining, onSpaceSettings, onOrchestratorSe
               </button>
               <button type="button" className="space-menu__item space-menu__item--exit" onClick={() => select(onExit)}>
                 <span className="space-menu__item-icon"><Icon name="logout" size={18}/></span>
-                <span className="space-menu__item-copy"><strong>退出管理</strong></span>
+                <span className="space-menu__item-copy"><strong>退出登录</strong></span>
                 <Icon name="arrow" size={16}/>
               </button>
             </div>

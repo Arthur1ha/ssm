@@ -19,13 +19,13 @@ from cloud.agents.common.training.policy import definition_transition_ids, valid
 from cloud.space.execution import ExecutionContext
 
 class ListTraining(BaseModel):
-    """只读分页查询 Card 能力、行为库、白板、内部启动绑定和组合草案；默认只返回索引。
+    """只读分页查询 Card 能力、行为库、任务编排、内部启动绑定和组合草案；默认只返回索引。
 
     教导前先查询；复用前读取完整定义，核对顺序、参数、条件、来源、等待和结束方式，
     一致时引用确切 teaching_id/revision，不按相同名称或单个动作判断可复用。
     disabled 不生效，查询不保存也不执行；空结果不表示存在待清理旧教导。
     查看/修改定义或动作参数时用 details=true，并提供确切 teaching_id、policy_id、
-    proposal_id、board_id、transition_ids 或 event_ids。白板主图用返回的behavior_id确切读取。
+    proposal_id、board_id、transition_ids 或 event_ids。任务编排主图用返回的behavior_id确切读取。
     未指定ID时始终返回索引（即使details=true），只列可教导转换；索引按offset/limit分页。
     指定ID时只返回所选类别和对象，不受offset/limit影响；缺失ID见context_page.missing_ids。
     context_page.has_more=true 时继续翻页，不把未列出的项目当作不存在。
@@ -46,19 +46,19 @@ class ListTraining(BaseModel):
 class ProposeTraining(BaseModel):
     """提出一次教导组合草案，用户确认后原子保存；本工具不保存或执行。
 
-    先 list_training，区分原生动作、可复用的多动作流程与白板编排。
-    一个用户任务对应一块白板，以状态机统一组织状态、事件分支、事件后的决策和动作；只有用户明确要求多个独立任务时才分白板。
+    先 list_training，区分原生动作、可复用的多动作流程与任务编排。
+    一个用户任务对应一份任务编排，以状态机统一组织状态、事件分支、事件后的决策和动作；只有用户明确要求多个独立任务时才分任务编排。
     单个动作直接放 boards[].behavior.definition.graph 转换的 steps，不创建独立行为。
-    行为是可复用的多动作执行单元，可为动作链或含内部状态、等待和分支的图，可单独执行或被多个白板引用；多个合法源状态候选、前后状态不算多个动作。
-    事件响应使用boards的完整任务状态图；entries/policies只是后端准入与启动绑定，不决定白板数量，也不是用户另行组织的对象。
-    同一任务的多个独立事件保留在同一graph：相同设备状态共用源节点，各转换写自己的trigger，事件后的决策写在graph.decisions；不按事件逐个建白板或行为。
-    entries可将多个事件指向同一图的确切入口，不能用仅含无事件动作的独立白板代替事件分支；后续修改决策或分支仍修改原白板。
-    新白板的boards[].behavior必须是完整主图定义：expected_revision=0、name、definition.graph和definition.origins。
+    行为是可复用的多动作执行单元，可为动作链或含内部状态、等待和分支的图，可单独执行或被多个任务编排引用；多个合法源状态候选、前后状态不算多个动作。
+    事件响应使用boards的完整任务状态图；entries/policies只是后端准入与启动绑定，不决定任务编排数量，也不是用户另行组织的对象。
+    同一任务的多个独立事件保留在同一graph：相同设备状态共用源节点，各转换写自己的trigger，事件后的决策写在graph.decisions；不按事件逐个建任务编排或行为。
+    entries可将多个事件指向同一图的确切入口，不能用仅含无事件动作的独立任务编排代替事件分支；后续修改决策或分支仍修改原任务编排。
+    新任务编排的boards[].behavior必须是完整主图定义：expected_revision=0、name、definition.graph和definition.origins。
     引用已有或同草案新建行为时，把behavior={teaching_id或behavior_key,completion}放在主图graph.transitions[]内。
     boards[].behavior本身不能直接填写behavior_key/completion；origins只放definition顶层。
     有entries事件启动绑定时，主图及调用行为的definition.origins须包含agent_autonomous；也供手动启动时同时保留user_delegated。
     图的动作目标节点使用目录completion_state；dst可能是挥手等执行中的临时状态，不一定是完成状态。
-    白板转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
+    任务编排转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
     用户明确只学多动作行为时使用 behaviors，未要求事件时不添加启动绑定。
     同一任务的事件分支、阶段依赖、等待和结束均保留在同一graph，不以事件之间是否相互依赖决定拆分。
     智能响应：候选可引用已有行为，允许不行动；不为策略重复创建行为。
@@ -71,7 +71,7 @@ class ProposeTraining(BaseModel):
     effect_text 说明实际流程与结束方式，definition 保存动作细节。
     事件后的选择属于graph.decisions，按source+trigger绑定转换组，模式为fixed/conditions/agent；确定响应使用fixed，只有额外语义判断才用agent。
     图内智能偏好放decision.instructions和转换situation，不复述trigger；fixed/conditions留空。
-    后端若需内部policy，启动事件放policy.definition.trigger，选择同一白板完整图的确切入口；其instructions和candidate.situation同样只用于agent模式，不另建用户白板。
+    后端若需内部policy，启动事件放policy.definition.trigger，选择同一任务编排完整图的确切入口；其instructions和candidate.situation同样只用于agent模式，不另建用户任务编排。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
     非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
     相同完成状态可复用同一状态节点自循环；原生转换 completion=finish 执行成功后结束本图，
@@ -93,7 +93,7 @@ class ProposeTraining(BaseModel):
     behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
     policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
     boards: list[TeachingBoardEdit] = Field(default_factory=list, max_length=12,
-        description='按用户任务组织白板，一个任务一个完整状态图，同任务多个事件、分支及决策保留在同一白板，不按事件拆分。原生动作内联graph转换steps，多动作过程可引用共享行为。修改时沿用board_id及主图/入口确切版本')
+        description='按用户任务组织任务编排，一个任务一个完整状态图，同任务多个事件、分支及决策保留在同一任务编排，不按事件拆分。原生动作内联graph转换steps，多动作过程可引用共享行为。修改时沿用board_id及主图/入口确切版本')
     supersedes_proposal_id: str | None = None
 
 SCHEMAS = {'list_training': ListTraining, 'propose_training': ProposeTraining,

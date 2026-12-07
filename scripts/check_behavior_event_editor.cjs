@@ -216,7 +216,7 @@ async function editableBase(key,action) {
   assert.equal(writes[1].definition.graph.transitions[0].trigger,null,'No event removes external and internal trigger together');
   focused=ui.open(base.id);
   ui.click(ui.find(node=>node.props['aria-label']==='关闭转换编辑'));ui.render();
-  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
   canvas.props.onKeyDown({key:'Delete',target:canvas,currentTarget:canvas,preventDefault(){}});
   await Promise.resolve();await Promise.resolve();await Promise.resolve();ui.render();
   assert.equal(removals.length,1);
@@ -329,7 +329,7 @@ function chooseShelf(ui,predicate) {
 
 function emptyEvent(ui) {
   chooseShelf(ui,item=>item.kind==='event' && item.id==='vision.hand_gesture');
-  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
   canvas.props.ref.current={focus(){},getBoundingClientRect:()=>({left:0,top:0})};
   const event={button:0,clientX:300,clientY:150,pointerId:1,target:{closest(){return null;}},
     currentTarget:{setPointerCapture(){}}};
@@ -369,7 +369,7 @@ function quickEventActions() {
   // An explicit target beats stale selection: dropping Hello on standing must
   // not append it after Sit in the still-selected event.
   const material=B.capabilities(fixture.card,fixture.catalog).actions.find(item=>item.action==='Hello');
-  ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布').props.onKeyDown({key:'Escape',preventDefault(){}});ui.render();
+  ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布').props.onKeyDown({key:'Escape',preventDefault(){}});ui.render();
   const standing=ui.graph().nodes.find(node=>node.value==='standing');
   const state=ui.find(node=>node.props['data-behavior-node']===standing.id);
   state.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
@@ -390,10 +390,10 @@ function timerMaterialsRequireConnectedTransition() {
   const timer=caps.eventCards.find(item=>item.id==='system.timer'),hello=caps.actions.find(item=>item.action==='Hello');
   assert(timer && hello);
   const ui=workspace(fixture,{workspaceRequest:{request:1,kind:'new',reusable:true},workboardRoot:true});
-  let canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  let canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
   canvas.props.ref.current={focus(){},getBoundingClientRect:()=>({left:0,top:0})};
   const drop=(material,target=null)=>{
-    canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+    canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
     canvas.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
       dataTransfer:{getData:()=>JSON.stringify(material)},target:{closest:selector=>target?.[selector] || null}});ui.render();
   };
@@ -425,7 +425,7 @@ function timerMaterialsRequireConnectedTransition() {
     target:{closest:selector=>selector==='[data-behavior-edge],[data-behavior-focus-edge]'?{dataset:{behaviorFocusEdge:id}}:null}});dangling.render();
   assert.equal(dangling.graph().edges[0].definition.trigger,null,'Explicit edge timer drops use the same entry normalization');
   dangling.click(dangling.find(node=>node.props['aria-label']==='关闭转换编辑'));dangling.render();
-  dangling.find(node=>node.props['aria-label']==='可平移和缩放的行为画布').props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
+  dangling.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布').props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
     dataTransfer:{getData:()=>JSON.stringify(timer)},target:{closest(){return null;}}});dangling.render();
   assert.equal(dangling.graph().edges[0].definition.trigger,null,'Timer drops with a selected connected edge cannot create internal timers');
   assert.deepEqual(plain(dangling.graph().edges[0].definition.steps),originalSteps);
@@ -674,7 +674,7 @@ async function pendingActionsStayLocal() {
   assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
   assert.equal(ui.all(node=>node.props['data-pending-step']).length,0);
   focus=ui.open('act');ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
-  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
   canvas.props.onKeyDown({key:'z',ctrlKey:true,target:canvas,currentTarget:canvas,preventDefault(){}});ui.render();
   assert.equal(ui.all(node=>node.props['data-pending-step']).length,0,'Undo first discards the editor-only empty row');
   assert.equal(ui.graph().edges[0].definition.steps.length,2,'Undoing an empty row does not undo the prior valid action');

@@ -42,7 +42,7 @@ const workboards={loaded:true,ownedBehaviorIds:['root'],boards:[
 const props={training,policies,workboards,canEdit:true,onNavigate(){}};
 const render=extra=>renderToStaticMarkup(React.createElement(context.window.TeachingLibrary,{...props,...extra}));
 const markup=render({target:{teaching_id:'greeting'}});
-for(const text of ['基础状态机','我的白板','新建白板','行为库','新建行为','日常问候','备用问候','互动流程'])
+for(const text of ['基础状态机','任务编排','新建编排','行为库','新建行为','日常问候','备用问候','互动流程'])
   assert(markup.includes(text),'The resource rail exposes '+text);
 assert(!markup.includes('data-teaching-library-item="removed"'));
 assert(!markup.includes('data-workboard-policy-projection="retired"'));
@@ -59,11 +59,11 @@ assert(!markup.includes('data-behavior-workboard-link') && !markup.includes('用
 const boardMarkup=markup.split('data-workboard-library-row="board-graph"')[1].split('data-workboard-library-row=')[0];
 assert.equal((boardMarkup.match(/data-workboard-behavior-link="greeting"/g) || []).length,1,'Repeated calls show one behavior');
 assert(boardMarkup.includes('data-workboard-behavior-link="dance"'),'Statechart references are listed even without event policies');
-const libraryMarkup=markup.split('aria-label="行为资源"')[1];
+const libraryMarkup=markup.split('aria-label="行为库"')[1];
 assert(!libraryMarkup.includes('teaching-library__relations') && !libraryMarkup.includes('teaching-library__summary'),
   'The behavior library contains plain behavior entries');
 assert(!markup.includes('>absent<'),'Internal identifiers do not replace unavailable descriptions');
-assert(markup.includes('teaching-library is-expanded')&&markup.includes('aria-label="收起编排资源"'));
+assert(markup.includes('teaching-library is-expanded')&&markup.includes('aria-label="收起编排目录"'));
 assert(markup.includes('data-teaching-delete=') && markup.includes('aria-hidden="true" tabindex="-1"'), 'Deletion begins hidden until a swipe or keyboard reveal');
 assert(!markup.includes('teaching-library__more') && !markup.includes('role="menu"'), 'Resource entries have no management menu');
 assert(!markup.includes('其他待确认内容'),'Unrelated proposals are not mixed into this view');

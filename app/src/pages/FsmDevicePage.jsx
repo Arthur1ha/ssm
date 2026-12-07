@@ -1,5 +1,5 @@
 /* FsmDevicePage — 通用状态机设备页。
- * 标题显示连接状态，白板统一展示状态与转移，富控件和对话按需呈现。
+ * 标题显示连接状态，画布统一展示状态与转移，富控件和对话按需呈现。
  * 核心控制由 Agent Card 的 transport / state_machine 驱动。
  */
 function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, activityQuestion, trainingLocation }) {
@@ -66,7 +66,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const [workspaceTarget,setWorkspaceTarget] = useState(null);
   const [workspacePath,setWorkspacePath]=useState([]);
   const openedTeaching = useRef(null);
-  const [currentDraftName,setCurrentDraftName] = useState('新的教导');
+  const [currentDraftName,setCurrentDraftName] = useState('新的行为');
   const [workspaceDirty,setWorkspaceDirty] = useState(false);
   const [workspaceRequest,setWorkspaceRequest] = useState(null);
   const [pendingNavigation,setPendingNavigation] = useState(null);
@@ -117,7 +117,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     setTrainingSelection(selected ? {unit_id:unitId,...(transitionId?{transition_id:transitionId}:{}),
       ...(navigation.kind==='record'?{teaching_id:navigation.id}:{proposal_id:navigation.id,teaching_id:selected.teaching_id}),
       summaryText:selected.name || selected.after?.name || '请直接输入新的要求。'} : null);
-    setCurrentDraftName(navigation.name || selected?.name || selected?.after?.name || '新的教导');
+    setCurrentDraftName(navigation.name || selected?.name || selected?.after?.name || '新的行为');
     setPendingNavigation(null);
   };
   const navigateWorkspace = navigation => {
@@ -129,7 +129,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   useEffect(() => {
     setTrainingSelection(null); setWorkspaceTarget(null);
     setWorkspacePath([]);
-    setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的教导');
+    setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的行为');
     setWorkspaceView('behavior');setResponseSelection(null);setResponseDirty(false);
     behaviorDraftRef.current=null;
   }, [training.resetVersion,unitId]);
@@ -768,7 +768,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         {!isGo2 && safetyAction && <button type="button" className="device-header__stop btn btn--danger"
           disabled={offline || !connected} onClick={() => dispatchTransition(safetyAction)}>{safetyAction.label}</button>}
         <button type="button" className="icon-button device-header__settings"
-          onClick={() => setSettingsOpen(true)} aria-label="管理" title="管理"><Icon name="settings" size={16}/></button>
+          onClick={() => setSettingsOpen(true)} aria-label="设备设置" title="设备设置"><Icon name="settings" size={16}/></button>
       </div>
 
       {!cardLoaded && execution && <div className="device-page__notice" role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
@@ -777,7 +777,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
         report={reportExecution} onTransition={dispatchTransition} execution={execution}/>}
       <div className="device-page__body">
-      {/* ── Card 驱动的设备白板。 ── */}
+      {/* ── Card 驱动的设备画布。 ── */}
       {cardLoaded && (
         <div className="device-state-workspace device-state-workspace--behavior">
           <div className="teaching-workspace-shell">
@@ -815,7 +815,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
               }
             }}/>
           </div>
-          {responseSelection && workspaceView==='response' && <div className="device-workspace-panel" aria-label="白板编辑">
+          {responseSelection && workspaceView==='response' && <div className="device-workspace-panel" aria-label="状态机编辑">
             <WorkboardWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
               active={workspaceView==='response'}
               policies={responsePolicies} workboards={workboards} selection={responseSelection} canEdit={actor==='admin'} onDirtyChange={setResponseDirty}
@@ -1021,14 +1021,14 @@ function LampAssetsDrawer({ unitId, open, onClose }) {
       role="dialog" aria-modal="true" aria-hidden={!open} inert={open ? undefined : ''}
       style={{ visibility: open ? 'visible' : 'hidden' }} aria-labelledby="lamp-assets-title">
       <header className="space-drawer__header">
-        <div><h2 id="lamp-assets-title">{getAgentDisplayName(unitId)}管理</h2></div>
+        <div><h2 id="lamp-assets-title">{getAgentDisplayName(unitId)}设置</h2></div>
         <div className="space-drawer__header-actions">
           <button type="button" className="icon-button" onClick={load} disabled={busy}
             aria-label={busy ? '正在刷新' : '刷新'} title="刷新"><Icon name="refresh" size={16}/></button>
-          <button className="icon-button space-drawer__close" onClick={onClose} aria-label="关闭灯管理"><Icon name="x" size={16}/></button>
+          <button className="icon-button space-drawer__close" onClick={onClose} aria-label="关闭设备设置"><Icon name="x" size={16}/></button>
         </div>
       </header>
-      {desktop && <nav className="desktop-settings-nav" aria-label="灯管理分类">
+      {desktop && <nav className="desktop-settings-nav" aria-label="设备设置分类">
         {[['profile', '人格与特质'], ['memory', '记忆']].map(([id, label]) =>
           <button key={id} type="button" aria-pressed={section === id} aria-controls={`lamp-settings-${id}`}
             onClick={() => setSection(id)}>{label}</button>)}
@@ -1089,7 +1089,7 @@ function DeviceManagementPanel({ open, onClose, title, children }) {
 }
 
 function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offline, connected, safetyAction, onSafety, isGo2, isLamp, actor, unitId, onGo2Settings, onLampSettings, onCapabilities }) {
-  return <DeviceManagementPanel open={open} onClose={onClose} title="管理">
+  return <DeviceManagementPanel open={open} onClose={onClose} title="设备设置">
       {!isGo2 && safetyAction && <button type="button" className="btn btn--danger device-settings-safety"
         onClick={onSafety} disabled={offline || !connected}>{safetyAction.label}</button>}
       {actor === 'admin' && modes.map(axis => <section key={axis.id} className="device-settings-axis">
@@ -1108,7 +1108,7 @@ function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offl
         <span><strong>人格与记忆</strong></span><Icon name="arrow" size={15}/>
       </button>}
       <button type="button" className="device-settings-go2" onClick={() => { onClose(); onCapabilities(); }}>
-        <span><strong>设备能力与技能</strong></span><Icon name="arrow" size={15}/>
+        <span><strong>设备能力</strong></span><Icon name="arrow" size={15}/>
       </button>
       <a className="device-settings-card" href={'/api/devices/' + encodeURIComponent(unitId) + '/agent'}
         target="_blank" rel="noopener noreferrer">
@@ -1118,18 +1118,18 @@ function DeviceSettingsMenu({ open, onClose, modes, modeVals, onSwitchMode, offl
 }
 
 function DeviceCapabilitiesDrawer({ open, onClose, card }) {
-  return <DeviceManagementPanel open={open} onClose={onClose} title="设备能力与技能">
+  return <DeviceManagementPanel open={open} onClose={onClose} title="设备能力">
       <div className="device-settings-capabilities">
-        <section><h3>设备观察</h3>
+        <section><h3>可感知事件</h3>
           {card?.observations?.length ? card.observations.map(obs =>
-            <p key={obs.id}><strong>{publicCapabilityText(BehaviorMaterials.label(obs)) || '设备观察'}</strong><small>{obs.available === false ? '当前不可用 · ' : ''}{publicCapabilityText(obs.description) || '设备声明的观察条件'}</small></p>)
+            <p key={obs.id}><strong>{publicCapabilityText(BehaviorMaterials.label(obs)) || '可感知事件'}</strong><small>{obs.available === false ? '当前不可用 · ' : ''}{publicCapabilityText(obs.description) || '设备声明的感知事件'}</small></p>)
             : <p><small>该设备暂未声明自动触发条件。</small></p>}
         </section>
-        <section><h3>公开技能</h3>
+        <section><h3>可调用动作</h3>
           {card?.skills?.length ? card.skills.map(skill =>
             <p key={skill.id}><strong>{publicCapabilityText(skill.name) || '设备能力'}</strong>
               <small>{skill.tags?.includes('persistent') ? '需管理员操作' : '可手动或通过对话调用'} · {publicCapabilityText(skill.description)}</small></p>)
-            : <p><small>该设备暂未声明公开技能。</small></p>}
+            : <p><small>该设备暂未声明可调用动作。</small></p>}
         </section>
       </div>
   </DeviceManagementPanel>;

@@ -70,24 +70,24 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
     event.preventDefault();if(stale || !dirty)return;
     execute(async()=>{
       const result=await onSave(base,trainingParameterPatch(base,editCatalog.current,values));
-      if(!result)throw new Error('事件未更新，请稍后重试');
+      if(!result)throw new Error('内容未更新，请稍后重试');
       setSaved(result);setBase(null);setSuccess('已更新');
     });
   };
   const remove=()=>execute(async()=>{
-    if(await onRemove(live)===false)throw new Error('规则未删除，请稍后重试');
+    if(await onRemove(live)===false)throw new Error('内容未删除，请稍后重试');
   },'remove');
   const previous=trainingPreviousRecord(live);
   const title=trainingRuleHeading(live,catalog);
   const loaded=live.desired_status==='enabled' && live.loaded_revision===live.revision && live.load_status==='loaded';
-  const displayStatus=success || (live.desired_status==='disabled' ? '未启用' : unconfirmed ? '需重新确认' : loaded ? '已生效' : '等待设备加载');
+  const displayStatus=success || (live.desired_status==='disabled' ? '未启用' : unconfirmed ? '需重新确认' : loaded ? '已加载' : '等待设备加载');
   return <article className={`training-inspector__card ${className}${unconfirmed ? ' is-unconfirmed' : ''}`}
     data-teaching-id={record.teaching_id} aria-busy={busy}>
     {!base && <div className="training-inspector__heading">
       <h3 className="training-rule-title">{title}</h3>
       <div className="training-record__actions">
         {editable && <button type="button" className="training-icon-action training-inspector__revise" aria-label="修改参数" title="修改参数" disabled={busy} onClick={begin}><Icon name="pencil" size={16} sw={1.5}/></button>}
-        {onRemove && <button type="button" className="training-icon-action training-icon-action--danger" aria-label="删除规则" title="删除规则" disabled={busy} onClick={remove}><Icon name="trash" size={16}/></button>}
+        {onRemove && <button type="button" className="training-icon-action training-icon-action--danger" aria-label="删除此项" title="删除此项" disabled={busy} onClick={remove}><Icon name="trash" size={16}/></button>}
       </div>
     </div>}
     <span className={`training-inspector__status${!loaded && !success ? ' is-muted' : ''}${success ? ' training-save-success' : ''}`} role="status">{displayStatus}</span>
@@ -98,7 +98,7 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
       <fieldset disabled={busy}>
         <TrainingRuleContent record={base || live} catalog={base ? editCatalog.current : catalog}
           values={base ? values : undefined} onChange={(path,value)=>setValues(old=>({...old,[path]:value}))}/></fieldset>
-      {unconfirmed && <p className="training-inspector__notice">设备能力已变化，需要重新确认事件。</p>}
+      {unconfirmed && <p className="training-inspector__notice">设备能力已变化，需要重新确认内容。</p>}
       {(error || stale) && <p className="training-error" role="alert">{stale ? '行为已更新，请重新载入后再修改' : error}</p>}
       {base && <div className="training-parameter-actions">
         <button type="button" className="btn" disabled={busy} onClick={()=>{setBase(null);setError('');}}>{stale ? '重新载入' : '取消'}</button>
@@ -112,7 +112,7 @@ function TrainingRuleCard({record,catalog,onSave,onRemove,unconfirmed,className=
 
 function TrainingRuleChanges({before,after,catalog}) {
   const changes=trainingRuleChanges(before,after,catalog);
-  return changes.length>0 ? <dl className="training-rule-changes" aria-label="规则变更">
+  return changes.length>0 ? <dl className="training-rule-changes" aria-label="内容变更">
     {changes.map(change=><div key={change.key}><dt>{change.label}</dt><dd>
       <span className="training-rule-changes__before">{change.before}</span><span aria-label="改为">→</span><span>{change.after}</span>
     </dd></div>)}

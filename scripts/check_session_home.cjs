@@ -124,18 +124,18 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.evaluate(() => root.render(React.createElement(App,{key:'empty',session:{actor:'visitor'}})));
     await waitText('正在准备你的空间');
     await page.evaluate(() => snapshots.shift().resolve([]));
-    await waitText('你好，我是总管家。');
-    assert.equal(await page.$eval('.agent-speech__name', node=>node.textContent), '总管家');
+    await waitText('你好，我是空间管家。');
+    assert.equal(await page.$eval('.agent-speech__name', node=>node.textContent), '空间管家');
     assert.equal(await page.$eval('.agent-speech__bubble', node=>node.textContent),
-      '你好，我是总管家。可以先和我聊聊，也可以扫码添加新伙伴。');
+      '你好，我是空间管家。可以先和我聊聊，也可以扫码添加新伙伴。');
     assert.equal(await page.$('.home-space'), null);
     assert.equal(await page.$('.chat-panel button:not([aria-label="发送消息"])'), null);
     assert.equal(await page.$('.shape-face'), null);
-    assert.equal(await page.$eval('[aria-label="聊天消息"]', input=>input.placeholder), '和总管家说点什么…');
+    assert.equal(await page.$eval('[aria-label="聊天消息"]', input=>input.placeholder), '和空间管家说点什么…');
     await page.type('[aria-label="聊天消息"]', '先聊聊今天的安排');
     await page.keyboard.press('Enter');
     await waitText('先聊聊今天的安排');
-    assert(!(await body()).includes('你好，我是总管家。'));
+    assert(!(await body()).includes('你好，我是空间管家。'));
 
     // Exercise the actual App scan result, reusable toast and undo together.
     if (process.env.SSM_CHECK_VERBOSE) console.log('Checking App scan toast and undo');
@@ -169,7 +169,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       root.render(React.createElement(App,{key:'admin-toast',session:{actor:'admin',session_id:'test'}}));
     });
     await page.setViewport({width:390,height:844});
-    await waitText('你好，我是总管家。');
+    await waitText('你好，我是空间管家。');
     const headerHeight = await page.$eval('.device-scan-trigger',button=>button.parentElement.parentElement.getBoundingClientRect().height);
     const scan = async () => {
       await page.click('.device-scan-trigger');
@@ -192,7 +192,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$('.device-scan-dialog'),null);
     assert.equal(await page.$eval('.toast__action',button=>button.textContent.trim()),'撤销');
     assert.equal(await page.$eval('.agent-speech__bubble',node=>node.textContent),
-      '你好，我是总管家。有什么想聊的，或想让伙伴们做的，告诉我就好。');
+      '你好，我是空间管家。有什么想聊的，或想让伙伴们做的，告诉我就好。');
     assert.equal(await page.evaluate(()=>document.querySelector('.toast-region').parentElement===document.body),true);
     assert.equal(await page.$eval('.device-scan-trigger',button=>button.parentElement.parentElement.getBoundingClientRect().height),headerHeight);
     await page.focus('.toast__action');
@@ -221,7 +221,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await waitText('已撤销添加');
     if (process.env.SSM_CHECK_VERBOSE) console.log('Undo completed');
     assert.equal(await page.$('.toast__action'),null);
-    await waitText('你好，我是总管家。');
+    await waitText('你好，我是空间管家。');
     await page.hover('.toast');
     await page.waitForSelector('.toast',{hidden:true,timeout:3500});
     if (process.env.SSM_CHECK_VERBOSE) console.log('Undo feedback expired');

@@ -359,7 +359,7 @@ function App({ session, logout, refreshSession }) {
         </div> : <>
         {/* 卡片、对话和输入栏在首次设备快照就绪后一起显示。 */}
         <ChatPanel onSend={handleSend} onStop={stop} stopping={stopping} canStop={waiting} busy={thinking} footerRef={toastAnchorRef}
-          placeholder={loadingAgents ? '正在整理空间成员…' : hasDevices ? '告诉我想让大家做什么…' : '和总管家说点什么…'}
+          placeholder={loadingAgents ? '正在整理空间成员…' : hasDevices ? '告诉我想让大家做什么…' : '和空间管家说点什么…'}
           suggestions={activityLog.every(e => e.type !== 'user') && !thinking && !currentActivity ? suggestions : []}
           beforeMessages={<>
           {agentsError && (

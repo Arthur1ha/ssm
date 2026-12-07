@@ -179,9 +179,9 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     };
     const drawers = [
       ['分享空间', '.invite-drawer', '分享空间'],
-      ['设备规则', '.training-drawer', '教导管理'],
+      ['编排管理', '.training-drawer', '编排管理'],
       ['空间管理', '[aria-labelledby="space-drawer-title"]', '空间管理'],
-      ['空间管家', '.orchestrator-settings-drawer', '空间管家管理'],
+      ['空间管家设置', '.orchestrator-settings-drawer', '空间管家设置'],
       ['人员库', '[aria-labelledby="space-people-title"]', '空间人员库'],
     ];
     for (const width of [320, 390, 1280]) {
@@ -206,7 +206,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
         await page.waitForSelector(close, { visible: true });
         await assertClosed();
         await assertLayout(selector);
-        if (menuText === '设备规则') {
+        if (menuText === '编排管理') {
           assert.deepEqual(await page.$$eval('.training-device-group__heading h3', nodes => nodes.map(node=>node.textContent)), ['呆呆狗','皮皮灯']);
           assert.equal(await page.$$eval('.training-record', nodes => nodes.length), 2);
           assert.equal(await page.$('.training-device-select'), null, 'Rules should be grouped without a device selector');
@@ -277,7 +277,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
           assert.equal(await page.$eval(selector,node=>node.inert),false,'Closing a label must retain its space drawer');
           assert.equal(await page.$eval(menuButton,node=>node===document.activeElement),true,'Closing a label must restore its device menu trigger');
         }
-        if (menuText === '空间管家') {
+        if (menuText === '空间管家设置') {
           await page.waitForSelector('.orchestrator-settings-drawer .personality-editor textarea');
           assert.equal(await page.$('.orchestrator-settings-drawer .agent-personality__trait-effect'),null);
           const fields=await page.$$eval('.orchestrator-settings-drawer .personality-editor input[type="text"],.orchestrator-settings-drawer .personality-editor textarea',nodes=>nodes.map(node=>({autocomplete:node.autocomplete,inputMode:node.inputMode,fontSize:parseFloat(getComputedStyle(node).fontSize)})));
@@ -314,7 +314,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
           assert.equal(await page.$$eval('.person-row',nodes=>nodes.length),2);
           assert.equal(await page.evaluate(()=>__managementRequests.some(request=>request.method==='DELETE')),false);
         }
-        await screenshot(`${menuText === '设备规则' ? 'training' : selector.includes('people') ? 'people' : menuText === '分享空间' ? 'invite' : menuText === '空间管理' ? 'space' : 'agent'}-${width}`);
+        await screenshot(`${menuText === '编排管理' ? 'training' : selector.includes('people') ? 'people' : menuText === '分享空间' ? 'invite' : menuText === '空间管理' ? 'space' : 'agent'}-${width}`);
         await page.click(close);
         await page.waitForFunction(selector => !document.querySelector(selector) || getComputedStyle(document.querySelector(selector)).visibility === 'hidden', {}, selector);
       }
@@ -332,7 +332,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
       const lampProfile=await page.$eval('[aria-labelledby="lamp-assets-title"] .agent-management-profile',node=>({width:node.getBoundingClientRect().width,body:node.parentElement.clientWidth}));
       assert(lampProfile.width>lampProfile.body*.85,'The lamp editor must use the drawer width');
       await screenshot(`lamp-assets-${width}`);
-      await page.click('[aria-labelledby="lamp-assets-title"] [aria-label="关闭灯管理"]');
+      await page.click('[aria-labelledby="lamp-assets-title"] [aria-label="关闭设备设置"]');
       await page.waitForFunction(()=>document.querySelector('[aria-labelledby="lamp-assets-title"]').inert);
       // Keyboard navigation must never land in any closed drawer.
       await page.focus('.space-menu__trigger');
@@ -342,7 +342,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
       }
     }
     await page.click('.space-menu__trigger');
-    await page.evaluate(()=>[...document.querySelectorAll('.space-menu__item')].find(button=>button.querySelector('strong')?.textContent==='空间管家').click());
+    await page.evaluate(()=>[...document.querySelectorAll('.space-menu__item')].find(button=>button.querySelector('strong')?.textContent==='空间管家设置').click());
     await page.waitForSelector('.orchestrator-settings-drawer .personality-editor textarea');
     await page.$eval('#personality-name-cloud_orchestrator',input=>{
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'小管家');input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -357,7 +357,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     await page.waitForFunction(()=>document.querySelector('.agent-personality__feedback')?.textContent==='已保存');
     const save=await page.evaluate(()=>__managementRequests.find(request=>request.method==='PUT'));
     assert.deepEqual(save.body,{name:'小管家',prompt:'用自然、简洁的语言回应。',traits:{warmth:72,clarification:45},revision:3});
-    await page.click('.orchestrator-settings-drawer [aria-label="关闭管家管理"]');
+    await page.click('.orchestrator-settings-drawer [aria-label="关闭空间管家设置"]');
     await page.click('.space-menu__trigger');
     await page.evaluate(()=>[...document.querySelectorAll('.space-menu__item')].find(button=>button.querySelector('strong')?.textContent==='空间管理').click());
     await page.waitForSelector('.space-device-option');
@@ -382,9 +382,9 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     for(const hint of inputHints){assert.equal(hint.autocomplete,'off');assert(['text','numeric','decimal','url'].includes(hint.inputMode));}
     await page.click('[aria-labelledby="space-drawer-title"] [aria-label="关闭空间管理"]');
     await page.click('.space-menu__trigger');
-    await page.evaluate(() => [...document.querySelectorAll('.space-menu__item')].find(button=>button.textContent.includes('设备规则')).click());
+    await page.evaluate(() => [...document.querySelectorAll('.space-menu__item')].find(button=>button.textContent.includes('编排管理')).click());
     await page.waitForSelector('.training-record');
-    await page.click('.training-record button[aria-label="删除规则"]');
+    await page.click('.training-record button[aria-label="删除此项"]');
     await page.waitForFunction(()=>document.querySelectorAll('.training-record').length===1);
     assert.equal(await page.$('.training-record[data-teaching-id="wave"]'),null,'Deleted rule remained visible');
     await page.click('.training-record button[aria-label="修改参数"]');
