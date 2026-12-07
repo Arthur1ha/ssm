@@ -221,7 +221,7 @@ assert.equal(B.edgePayload(self.edges[0],catalog).definition.steps.length,2,'A t
 assert.equal(definition.trigger.where.recognized,true,'Manual execution must not mutate the saved trigger.');
 const named=group('NAVIGATE');
 assert(named,'Named navigation is an existing declared composable skill.');
-const plan=B.appendStep(B.definitionFor([B.stepFor(body)]),named,{name:'工作台'},catalog);
+const plan=B.appendStep(B.definitionFor([B.stepFor(body)]),named,{target_type:'location',target:'工作台'},catalog);
 const path=B.graphFromRecord(card,catalog,{definition:plan,name:'问候后导航'});
 assert.deepEqual(path.nodes.map(node=>node.value),['standing']);
 assert.equal(path.edges.length,1,'One event starts one complete sequence across its projected path.');
@@ -401,6 +401,58 @@ const decisionBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'dec
   name:'智能提醒',definition:decisionDefinition});
 assert.deepEqual(B.graphDefinition(decisionBoard),decisionDefinition,
   'Editing and saving a graph must preserve its exact decision group and branch preference');
+const responseTrigger={event_id:'vision.person_presence',where:{detected:true}};
+const responseEdge=(id,source,target)=>({id,source,target,definition:B.definitionFor([],responseTrigger),
+  conditions:[{field:'ism',op:'eq',value:'OFF'}],situation:id+'适用情境'});
+const responseBoard={entry:'first',entries:['other'],terminals:['a','b_done','other_done'],
+  nodes:['first','a','b','b_done','other','other_done'].map(id=>({id,field:'ism',value:'OFF'})),
+  edges:[responseEdge('a_response','first','a'),responseEdge('b_response','first','b'),
+    {...responseEdge('b_next','b','b_done'),definition:B.definitionFor([])},responseEdge('other_response','other','other_done')],
+  decisions:[{source:'first',trigger:responseTrigger,mode:'agent',instructions:'保持安静'},
+    {source:'b',trigger:null,mode:'agent',instructions:'分支内部决策'},
+    {source:'other',trigger:responseTrigger,mode:'fixed',instructions:''}]};
+const responseSnapshot=JSON.stringify(responseBoard);
+assert.equal(B.responseDecision(responseBoard,'a_response').mode,'agent');
+assert.equal(B.responseDecision(responseBoard,'other_response').mode,'fixed');
+assert.deepEqual(B.responseDecision(responseBoard,'a_response').branches.map(edge=>edge.id),['a_response','b_response'],
+  'The same event at another workflow location has its own response decision');
+const inferredResponse=B.copy(responseBoard);inferredResponse.decisions=[];
+assert.equal(B.responseDecision(inferredResponse,'a_response').mode,'conditions');
+assert.equal(B.responseDecision(inferredResponse,'other_response').mode,'fixed');
+assert.equal(JSON.stringify(responseBoard),responseSnapshot,'Reading decisions never edits saved or draft configuration');
+let editedResponse=B.setResponseDecision(responseBoard,'a_response',{mode:'conditions'});
+let responsePayload=B.graphDefinition(editedResponse).graph;
+assert.equal(responsePayload.decisions.find(row=>row.source==='first').instructions,'');
+assert(!Object.hasOwn(responsePayload.transitions.find(row=>row.id==='a_response'),'situation'));
+assert.deepEqual(responsePayload.transitions.find(row=>row.id==='a_response').conditions,responseBoard.edges[0].conditions,
+  'Hard admission conditions apply in all decision modes');
+editedResponse.edges.find(row=>row.id==='a_response').conditions=[{field:'ism',op:'eq',value:'ON'}];
+editedResponse=B.setResponseDecision(editedResponse,'a_response',{mode:'agent'});
+assert.equal(B.responseDecision(editedResponse,'a_response').instructions,'保持安静');
+assert.equal(editedResponse.edges.find(row=>row.id==='a_response').situation,'a_response适用情境');
+assert.equal(editedResponse.edges.find(row=>row.id==='a_response').conditions[0].value,'ON',
+  'Switching decisions preserves current edits rather than restoring stale candidate snapshots');
+assert.throws(()=>B.setResponseDecision(editedResponse,'a_response',{mode:'fixed'}),error=>error.code==='response_choice_required',
+  'Multiple responses require an explicit fixed response selection');
+let fixedResponse=B.setResponseDecision(editedResponse,'a_response',{mode:'fixed'},{fixedEdgeId:'a_response'});
+assert.deepEqual(B.responseDecision(fixedResponse,'a_response').branches.map(edge=>edge.id),['a_response']);
+assert(!fixedResponse.nodes.some(node=>node.id==='b'),'Newly unreachable branch phases are held only in the draft');
+assert(!fixedResponse.decisions.some(row=>row.source==='b'),'Detached branch decisions cannot leak into the executable graph');
+assert.equal(B.responseDecision(fixedResponse,'other_response').mode,'fixed','Other workflow decisions remain independent');
+responsePayload=B.authorDefinition(B.graphDefinition(fixedResponse));
+assert(!JSON.stringify(responsePayload).includes('responseDecisionDrafts'),'Candidate draft caches are never authored');
+assert(!responsePayload.graph.transitions.some(edge=>edge.id==='b_response' || edge.id==='b_next'));
+assert.deepEqual(responsePayload.graph.transitions.find(edge=>edge.id==='a_response').conditions,[{field:'ism',op:'eq',value:'ON'}]);
+fixedResponse.edges.find(edge=>edge.id==='a_response').situation='最近编辑的情境';
+fixedResponse=B.setResponseDecision(fixedResponse,'a_response',{mode:'agent',instructions:'最近编辑的偏好'});
+assert.deepEqual(B.responseDecision(fixedResponse,'a_response').branches.map(edge=>edge.id).sort(),['a_response','b_response']);
+assert(fixedResponse.edges.some(edge=>edge.id==='b_next'));
+assert(fixedResponse.nodes.some(node=>node.id==='b'));
+assert(fixedResponse.terminals.includes('b_done'));
+assert(fixedResponse.decisions.some(row=>row.source==='b'),'Restoring a candidate also restores its downstream decision');
+assert.equal(fixedResponse.edges.find(edge=>edge.id==='a_response').situation,'最近编辑的情境');
+assert.equal(B.responseDecision(fixedResponse,'a_response').instructions,'最近编辑的偏好');
+assert.equal(JSON.stringify(responseBoard),responseSnapshot,'All mode updates are immutable');
 const childDefinition=B.copy(behaviorGraphDefinition);
 childDefinition.graph.transitions[0].steps=[];
 childDefinition.graph.transitions[0].behavior={teaching_id:'shared_blink',completion:'return'};
@@ -409,6 +461,14 @@ const childBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'parent
 assert.equal(childBoard.edges.length,2,'A behavior call remains a transition even without inline action steps');
 assert.deepEqual(B.graphDefinition(childBoard),childDefinition,
   'An expanded resource roundtrip keeps the original child reference and return mode');
+const externalAdmission={entry_node:childDefinition.graph.entry,automatic_start:true,
+  trigger:{event_id:'vision.person_presence',where:{detected:true}}};
+const admissionBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'external_entry',revision:1,
+  definition:childDefinition,external_entries:[externalAdmission]});
+assert.deepEqual(admissionBoard.external_entries,[externalAdmission],
+  'Opening a graph retains external-only admissions independently of its internal waits');
+assert(!Object.hasOwn(B.graphDefinition(admissionBoard),'external_entries'),
+  'External admissions remain board metadata and never enter the behavior execution definition');
 const hierarchyFact={training_graph_run_id:'hierarchy-run',device_epoch:'connection-a',
   public_result:{teaching_id:'shared_blink',revision:2,node_id:'child_wait',behavior_graph_waiting:true,
     behavior_path:[{teaching_id:'parent_behavior',revision:3,node_id:'start',transition_id:'blink'},

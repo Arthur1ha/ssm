@@ -18,7 +18,6 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
   const metadataDirty=!!board && JSON.stringify([board.name,board.policy_ids])!==JSON.stringify(initialBoard.current && [initialBoard.current.name,initialBoard.current.policy_ids]);
   const dirty=rootDirty || childDirty || metadataDirty || entryDirty;
   const sharedRecords=records.filter(record=>!workboards.ownedBehaviorIds?.includes(record.teaching_id));
-  const actions=(children)=><div className="workboard-toolbar">{children}</div>;
 
   useEffect(()=>{
     if(initialized.current===scope || !catalog || !workboards.loaded || !policies.loaded)return;
@@ -59,14 +58,16 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
   const entriesFor=payload=>{
     const graph=payload?.definition?.graph;if(!graph)return [];
     const allowed=new Set([graph.entry,...(graph.entries || [])]);
+    const externalEntries=Object.hasOwn(payload,'external_entries')?payload.external_entries || []
+      :graph.transitions.filter(edge=>edge.external_trigger).map(edge=>({entry_node:edge.source,trigger:edge.external_trigger}));
     const groups=new Map();
     for(const edge of graph.transitions){
-      const external=payload.external_entries?.find(entry=>entry.entry_node===edge.source)?.trigger;
+      const external=externalEntries.find(entry=>entry.entry_node===edge.source)?.trigger;
       const trigger=edge.trigger || external;if(!trigger || !allowed.has(edge.source))continue;
       const key=B.decisionKey(edge.source,trigger);if(groups.has(key))continue;
       const exact=entryBindings.find(entry=>entry.entry_node===edge.source && B.decisionKey(edge.source,entry.trigger)===key);
       const sameSource=entryBindings.filter(entry=>entry.entry_node===edge.source);
-      const original=exact || (sameSource.length===1?sameSource[0]:null);
+      const original=exact || (sameSource.length===1 && sameSource[0].trigger.event_id===trigger.event_id?sameSource[0]:null);
       const triggerKey=B.decisionKey('',trigger),sameEvent=entryBindings.find(entry=>B.decisionKey('',entry.trigger)===triggerKey);
       groups.set(key,{policy_id:original?.policy_id || null,expected_revision:original?.policy_id?original.expected_revision:0,
         name:original?.name || sameEvent?.name || (board?.name || '白板')+' · '+(trainingSharedEventText(trigger,catalog) || '事件入口'),
@@ -75,6 +76,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     for(const binding of entryBindings){
       if(!binding.automatic_start || !allowed.has(binding.entry_node) || !graph.nodes.some(node=>node.id===binding.entry_node))continue;
       const key=B.decisionKey(binding.entry_node,binding.trigger),triggerKey=B.decisionKey('',binding.trigger);
+      if(!externalEntries.some(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key))continue;
       if(!groups.has(key))groups.set(key,{policy_id:binding.policy_id,expected_revision:binding.expected_revision,name:binding.name,
         trigger:binding.trigger,entry_node:binding.entry_node,desired_status:binding.desired_status,...entryOverrides[triggerKey]});
     }
@@ -86,7 +88,18 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       return entry;
     });
   };
-  const authoredEntries=entriesFor(rootDraft || rootSnapshot.current);
+  const authoredEntries=entriesFor(rootDraft || rootSnapshot.current || rootRecord);
+  const pausedEntryCount=authoredEntries.filter(entry=>entry.desired_status==='disabled').length;
+  const automaticStatus=!pausedEntryCount?'自动响应已启用':pausedEntryCount===authoredEntries.length?'自动响应已暂停':'部分自动响应已暂停';
+  const toggleAutomaticEntries=()=>{
+    const desired_status=pausedEntryCount?'enabled':'disabled';
+    setEntryOverrides(previous=>{
+      const next={...previous};
+      for(const entry of authoredEntries){const key=B.decisionKey('',entry.trigger);next[key]={...next[key],desired_status};}
+      return next;
+    });
+    setEntryDirty(true);
+  };
   const child=childPath.length?records.find(record=>record.teaching_id===childPath[childPath.length-1].id):null;
   const childMode=!!childPath.length;
   const editorKey=`${scope}:${childPath.map(item=>item.id).join('/') || 'root'}:${editorNonce}`;
@@ -163,14 +176,21 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       if(owner.current===token)onBoardRemoved?.(board);
     }catch(error){if(owner.current===token)setError(apiErrorText(error,'白板未删除。'));}
   };
-  const transitionInspector=({item,graph})=>{
+  const transitionStatus=({item,graph})=>{
     const trigger=item.external_trigger || item.definition?.trigger;if(!trigger)return null;
     const allowed=[graph.entry,...(graph.entries || [])].includes(item.source);
-    if(!allowed)return null;
-    const key=B.decisionKey(item.source,trigger),triggerKey=B.decisionKey('',trigger),entry=authoredEntries.find(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key);
-    return <div className="statechart-entry-settings">
-      <label><input type="checkbox" aria-label="启用外部入口" checked={(entry?.desired_status || 'enabled')==='enabled'} disabled={!canEdit || workboards.busy}
-        onChange={event=>{setEntryOverrides(previous=>({...previous,[triggerKey]:{...previous[triggerKey],desired_status:event.target.checked?'enabled':'disabled'}}));setEntryDirty(true);}}/>事件启动</label>
+    if(!allowed)return '等待新事件';
+    const key=B.decisionKey(item.source,trigger),entry=authoredEntries.find(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key);
+    return entry?.desired_status==='disabled'?'自动启动已暂停':'自动启动入口';
+  };
+  const transitionInspector=context=>{
+    const label=transitionStatus(context);if(!label)return null;
+    const waiting=label==='等待新事件';
+    return <div className="statechart-entry-settings" data-entry-status={waiting?'waiting':label==='自动启动已暂停'?'paused':'enabled'}>
+      <span>{label}</span>
+      <small>{waiting?'流程走到这里后，等待新的事件再继续。':label==='自动启动已暂停'
+        ?'此入口不会自动开启流程；可在白板顶部恢复自动响应。'
+        :'事件发生时，从这里启动流程。'}</small>
     </div>;
   };
   const parent=currentRoot();
@@ -185,11 +205,23 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
         onDraftChange={childMode?value=>{if(active && editorOwner.current===editorKey)onBehaviorDraftChange?.(value);}:captureRoot}
         onDirtyChange={value=>{if(childMode && editorOwner.current===editorKey)setChildDirty(value);}}
         composition={{title:board.name,showBehavior:true,showMaterials:true,
-          header:({saveBehavior})=><div className="response-canvas-heading statechart-heading"><div>
-            {childMode?<nav className="statechart-heading-path" aria-label="行为层级路径"><button type="button" onClick={()=>goBack(-1)}>{board.name}</button><span>/</span><span>{child?.name}</span></nav>
-              :<input aria-label="白板名称" value={board.name} disabled={!canEdit || workboards.busy} maxLength={120} onChange={event=>setBoard(previous=>({...previous,name:event.target.value}))}/>}</div>
-            {actions(childMode?saveBehavior:canEdit && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>)}</div>,
+          header:({saveBehavior,workspaceName,renameBehavior,stateCount})=><>
+            <div className="workspace-heading-title">
+              {childMode && <nav className="workspace-heading-path" aria-label="行为层级路径"><button type="button" title={board.name} onClick={()=>goBack(-1)}>{board.name}</button><span>/</span></nav>}
+              <WorkspaceTitle key={childMode?'child':'board'} name={childMode?workspaceName:board.name}
+                label={childMode?'行为名称':'白板名称'} disabled={!canEdit || workboards.busy || training.busy || executionBusy}
+                onRename={childMode?renameBehavior:name=>setBoard(previous=>({...previous,name}))}/>{stateCount}
+            </div>
+            <div className="workspace-heading-actions">
+              {!childMode && authoredEntries.length>0 && <>
+                <span className="workspace-entry-status" data-automatic-status={pausedEntryCount?'paused':'enabled'}>{automaticStatus}{entryDirty?'（待保存）':''}</span>
+                {canEdit && <button type="button" className="btn workspace-entry-toggle" disabled={workboards.busy || training.busy || executionBusy || stale || !!projectionIssues.length}
+                  title={`${automaticStatus}；保存白板后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'恢复自动响应':'暂停自动响应'}</button>}
+              </>}
+              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
+            </div></>,
           transitionInspector:childMode?null:transitionInspector,
+          transitionStatus:childMode?null:transitionStatus,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} catalog={catalog} records={records}
             path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,

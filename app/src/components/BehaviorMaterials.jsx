@@ -3,10 +3,10 @@
  * capability or deletes hidden parameters from an existing definition. */
 const BehaviorMaterials = (() => {
   const chinese = value => typeof value === 'string' && /[\u3400-\u9fff]/.test(value);
-  const internal = new Set(['decision_reason','reason','reasoning','rationale','final','localization_session_id',
+  const internal = new Set(['decision_reason','reason','reasoning','rationale','final','localization_session_id','max_advance_m',
     'task_id','request_id','run_id','actor','persist','space_id','goal_revision','detected','recognized']);
   const parameters = {name:'地点',target:'目标',target_type:'目标类型',question:'观察内容',x:'横坐标（米）',y:'纵坐标（米）',
-    direction:'方向',distance_m:'距离（米）',angle_deg:'角度（度）',speed:'速度',max_advance_m:'最多前进（米）',
+    direction:'方向',distance_m:'距离（米）',angle_deg:'角度（度）',speed:'速度',
     count:'次数',r:'红色',g:'绿色',b:'蓝色',brightness:'亮度',color:'颜色',duration:'时长（秒）',
     duration_s:'时长（秒）',interval:'间隔（秒）',interval_ms:'间隔（毫秒）',state:'灯光',enabled:'启用',
     timeout_s:'最长等待（秒）',confidence:'识别置信度',volume:'音量',mode:'模式',source_unit_id:'来源',
@@ -33,6 +33,7 @@ const BehaviorMaterials = (() => {
     'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {
     const action=item?.action || item?.invoke?.action;
+    if(item?.kind==='behavior')return item.label || item.name || '已有行为';
     if(names[action])return names[action];
     if(eventNames[item?.id])return eventNames[item.id];
     const candidate=item?.label || item?.name;
@@ -53,9 +54,17 @@ const BehaviorMaterials = (() => {
     return index>=0 ? `选项 ${index+1}` : '默认';
   }
   function visibleFields(schema = {},fixed = []) {
-    return Object.entries(schema.properties || {}).filter(([key,spec])=>!fixed.includes(key)
+    const fields=Object.entries(schema.properties || {}).filter(([key,spec])=>!fixed.includes(key)
       && !internal.has(key) && !key.startsWith('_') && !spec.readOnly && spec.const===undefined
       && ['string','number','integer','boolean'].includes(spec.type));
+    // JSON object key order may change in transit. Destination selection must
+    // precede the fields it controls, regardless of the serialized order.
+    if(BehaviorDraft.navigationParameters(schema)) {
+      const order=['target_type','target','x','y'];
+      fields.sort(([a],[b])=>(order.indexOf(a)<0?order.length:order.indexOf(a))
+        -(order.indexOf(b)<0?order.length:order.indexOf(b)));
+    }
+    return fields;
   }
   function fieldWidth(value,extra=12) {
     // ch follows the actual control font, including the larger mobile font.
@@ -72,7 +81,7 @@ function BehaviorKindIcon({kind='event',className=''}) {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {kind==='state' ? <rect x="2" y="3" width="12" height="10" rx="3"/>
       : kind==='action' ? <path d="m9.5 1.5-6 7H8l-1 6 5.5-8H8.5l1-5Z"/>
-      : kind==='skill' ? <><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="7" y="7" width="7" height="7" rx="1.5"/></>
+      : ['skill','behavior'].includes(kind) ? <><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="7" y="7" width="7" height="7" rx="1.5"/></>
       : kind==='guard' ? <><path d="m8 1.5 6.5 6.5L8 14.5 1.5 8 8 1.5Z"/><path d="m5.5 8 1.7 1.7 3.3-3.4"/></>
       : <><path d="M2 8s2.5-4.5 6-4.5S14 8 14 8s-2.5 4.5-6 4.5S2 8 2 8Z"/><circle cx="8" cy="8" r="1.8"/></>}
   </svg>;

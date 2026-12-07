@@ -26,6 +26,8 @@ class Workboard(StrictModel):
     revision: StrictInt = Field(ge=1)
     policy_ids: list[Identifier] = Field(default_factory=list, max_length=500)
     behavior_id: Identifier | None = None
+    source_transition_id: Identifier | None = Field(default=None,
+        exclude_if=lambda value: value is None)
     layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
     desired_status: Literal['enabled', 'removed'] = 'enabled'
     created_at: Timestamp
@@ -182,7 +184,8 @@ def _save_entries(args, current, working, catalog, behavior, baseline, identitie
                            'instructions': '', 'candidates': candidates}}).model_dump()
         previous = baseline['response_policies'].get(policy_id)
         if previous is not None and policy_id in shared and (
-                previous['definition']['trigger'] != request['definition']['trigger']
+                previous['desired_status'] != request['desired_status']
+                or previous['definition']['trigger'] != request['definition']['trigger']
                 or _entry_targets(previous['definition']['candidates'], baseline['records'])
                 != _entry_targets(request['definition']['candidates'], working['records'])):
             raise training.TrainingError('workboard_shared_entry_conflict', 409, details=policy_id)
@@ -206,6 +209,23 @@ def stage_save(request, data, catalog, *, identities=None):
         raise training.TrainingError('workboard_not_found', 404)
     if current is None and len(data['workboards']) >= 500:
         raise training.TrainingError('workboard_limit', 409)
+    source = args.get('source_transition_id')
+    if current is not None and source != current.get('source_transition_id'):
+        raise training.TrainingError('workboard_source_mismatch', 409)
+    if source is not None:
+        native = next((edge for edge in catalog['transitions'] if edge['id'] == source), None)
+        if native is None or not native.get('trainable') or not native.get('action'):
+            raise training.TrainingError('workboard_source_unavailable', 422)
+        if args['behavior'] is None and not (current or {}).get('behavior_id'):
+            raise training.TrainingError('workboard_source_requires_behavior', 422)
+        definition = (args['behavior'] or data['records'].get(current.get('behavior_id'), {})).get('definition') or {}
+        graph = definition.get('graph') or {}
+        entry = next((node for node in graph.get('nodes', []) if node['id'] == graph.get('entry')), None)
+        if entry is None or (entry['field'], entry['value']) != (native['state_field'], native['src']):
+            raise training.TrainingError('workboard_source_state_mismatch', 422)
+        if any(other['board_id'] != board_id and other['desired_status'] != 'removed'
+               and other.get('source_transition_id') == source for other in data['workboards'].values()):
+            raise training.TrainingError('workboard_source_conflict', 409)
     for policy_id in args['policy_ids']:
         policy = data['response_policies'].get(policy_id)
         if (policy is None or policy['desired_status'] == 'removed'
@@ -251,7 +271,7 @@ def stage_save(request, data, catalog, *, identities=None):
     board = Workboard.model_validate({
         'board_id': board_id, 'unit_id': args['unit_id'], 'space_id': data['space_id'],
         'name': args['name'].strip(), 'revision': args['expected_revision'] + 1,
-        'policy_ids': args['policy_ids'], 'behavior_id': behavior_id,
+        'policy_ids': args['policy_ids'], 'behavior_id': behavior_id, 'source_transition_id': source,
         'layout': args['layout'], 'desired_status': 'enabled',
         'created_at': current['created_at'] if current else now, 'updated_at': now,
     }).model_dump()

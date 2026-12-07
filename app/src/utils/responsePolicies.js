@@ -1,7 +1,7 @@
 /* Response editing is a projection. Only the server admits events and actions. */
 const ResponsePolicies = (() => {
   const copy = value => JSON.parse(JSON.stringify(value));
-  const modes = {fixed:'固定响应',conditions:'按条件选择',agent:'智能选择'};
+  const modes = {fixed:'固定响应',conditions:'按条件响应',agent:'智能决定'};
   const pure = record => record?.desired_status === 'enabled' && record.definition?.reusable === true
     && !record.definition.trigger && !record.definition.emotion && !record.definition.situation
     && record.definition.origins?.includes('agent_autonomous');

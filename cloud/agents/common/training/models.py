@@ -444,6 +444,9 @@ class TeachingBoardEdit(StrictModel):
     board_id: Identifier | None = None
     expected_revision: StrictInt = Field(ge=0)
     name: StrictStr = Field(min_length=1, max_length=120)
+    source_transition_id: Identifier | None = Field(default=None,
+        exclude_if=lambda value: value is None,
+        description='基础画布内用户编排所关联的原生Card转换；仅作编辑投影身份，不改写设备能力。普通任务白板留空')
     policy_ids: list[Identifier] = Field(default_factory=list, max_length=500)
     layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
     policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)

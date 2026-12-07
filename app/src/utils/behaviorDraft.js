@@ -286,15 +286,16 @@
   function graphDefinition(board) {
     const edges=(board.edges || []).filter(edge=>edge.definition && !edge.readOnly);
     const endpoints=new Set(edges.flatMap(edge=>[edge.source,edge.completionTarget || edge.target]));
+    const decisions=board.decisions || board.behaviorDefinition?.graph?.decisions || [];
     return {...reusableDefinition(board.behaviorDefinition || definitionFor([])),steps:[],graph:{
       entry:board.entry || '',terminals:copy(board.terminals || []),
       ...((board.entries || board.behaviorDefinition?.graph?.entries)?.length?{entries:copy(board.entries || board.behaviorDefinition.graph.entries)}:{}),
-      ...((board.decisions || board.behaviorDefinition?.graph?.decisions)?.length?{decisions:copy(board.decisions || board.behaviorDefinition.graph.decisions)}:{}),
+      ...(decisions.length?{decisions:decisions.map(decision=>({...copy(decision),instructions:decision.mode==='agent'?decision.instructions || '':''}))}:{}),
       nodes:(board.nodes || []).filter(node=>!node.editorOwner || endpoints.has(node.id)).map(({id,field,value})=>({id,field,value})),
       transitions:edges.map(edge=>({
         id:edge.id,source:edge.source,target:edge.completionTarget || edge.target,
         trigger:copy(edge.definition.trigger || null),conditions:copy(edge.conditions || []),steps:copy(edge.definition.steps || []),
-        ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
+        ...(edge.situation && responseDecision(board,edge).mode==='agent'?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
         ...(edge.completion==='finish'?{completion:'finish'}:{}),
       })),
     }};
@@ -434,6 +435,7 @@
         name,base:false,editing:true,dirty:false,...identity}));
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
+        external_entries:copy(record.external_entries || []),
         entry:spec.entry,entries:copy(spec.entries || []),terminals:copy(spec.terminals || []),decisions:copy(spec.decisions || []),dirty:!!record.draft_dirty},layout);
     }
     const definition = copy(record?.definition || record?.after?.definition);
@@ -489,9 +491,15 @@
       {...schemaDefaults(first.params_schema),...params},group.bindings), selected.map(edge => edge.id));
   }
   function appendStep(definition, group, params, catalog) {
+    if(group?.manualOnly)throw new Error('这项能力仅支持手动控制，不能加入事件动作链。');
+    if(!group?.transitions?.length)throw new Error('这个动作的能力数据尚未就绪，请重新选择。');
     const end = stepEnd(definition.steps[definition.steps.length - 1], catalog);
     const step = compatibleStep(group, end, params);
-    if (!step) throw new Error('这个动作无法从上一步的结束状态接续，请先加入所需的姿态动作。');
+    if (!step) {
+      const label=(field,value)=>catalog?.state_fields?.[field]?.labels?.[value] || value;
+      const required=unique(group.transitions.map(edge=>label(edge.state_field,edge.src))).join(' / ');
+      throw new Error(`上一步完成后是“${label(end.field,end.value)}”，此动作需要“${required}”；请先加入姿态转换动作。`);
+    }
     return {...copy(definition), steps: [...copy(definition.steps), step]};
   }
   function setTrigger(definition, event, where, catalog) {
@@ -578,12 +586,12 @@
       const decisionKeys=new Set();
       for(const decision of graph.decisions || []){
         const key=decisionKey(decision.source,decision.trigger);
-        if(decisionKeys.has(key))issues.push('同一状态与事件只能设置一种选择方式。');decisionKeys.add(key);
+        if(decisionKeys.has(key))issues.push('同一流程位置与触发时机只能设置一种响应决策。');decisionKeys.add(key);
         const branches=edges.filter(edge=>decisionKey(edge.source,edge.trigger)===key);
         if(!branches.length)issues.push('决策对应的转换已删除，请移除决策或重新连接。');
-        if(decision.mode==='fixed' && branches.length!==1)issues.push('固定响应只能连接一条分支。');
+        if(decision.mode==='fixed' && branches.length!==1)issues.push('固定响应只能配置一个候选响应。');
         if(!['fixed','conditions','agent'].includes(decision.mode))issues.push('请选择有效的决策方式。');
-        if(decision.mode!=='agent' && (decision.instructions?.trim() || branches.some(edge=>edge.situation?.trim())))issues.push('智能选择偏好与适用情境仅用于智能选择。');
+        if(decision.mode!=='agent' && (decision.instructions?.trim() || branches.some(edge=>edge.situation?.trim())))issues.push('决策偏好与适用情境仅用于智能决定。');
       }
       const reached=new Set([graph.entry,...(graph.entries || [])].filter(id=>ids.has(id)));
       for(let count=0;count<nodes.length;count++)for(const edge of edges)if(reached.has(edge.source))reached.add(edge.target);
@@ -630,6 +638,59 @@
       ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,ordered(value[key])])):value;
     return `${source}:${JSON.stringify(ordered(trigger || null))}`;
   }
+  function responseDecision(board,item) {
+    const edge=typeof item==='string'?(board.edges || []).find(edge=>edge.id===item):item;
+    const source=edge?.source,trigger=edge?.definition?.trigger || null,key=decisionKey(source,trigger);
+    const branches=(board.edges || []).filter(edge=>edge.definition && !edge.readOnly
+      && decisionKey(edge.source,edge.definition.trigger)===key);
+    const explicit=(board.decisions || board.behaviorDefinition?.graph?.decisions || [])
+      .find(decision=>decisionKey(decision.source,decision.trigger)===key);
+    return {key,source,trigger:copy(trigger),mode:explicit?.mode || (branches.length>1?'conditions':'fixed'),
+      instructions:explicit?.instructions || '',branches,explicit:!!explicit};
+  }
+  function setResponseDecision(board,item,change,{fixedEdgeId}={}) {
+    const current=responseDecision(board,item),mode=change.mode || current.mode;
+    if(!['fixed','conditions','agent'].includes(mode))throw new Error('请选择有效的响应决策方式。');
+    if(mode==='fixed' && current.branches.length>1 && !current.branches.some(edge=>edge.id===fixedEdgeId)){
+      const error=new Error('请选择固定执行的响应。');error.code='response_choice_required';throw error;
+    }
+    const next=copy(board),cache=next.responseDecisionDrafts ||= {};
+    if(mode!=='fixed' && cache[current.key]){
+      const saved=cache[current.key];
+      for(const edge of saved.edges)if(!next.edges.some(row=>row.id===edge.id))next.edges.push(copy(edge));
+      for(const node of saved.nodes)if(!next.nodes.some(row=>row.id===node.id))next.nodes.push(copy(node));
+      next.decisions ||= copy(next.behaviorDefinition?.graph?.decisions || []);
+      for(const decision of saved.decisions)if(!next.decisions.some(row=>decisionKey(row.source,row.trigger)===decisionKey(decision.source,decision.trigger)))next.decisions.push(copy(decision));
+      next.terminals=unique([...(next.terminals || []),...saved.terminals]);
+      delete cache[current.key];
+    }
+    if(mode==='fixed' && current.branches.length>1){
+      const reachable=edges=>{
+        const found=new Set([next.entry,...(next.entries || [])].filter(Boolean));
+        for(let count=0;count<(next.nodes || []).length;count++)for(const edge of edges)
+          if(found.has(edge.source))found.add(edge.completionTarget || edge.target);
+        return found;
+      };
+      const before=reachable(next.edges),inactive=new Set(current.branches.filter(edge=>edge.id!==fixedEdgeId).map(edge=>edge.id));
+      const active=next.edges.filter(edge=>!inactive.has(edge.id)),after=reachable(active);
+      const detached=new Set([...before].filter(id=>!after.has(id)));
+      const removed=next.edges.filter(edge=>inactive.has(edge.id) || detached.has(edge.source));
+      cache[current.key]={edges:copy(removed),nodes:copy((next.nodes || []).filter(node=>detached.has(node.id))),
+        terminals:(next.terminals || []).filter(id=>detached.has(id)),
+        decisions:copy((next.decisions || next.behaviorDefinition?.graph?.decisions || []).filter(decision=>detached.has(decision.source)))};
+      const removedIds=new Set(removed.map(edge=>edge.id));
+      next.edges=next.edges.filter(edge=>!removedIds.has(edge.id));
+      next.nodes=(next.nodes || []).filter(node=>!detached.has(node.id));
+      next.terminals=(next.terminals || []).filter(id=>!detached.has(id));
+      next.decisions=(next.decisions || next.behaviorDefinition?.graph?.decisions || []).filter(decision=>!detached.has(decision.source));
+    }
+    const decisions=next.decisions || next.behaviorDefinition?.graph?.decisions || [];
+    const existing=decisions.find(decision=>decisionKey(decision.source,decision.trigger)===current.key);
+    next.decisions=decisions.filter(decision=>decisionKey(decision.source,decision.trigger)!==current.key);
+    next.decisions.push({source:current.source,trigger:copy(current.trigger),mode,
+      instructions:current.instructions,...copy(existing || {}),...copy(change),mode});
+    return next;
+  }
   function runFactsFor(identity,facts=[],epoch=null) {
     if(!identity?.teaching_id || !identity.revision)return [];
     return facts.flatMap(fact=>{
@@ -644,17 +705,25 @@
         flow_run_id:fact.training_graph_run_id || result.training_graph_run_id}];
     });
   }
-  function callableBetween(record,source,target,catalog) {
-    if(!record?.definition || !source || !target)return false;
+  function callableEndpoints(record,catalog) {
+    if(!record?.definition)return null;
     const definition=record.definition;
     if(definition.graph){
       const graph=definition.graph,entry=graph.nodes.find(node=>node.id===graph.entry);
-      const ends=[...(graph.terminals || []),...graph.transitions.filter(edge=>edge.completion==='finish').map(edge=>edge.target)];
-      return entry?.field===source.field && entry.value===source.value && !!ends.length
-        && ends.every(id=>{const node=graph.nodes.find(node=>node.id===id);return node?.field===target.field && node.value===target.value;});
+      const reached=new Set([graph.entry]);
+      for(let count=0;count<graph.nodes.length;count++)for(const edge of graph.transitions)if(reached.has(edge.source))reached.add(edge.target);
+      const ids=new Set([...(graph.terminals || []),...graph.transitions.filter(edge=>edge.completion==='finish').map(edge=>edge.target)]);
+      const ends=graph.nodes.filter(node=>ids.has(node.id) && reached.has(node.id));
+      return entry && ends.length?{sources:[{field:entry.field,value:entry.value}],ends:ends.map(({field,value})=>({field,value}))}:null;
     }
-    const first=stepEdges(definition.steps?.[0],catalog),end=stepEnd(definition.steps?.[definition.steps.length-1],catalog);
-    return first.some(edge=>edge.state_field===source.field && edge.src===source.value) && end?.field===target.field && end.value===target.value;
+    const first=stepEdges(definition.steps?.[0],catalog),last=stepEdges(definition.steps?.[definition.steps.length-1],catalog);
+    return first.length && last.length?{sources:first.map(edge=>({field:edge.state_field,value:edge.src})),
+      ends:last.map(edge=>({field:edge.state_field,value:endState(edge)}))}:null;
+  }
+  function callableBetween(record,source,target,catalog) {
+    const endpoints=callableEndpoints(record,catalog);
+    return !!(source && target && endpoints?.sources.some(node=>node.field===source.field && node.value===source.value)
+      && endpoints.ends.every(node=>node.field===target.field && node.value===target.value));
   }
   function stepGroup(card, catalog, step) {
     const edge = stepEdges(step, catalog)[0];
@@ -690,7 +759,7 @@
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
     capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
-    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,runFactsFor,callableBetween,
+    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,callableEndpoints,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

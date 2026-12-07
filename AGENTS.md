@@ -19,7 +19,7 @@
 - `CardRegistry` 消费 retained manifest/card/status；管理员把整机加入固定 `main` 空间后，PWA 经 `/api/devices` 与 SSE 自动显示智能体。传感器只发布 state/event，不生成设备卡；不恢复手动订阅 UI 或文件型能力注册表。
 - `agents/` 定义角色决策；设备服务保留传输、校验与执行适配。新增决策使用 LangChain/LangGraph，不新增自研 Agent 循环、工具解析、记忆编排或第二套运行时。传输辅助 `orchestrator/tools.py` 不承载业务决策。
 - PWA 统一经 `ApiClient` / `CommandBus` 访问同源 API，不直连 MQTT 或轮询设备 REST 状态。新增脚本维护 `app/index.html` 加载顺序；头像仅投影呈现，不定义能力或物理状态。
-- 设备能力与基础状态机定义是 Card 的只读投影，基础入口仅查看与手动控制；用户的状态、转换及事件响应编排保存在独立行为和响应策略中，不改写设备定义。
+- 设备能力与基础状态机定义来自 Card；基础入口支持查看、手动控制及在转换连线上原位编辑用户编排。用户的状态、转换及事件响应编排独立保存，不改写设备定义；基础转换的关联约定见 `protocol/agent-card.md`。
 
 ## 权限、用户目标与真实回执
 

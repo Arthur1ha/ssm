@@ -546,6 +546,36 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     if (saved?.teaching_id && payload.workspace_kind!=='base')setWorkspaceTarget({teaching_id:saved.teaching_id});
     return saved;
   };
+  const baseControlEdits=(workboards.controlBoards || []).map(board=>({
+    source_transition_id:board.source_transition_id,board,
+    record:training.records.find(record=>record.teaching_id===board.behavior_id),
+    policies:responsePolicies.policies.filter(policy=>board.policy_ids.includes(policy.policy_id)),
+  }));
+  const baseControlsReady=workboards.loaded && responsePolicies.loaded && !!training.catalog
+    && baseControlEdits.every(edit=>!!edit.record);
+  const saveBaseControl=async payload=>{
+    if(actor!=='admin')throw new Error('需要管理员操作');
+    if(!baseControlsReady)throw new Error('正在读取已保存的编排，请稍后重试。');
+    const existing=baseControlEdits.find(edit=>edit.source_transition_id===payload.source_transition_id);
+    const request=Statechart.baseControlSave(payload,existing);
+    const receipt=await workboards.save(request.board,request.options);
+    if(!receipt)return null;
+    training.acceptReceipt?.(receipt);responsePolicies.acceptReceipt?.(receipt);void training.load();
+    return {board:receipt.board,record:receipt.behavior,policies:receipt.policies || []};
+  };
+  const removeBaseControl=async(source,version={})=>{
+    if(actor!=='admin')throw new Error('需要管理员操作');
+    if(!baseControlsReady)throw new Error('正在读取已保存的编排，请稍后重试。');
+    const existing=baseControlEdits.find(edit=>edit.source_transition_id===source);
+    if((existing?.board.board_id || null)!==(version.board_id || null)
+      || (existing?.record.teaching_id || null)!==(version.teaching_id || null)
+      || (existing?.board.revision || 0)!==version.board_revision
+      || (existing?.record.revision || 0)!==version.expected_revision)throw new Error('这条转换已有新版本，请重新打开后编辑。');
+    if(!existing)return {removed:true};
+    const receipt=await workboards.remove(existing.board);if(!receipt)return null;
+    training.acceptReceipt?.(receipt);responsePolicies.acceptReceipt?.(receipt);void training.load();
+    return {removed:true,board:receipt.board};
+  };
   const renameTeaching=(navigation,name)=>{
     const current=navigation.kind==='new'?workspaceTarget?.draft
       :navigation.kind==='record'?workspaceTarget?.teaching_id===navigation.id
@@ -773,6 +803,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             controlContext={{offline,stale:stateHealth!=='live',actor}}
             runFacts={behaviorFacts} canEdit={actor==='admin'} busy={controlBusy}
             onSave={saveBehavior} onExecute={executeBehavior} onControl={dispatchTransition}
+            baseControlEdits={baseControlEdits} baseControlsReady={baseControlsReady}
+            onSaveBaseControl={saveBaseControl} onRemoveBaseControl={removeBaseControl}
             velocityControl={continuousVelocity}
             onSelection={selection=>{if(workspaceView==='behavior')updateTrainingSelection(selection);}}
             onDraftChange={draft=>{if(workspaceView!=='behavior')return;behaviorDraftRef.current=draft;

@@ -1,5 +1,39 @@
 /* The board remembers presentation positions and clear routes independently of
  * physical state. A dragged node only invalidates its own or obstructed paths. */
+function behaviorBoardEditorPlacement(anchor,size,bounds,{compact=false}={}) {
+  const gap=12,padding=compact?0:12;
+  const clamp=(value,min,max)=>Math.max(min,Math.min(value,Math.max(min,max)));
+  let width=Math.min(size.width || 460,bounds.width-padding*2);
+  const height=size.height || 280,room=bounds.height-padding*2;
+  const spaces={
+    right:bounds.width-padding-anchor.x-anchor.width-gap,
+    left:anchor.x-gap-padding,
+    bottom:bounds.height-padding-anchor.y-anchor.height-gap,
+    top:anchor.y-gap-padding,
+  };
+  // Keep the anchor visible. Shrink a tall editor rather than shifting it
+  // across the label when neither horizontal side has room.
+  const preferredHeight=Math.min(height,compact?bounds.height*.83:room);
+  const verticalSide=spaces.bottom>=preferredHeight?'bottom':spaces.top>=preferredHeight?'top'
+    :spaces.bottom>=spaces.top?'bottom':'top';
+  if(compact){
+    const maxHeight=Math.max(0,Math.min(bounds.height*.83,spaces[verticalSide]));
+    return {placement:verticalSide,style:{left:0,right:0,width:'100%',maxHeight,
+      top:verticalSide==='top'?0:'auto',bottom:verticalSide==='bottom'?0:'auto'}};
+  }
+  const minimumWidth=Math.min(360,width);
+  const placement=spaces.right>=minimumWidth?'right':spaces.left>=minimumWidth?'left':verticalSide;
+  if(placement==='right' || placement==='left')width=Math.min(width,spaces[placement]);
+  const maxHeight=Math.max(0,Math.min(room,['top','bottom'].includes(placement)?spaces[placement]:room));
+  const displayedHeight=Math.min(height,maxHeight);
+  const left=placement==='right'?anchor.x+anchor.width+gap:placement==='left'?anchor.x-width-gap
+    :clamp(anchor.x,padding,bounds.width-width-padding);
+  const top=placement==='bottom'?anchor.y+anchor.height+gap:placement==='top'?anchor.y-displayedHeight-gap
+    :clamp(anchor.y,padding,bounds.height-displayedHeight-padding);
+  return {placement,style:{left:clamp(left,padding,bounds.width-width-padding),
+    top:clamp(top,padding,bounds.height-displayedHeight-padding),width,maxHeight}};
+}
+
 function behaviorBoardSegmentBlocked(a,b,boxes) {
   return boxes.some(box=>a.x===b.x
     ? a.x>box.x && a.x<box.x+box.width && Math.max(a.y,b.y)>box.y && Math.min(a.y,b.y)<box.y+box.height

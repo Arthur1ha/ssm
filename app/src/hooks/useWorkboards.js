@@ -40,6 +40,8 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
       if(!current(token))return null;
       if(receipt?.saved!==true || receipt.executed!==false || !board?.board_id || board.unit_id!==unitId
         || board.revision!==body.expected_revision+1)throw new Error('尚未取得完整保存回执，请重新读取白板。');
+      if(method==='POST' && (board.source_transition_id || null)!==(body.source_transition_id || null))
+        throw new Error('尚未取得完整转换编排保存回执，请重新读取。');
       if(body.behavior && (!receipt.behavior?.teaching_id || receipt.behavior.unit_id!==unitId
         || receipt.behavior.revision!==body.behavior.expected_revision+1 || board.behavior_id!==receipt.behavior.teaching_id))throw new Error('尚未取得完整状态图保存回执，请重新读取白板。');
       reads.current++;
@@ -53,6 +55,7 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
   const save=(board,{behavior=null,entries=[],policyRemovals=[]}={})=>write('/api/training/workboards/save',{
     unit_id:unitId,board_id:board.board_id || null,expected_revision:board.revision || 0,
     capability_hash:capabilityHash,name:board.name.trim(),policy_ids:board.policy_ids,
+    ...(board.source_transition_id?{source_transition_id:board.source_transition_id}:{}),
     layout:board.layout || {positions:{}},
     ...(policyRemovals.length?{policy_removals:policyRemovals}:{}),
     ...(behavior?{behavior,entries}:{}),
@@ -60,6 +63,8 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
   const remove=board=>write(`/api/training/workboards/${encodeURIComponent(board.board_id)}`,{
     unit_id:unitId,expected_revision:board.revision,capability_hash:capabilityHash,
   },'DELETE');
-  return {boards:snapshot?.boards || [],ownedBehaviorIds:snapshot?.owned_behavior_ids || [],loaded:!!snapshot,busy,error,load,save,remove};
+  return {boards:(snapshot?.boards || []).filter(board=>!board.source_transition_id),
+    controlBoards:(snapshot?.boards || []).filter(board=>!!board.source_transition_id),
+    ownedBehaviorIds:snapshot?.owned_behavior_ids || [],loaded:!!snapshot,busy,error,load,save,remove};
 }
 window.useWorkboards=useWorkboards;

@@ -264,6 +264,43 @@ def test_shared_policy_rebinding_and_mixed_timer_phase_reject_without_partial_sa
     assert partition(env) == before
 
 
+@pytest.mark.parametrize('initial_status', ['enabled', 'disabled'])
+def test_pausing_or_resuming_shared_entrance_cannot_change_another_board(policy_env, initial_status):
+    env = policy_env
+    behavior = {'expected_revision': 0, 'name': '事件响应主图', 'definition': {
+        'origins': ['user_delegated', 'agent_autonomous'], 'graph': {
+            'entry': 'start', 'terminals': ['done'], 'nodes': [
+                {'id': 'start', 'field': 'body_state', 'value': 'idle'},
+                {'id': 'done', 'field': 'body_state', 'value': 'idle'}],
+            'transitions': [{'id': 'act', 'source': 'start', 'target': 'done',
+                'steps': deepcopy(env.records[0]['definition']['steps'])}]}}}
+    entry = {'expected_revision': 0, 'name': '事件入口', 'entry_node': 'start',
+             'trigger': deepcopy(env.payload['definition']['trigger']), 'desired_status': initial_status}
+    request = {'unit_id': env.card['unit_id'], 'expected_revision': 0,
+        'capability_hash': env.catalog['hash'], 'name': '原白板', 'behavior': behavior, 'entries': [entry]}
+    saved = workboards.save(request, env.session)
+    board, root, policy = saved['board'], saved['behavior'], saved['policies'][0]
+    shared = workboards.save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
+        'capability_hash': env.catalog['hash'], 'name': '引用同一入口的白板',
+        'policy_ids': [policy['policy_id']]}, env.session)['board']
+    desired_status = 'disabled' if initial_status == 'enabled' else 'enabled'
+    update = {**request, 'board_id': board['board_id'], 'expected_revision': board['revision'],
+        'policy_ids': board['policy_ids'],
+        'behavior': {**behavior, 'teaching_id': root['teaching_id'], 'expected_revision': root['revision']},
+        'entries': [{**entry, 'policy_id': policy['policy_id'], 'expected_revision': policy['revision'],
+                     'desired_status': desired_status}]}
+    before, emitted = partition(env), deepcopy(env.emitted)
+    with pytest.raises(training.TrainingError, match='workboard_shared_entry_conflict'):
+        workboards.save(update, env.session)
+    assert partition(env) == before
+    assert env.emitted == emitted
+    workboards.remove(shared['board_id'], {'unit_id': env.card['unit_id'],
+        'expected_revision': shared['revision'], 'capability_hash': env.catalog['hash']}, env.session)
+    changed = workboards.save(update, env.session)
+    assert changed['policies'][0]['desired_status'] == desired_status
+    assert changed['board']['revision'] == board['revision'] + 1
+
+
 @pytest.mark.parametrize('shared', [False, True])
 def test_board_deletion_retires_only_unreferenced_owned_root(policy_env, shared):
     env = policy_env

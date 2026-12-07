@@ -64,7 +64,8 @@ assert(!libraryMarkup.includes('teaching-library__relations') && !libraryMarkup.
   'The behavior library contains plain behavior entries');
 assert(!markup.includes('>absent<'),'Internal identifiers do not replace unavailable descriptions');
 assert(markup.includes('teaching-library is-expanded')&&markup.includes('aria-label="收起编排资源"'));
-assert(!markup.includes('data-teaching-delete='),'Deletion stays behind an explicit management menu');
+assert(markup.includes('data-teaching-delete=') && markup.includes('aria-hidden="true" tabindex="-1"'), 'Deletion begins hidden until a swipe or keyboard reveal');
+assert(!markup.includes('teaching-library__more') && !markup.includes('role="menu"'), 'Resource entries have no management menu');
 assert(!markup.includes('其他待确认内容'),'Unrelated proposals are not mixed into this view');
 const proposal=render({target:{proposal_id:'draft',behavior_id:'new'}});
 assert(proposal.includes('新行为')&&!proposal.includes('其他待确认内容'));
@@ -76,7 +77,7 @@ assert(combined.includes('新的挥手'),'Only the selected pending behavior use
 const draft=render({target:{draft:true},draftName:'新的问候动作'});
 assert(draft.includes('新的问候动作')&&draft.includes('data-teaching-library-draft="true"'));
 const visitor=render({canEdit:false});
-assert(!visitor.includes('新建')&&!visitor.includes('teaching-library__more')&&visitor.includes('备用问候'));
+assert(!visitor.includes('新建')&&!visitor.includes('data-teaching-delete=') && !visitor.includes('data-workboard-delete=')&&visitor.includes('备用问候'));
 assert(visitor.includes('data-workboard-behavior-link="greeting"'),'Visitors can inspect board behaviors');
 assert(/teaching-library__base is-selected/.test(render()),'Base selection remains independent of linked resources');
 assert(!/teaching-library__base is-selected/.test(render({activeView:'response',responseSelection:{workboard:true,board_id:'board-main'}})));
@@ -100,7 +101,7 @@ context.React={...React,useState(initial){const at=cursor++;if(!(at in cells))ce
   return [cells[at],value=>{cells[at]=typeof value==='function'?value(cells[at]):value;}];},
   useRef(initial){const at=cursor++;return cells[at] || (cells[at]={current:initial});},useId:()=> 'rail',useEffect(){}};
 const elements=node=>!node || typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(elements)
-  :[node,...elements(node.props?.children)];
+  :[node,...elements(node.props?.children),...elements(node.props?.relations)];
 const find=(tree,test)=>elements(tree).find(node=>test(node.props || {}));
 const normalize=value=>JSON.parse(JSON.stringify(value));
 const read=()=>{cursor=0;return context.TeachingLibrary({...props,onNavigate:value=>navigation.push(value)});};
@@ -114,14 +115,9 @@ find(tree,p=>p['data-teaching-library-item']==='greeting').props.onClick();
 assert.deepEqual(normalize(navigation.pop()),{kind:'record',id:'greeting'});
 find(tree,p=>p['data-workboard-behavior-link']==='dance').props.onClick();
 assert.deepEqual(normalize(navigation.pop()),{kind:'record',id:'dance'});
-find(tree,p=>p['aria-label']==='管理白板：主人互动').props.onClick({currentTarget:{getBoundingClientRect:()=>({right:170,top:100})}});
-tree=read();
-find(tree,p=>p['data-workboard-delete']==='board-main').props.onClick();
+find(tree,p=>p['data-workboard-library-row']==='board-main').props.onRemove();
 assert.deepEqual(normalize(navigation.pop()),{kind:'board',id:'board-main',action:'delete'});
-tree=read();
-find(tree,p=>p['aria-label']==='管理白板：按场景回应').props.onClick({currentTarget:{getBoundingClientRect:()=>({right:170,top:100})}});
-tree=read();
-find(tree,p=>p['data-workboard-delete']==='policy:smart').props.onClick();
+find(tree,p=>p['data-workboard-library-row']==='policy:smart').props.onRemove();
 assert.deepEqual(normalize(navigation.pop()),{kind:'board',policyId:'smart',projection:true,action:'delete'});
 assert.equal(JSON.stringify({training,policies,workboards}),original,'Reading and navigating never migrates or duplicates records');
-console.log('PASS: board behavior lists, plain behavior library, board menu deletion, exact navigation, drafts and read-only organization.');
+console.log('PASS: board behavior lists, plain behavior library, hidden swipe deletion, exact navigation, drafts and read-only organization.');

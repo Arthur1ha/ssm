@@ -20,19 +20,18 @@
 .teaching-library__base { margin-top: 6px; margin-bottom: 8px; }
 .teaching-library__group { padding: 3px 0; border-top: 1px solid var(--color-border); }
 .teaching-library__list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.teaching-library__row { display: grid; grid-template-columns: minmax(0,1fr) 25px; align-items: center; flex: 0 0 auto; margin: 3px 5px; }
-.teaching-library__row > .teaching-library__entry { width: 100%; min-width: 0; margin: 0; }
+.teaching-library__row { min-width: 0; flex: 0 0 auto; margin: 3px 5px; }
+.teaching-library__swipe { position: relative; min-width: 0; overflow: hidden; border-radius: 5px; }
+.teaching-library__swipe-front { position: relative; z-index: 1; background: var(--color-surface-1); transition: transform .16s ease; }
+.teaching-library__swipe-front > .teaching-library__entry { width: 100%; min-width: 0; margin: 0; }
+.teaching-library__delete { position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: center; width: 64px; padding: 0; border: 0; border-radius: 0 5px 5px 0; background: var(--color-danger-dim); color: var(--color-danger); font: var(--text-caption)/1.5 var(--font-sans); cursor: pointer; }
+.teaching-library__delete[aria-hidden="true"] { visibility: hidden; }
+.teaching-library__delete:hover { filter: brightness(1.2); }
+@media (prefers-reduced-motion: reduce) { .teaching-library__swipe-front { transition: none; } }
 .teaching-library__relations { grid-column: 1 / -1; min-width: 0; margin: 0 5px 5px 10px; padding-left: 6px; border-left: 1px solid var(--color-border); }
 .teaching-library__relation { display: block; width: 100%; min-height: 26px; padding: 3px; border: 0; border-radius: 3px; background: transparent; color: var(--color-text-muted); font: 10px/1.5 var(--font-sans); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .teaching-library__relation:hover { color: var(--color-text); background: var(--color-surface-3); }
 .teaching-library__relation:disabled { color: var(--color-text-dim); cursor: default; }
-.teaching-library__more { align-self: stretch; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--color-text-muted); font-size: 20px; }
-.teaching-library__more:hover, .teaching-library__more[aria-expanded="true"] { color: var(--color-text); background: var(--color-surface-3); }
-.teaching-library__menu { position: fixed; z-index: 100; display: grid; width: 188px; max-width: calc(100vw - 12px); padding: 3px; border: 1px solid var(--color-border-strong); border-radius: 5px; background: var(--color-surface-2); box-shadow: 0 6px 18px #0006; }
-.teaching-library__menu button { min-height: 32px; padding: 5px 7px; border: 0; border-radius: 3px; background: transparent; color: var(--color-text); font: var(--text-caption)/1.5 var(--font-sans); text-align: left; }
-.teaching-library__menu button:hover { background: var(--color-surface-3); }
-.teaching-library__menu .teaching-library__delete { color: var(--color-danger); }
-.teaching-library__row > .teaching-library__rename { border-color: var(--color-rule-border); background: var(--color-surface-2); color: var(--color-text); outline-offset: -1px; }
 .teaching-library__delete:disabled { cursor: default; opacity: .5; }
 .teaching-library__error { flex: 0 0 auto; max-height: 100px; overflow-y: auto; margin: 3px 5px; color: var(--color-danger); font: var(--text-caption)/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .teaching-library__new { margin-bottom: 6px; color: var(--color-rule); }

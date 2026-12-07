@@ -31,4 +31,31 @@ assert.equal(result.entries[0].expected_revision,2);
 assert.equal(JSON.stringify({policies,records}),before,'Opening a projection cannot rewrite saved definitions');
 const missing=C.statechartProjection({name:'缺失引用'},[policy('broken','fixed',['missing'])],records,{});
 assert.equal(missing.issues.length,1,'Missing references must be reported so a partial projection cannot be saved');
+const completionGraph={entry:'ready',terminals:['done'],nodes:[{id:'ready'},{id:'done'}],edges:[
+  {id:'self',source:'ready',target:'ready',completion:'finish',definition:{trigger:null}},
+  {id:'wait',source:'ready',target:'watch',definition:{trigger:null}},
+  {id:'next-event',source:'watch',target:'done',definition:{trigger}},
+  {id:'child',source:'ready',target:'done',behavior:{teaching_id:'greet',completion:'finish'}},
+  {id:'shared-end',source:'ready',target:'done',completion:'continue'}]};
+const completionBefore=JSON.stringify(completionGraph),edge=id=>completionGraph.edges.find(item=>item.id===id);
+assert.equal(C.completionFor(edge('self'),completionGraph).kind,'behavior',
+  'A native self-loop can visibly finish the current behavior without changing the physical state');
+assert.equal(C.completionFor(edge('child'),completionGraph).kind,'response',
+  'Finishing a child call retains its whole-response meaning');
+assert.equal(C.completionFor(edge('shared-end'),completionGraph).terminal,true);
+assert.equal(C.completionFor(edge('wait'),completionGraph).waiting,true,
+  'A continuation whose next transitions require events is shown as a wait');
+const unconnected=C.completionFor({target:'unconnected'},completionGraph);
+assert.equal(unconnected.waiting,false,'A missing continuation is not presented as a configured event wait');
+assert.equal(unconnected.unconnected,true);
+assert.equal(unconnected.label,'尚未连接后续步骤');
+const continued=C.setCompletion(completionGraph,'child',false);
+assert.equal(continued.edges.find(item=>item.id==='child').behavior.completion,'return');
+assert.equal(C.completionFor(continued.edges.find(item=>item.id==='child'),continued).kind,'behavior',
+  'Returning from a child at a terminal still ends the current graph, rather than the whole response');
+const shared=C.setCompletion(completionGraph,'shared-end',false);
+assert.deepEqual(Array.from(shared.terminals),['done'],
+  'Changing one edge never removes a shared terminal or changes another route');
+assert.equal(C.setCompletion(completionGraph,'self',false).edges[0].completion,'continue');
+assert.equal(JSON.stringify(completionGraph),completionBefore,'Completion display and editing preserve the source graph');
 console.log('PASS: native statechart projection preserves shared references, separate entrances and exact saved identities.');

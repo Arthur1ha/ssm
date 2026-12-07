@@ -42,7 +42,7 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
         ('behaviors', 'teaching_id', teaching_id, behavior_index),
         ('policies', 'policy_id', policy_id, policy_index),
         ('boards', 'board_id', board_id, lambda row: {key: deepcopy(row[key]) for key in (
-            'board_id', 'name', 'revision', 'behavior_id', 'policy_ids', 'desired_status') if key in row}),
+            'board_id', 'name', 'revision', 'behavior_id', 'policy_ids', 'source_transition_id', 'desired_status') if key in row}),
         ('proposals', 'proposal_id', proposal_id, None),
     ):
         rows = snapshot.get(field, [])

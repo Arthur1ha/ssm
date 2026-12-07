@@ -54,8 +54,6 @@
   .response-condition { flex-wrap:wrap; }
   .response-condition select { flex:1 1 110px; width:auto; }
   .workbench-modal-portal .behavior-board__focus-layer { position:absolute; inset:0; }
-  .workbench-modal-portal .behavior-board__focus-backdrop { background:#08091099; }
-  .workbench-modal-portal .behavior-board__focus-content { left:0!important; right:0; top:auto!important; bottom:0; width:100%!important; max-width:none; max-height:80%; padding:14px 14px max(14px,env(safe-area-inset-bottom)); border:1px solid var(--color-border-strong); border-radius:14px 14px 0 0; background:var(--color-surface-1); box-sizing:border-box; overscroll-behavior:contain; }
   .workbench-modal-portal .behavior-transition--focused { max-width:100%; }
   .workbench-modal-portal .behavior-transition--focused :is(select,input,textarea) { min-height:36px; font-size:14px; }
 }

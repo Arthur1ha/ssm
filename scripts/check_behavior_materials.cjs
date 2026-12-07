@@ -13,14 +13,15 @@ vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorMaterials.
 const {BehaviorParameterFields,BehaviorCapabilityCard,BehaviorKindIcon,BehaviorMaterials}=context.window;
 const schema={type:'object',properties:{target_type:{type:'string',enum:['visual','location','coordinate']},
   target:{type:'string'},x:{type:'number'},y:{type:'number'},decision_reason:{type:'string'},
-  max_advance_m:{type:'number'},localization_session_id:{type:'string',readOnly:true}},required:['target_type']};
+  max_advance_m:{type:'number',title:'本次最大推进距离'},localization_session_id:{type:'string',readOnly:true}},required:['target_type']};
+schema.properties=Object.fromEntries(Object.entries(schema.properties).sort(([a],[b])=>a.localeCompare(b)));
 const params={target_type:'visual',target:'蓝色杯子',decision_reason:'existing observation'};
 const markup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:{kind:'skill',id:'go2_navigate',
   action:'NAVIGATE',label:'导航到目标',schema},value:{params}}));
 assert.match(markup,/导航到目标/);
 assert.match(markup,/aria-label="目标"/);
-assert.match(markup,/最多前进（米）/);
-assert.doesNotMatch(markup,/decision_reason|localization_session_id|data-field="[xy]"/);
+assert.match(markup,/data-field="target_type"[\s\S]*data-field="target"/);
+assert.doesNotMatch(markup,/最多前进|最大推进距离|max_advance_m|decision_reason|localization_session_id|data-field="[xy]"/);
 assert.doesNotMatch(markup,/<details|更多参数/,'Every editable skill parameter is immediately visible.');
 assert.doesNotMatch(markup,/width:(100|145)px/,'Empty controls do not reserve fixed text-input widths.');
 assert.match(markup,/placeholder="目标"/,'Implicit target fields retain a meaningful Chinese hint.');
@@ -54,8 +55,8 @@ assert(widthUnits(inputFor({target:'turn_left'},enumSpec))>widthUnits(inputFor({
 const visibility=renderToStaticMarkup(React.createElement(BehaviorParameterFields,{compact:true,
   schema:{properties:{speed:{type:'number'},max_advance_m:{type:'number'},fixed:{type:'number'},
     readonly:{type:'string',readOnly:true},constant:{type:'string',const:'kept'},_internal:{type:'string'}}},fixed:['fixed']}));
-assert.match(visibility,/data-field="speed"/);assert.match(visibility,/data-field="max_advance_m"/);
-assert.doesNotMatch(visibility,/<details|data-field="(?:fixed|readonly|constant|_internal)"/,
+assert.match(visibility,/data-field="speed"/);
+assert.doesNotMatch(visibility,/<details|data-field="(?:max_advance_m|fixed|readonly|constant|_internal)"/,
   'Always-visible optional parameters keep the original schema and authority filtering.');
 for(const kind of ['state','event','action','skill'])assert.match(renderToStaticMarkup(React.createElement(BehaviorKindIcon,{kind})),/viewBox="0 0 16 16"/);
 assert.equal(BehaviorMaterials.parameterLabel('unknown',{},{}),'参数');

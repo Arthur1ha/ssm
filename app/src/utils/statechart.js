@@ -13,6 +13,49 @@ const Statechart = (() => {
     const text=candidate?.situation?.trim();
     return text || (mode==='conditions'?'不限条件':'未填适用情境');
   }
+  function completionFor(item,graph) {
+    const target=item?.completionTarget || item?.target;
+    const terminal=!!graph?.terminals?.includes(target);
+    if(item?.behavior?.completion==='finish')return {kind:'response',terminal,waiting:false,label:'结束本次响应'};
+    if((!item?.behavior && item?.completion==='finish') || terminal)
+      return {kind:'behavior',terminal,waiting:false,label:'结束当前流程'};
+    const outgoing=(graph?.edges || graph?.transitions || []).filter(edge=>edge.source===target);
+    const waiting=outgoing.length>0 && !outgoing.some(edge=>!(edge.definition?edge.definition.trigger:edge.trigger));
+    return {kind:'continue',terminal:false,waiting,unconnected:!outgoing.length,
+      label:!outgoing.length?'尚未连接后续步骤':waiting?'等待下一事件':'继续后续动作'};
+  }
+  function setCompletion(graph,id,finish) {
+    const next=JSON.parse(JSON.stringify(graph));
+    const edge=(next.edges || next.transitions || []).find(item=>item.id===id);
+    if(!edge)return next;
+    if(edge.behavior)edge.behavior.completion=finish?'finish':'return';
+    else edge.completion=finish?'finish':'continue';
+    return next;
+  }
+  function baseControlSave(payload,{board=null,record=null,policies=[]}={}) {
+    const B=BehaviorDraft,graph=payload.definition?.graph;
+    if(!graph?.nodes?.length || !graph.transitions?.length)throw new Error('请保留这条转换的完整编排。');
+    if((board?.revision || 0)!==payload.board_revision || (record?.revision || 0)!==payload.expected_revision
+      || (board?.board_id || null)!==(payload.board_id || null)
+      || (record?.teaching_id || null)!==(payload.teaching_id || null))throw new Error('这条转换已有新版本，请重新打开后编辑。');
+    const allowed=new Set([graph.entry,...(graph.entries || [])]),groups=new Map();
+    const add=(source,trigger)=>{
+      if(!trigger || !allowed.has(source))return;
+      const key=B.decisionKey(source,trigger);if(groups.has(key))return;
+      const prior=policies.find(policy=>B.decisionKey('',policy.definition.trigger)===B.decisionKey('',trigger));
+      groups.set(key,{policy_id:prior?.policy_id || null,expected_revision:prior?.revision || 0,
+        name:payload.name,trigger:B.copy(trigger),entry_node:source,desired_status:prior?.desired_status || 'enabled'});
+    };
+    for(const edge of graph.transitions)add(edge.source,edge.trigger);
+    if(payload.external_trigger)add(graph.entry,payload.external_trigger);
+    const entries=[...groups.values()],kept=new Set(entries.map(entry=>entry.policy_id).filter(Boolean));
+    return {board:{...(board || {revision:0,layout:{positions:{}}}),name:payload.name,
+        source_transition_id:payload.source_transition_id,policy_ids:[...kept]},
+      options:{behavior:{teaching_id:record?.teaching_id || null,expected_revision:payload.expected_revision,
+        name:payload.name,definition:B.authorDefinition(payload.definition),layout:B.copy(payload.layout || {nodes:[],edges:[]})},
+        entries,policyRemovals:policies.filter(policy=>!kept.has(policy.policy_id))
+          .map(policy=>({policy_id:policy.policy_id,expected_revision:policy.revision}))}};
+  }
   function statechartProjection(board,policies,records,catalog) {
     const nodes=[],transitions=[],decisions=[],entries=[],terminals=[],bindings=[],issues=[];
     const layouts=[];
@@ -68,6 +111,6 @@ const Statechart = (() => {
     return {record:{name:board.name,definition:{steps:[],graph,origins:['user_delegated','agent_autonomous']},layout:{nodes:layouts,edges:[]},external_entries:bindings},entries:bindings,issues};
   }
   const copyPolicyTrigger=trigger=>JSON.parse(JSON.stringify(trigger));
-  return {branchLabel,statechartProjection};
+  return {branchLabel,completionFor,setCompletion,baseControlSave,statechartProjection};
 })();
 window.Statechart=Statechart;

@@ -9,9 +9,9 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
 if(process.argv.includes('--full')) {
-  for(const scenario of scenarios.filter(value=>!['--preview','--surfaces'].includes(value))) {
+  for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
     if(result.error)throw result.error;
     if(result.status!==0)process.exit(result.status || 1);
@@ -161,7 +161,43 @@ const html = fs.readFileSync('app/index.html','utf8');
         if(url.split('?')[0]==='/api/go2/video/config')return {enabled:false,ice_servers:[]};
         if(options.method && options.method!=='GET') __writes.push({url,body:structuredClone(options.body)});
         if(url.endsWith('/workboards'))return {unit_id:__fixtures[__key].card.unit_id,space_id:'main',
-          boards:structuredClone(__boards.filter(item=>item.desired_status!=='removed')),cursor:__boards.reduce((sum,item)=>sum+item.revision,0)};
+          boards:structuredClone(__boards.filter(item=>item.desired_status!=='removed')),owned_behavior_ids:[...new Set(__boards.map(item=>item.behavior_id).filter(Boolean))],cursor:__boards.reduce((sum,item)=>sum+item.revision,0)};
+        if(url==='/api/training/workboards/save') {
+          const body=options.body,previous=__boards.find(item=>item.board_id===body.board_id);
+          if(body.board_id && previous?.revision!==body.expected_revision)throw new Error('revision_conflict');
+          const boardId=body.board_id || 'workboard_'+(__boards.length+1),request=body.behavior;
+          const oldBehavior=__records.find(item=>item.teaching_id===request?.teaching_id);
+          if(request?.teaching_id && oldBehavior?.revision!==request.expected_revision)throw new Error('revision_conflict');
+          const behavior=request?{...oldBehavior,unit_id:body.unit_id,space_id:'main',
+            teaching_id:request.teaching_id || 'workboard_root_'+(__records.length+1),name:request.name,
+            revision:request.expected_revision+1,desired_status:'enabled',loaded_revision:null,load_status:'awaiting_load',
+            capability_hash:body.capability_hash,definition:{...structuredClone(request.definition),reusable:true,
+              trigger:null,situation:null,emotion:null,cooldown_s:null},layout:structuredClone(request.layout)}:null;
+          if(behavior)__records=[...__records.filter(item=>item.teaching_id!==behavior.teaching_id),behavior];
+          const removed_policies=(body.policy_removals || []).map(removal=>{
+            const policy=__policies.find(item=>item.policy_id===removal.policy_id);
+            if(policy?.revision!==removal.expected_revision)throw new Error('revision_conflict');
+            Object.assign(policy,{revision:policy.revision+1,desired_status:'removed'});return structuredClone(policy);
+          });
+          const savedPolicies=(body.entries || []).map(entry=>{
+            const prior=__policies.find(item=>item.policy_id===entry.policy_id);
+            if(entry.policy_id && prior?.revision!==entry.expected_revision)throw new Error('revision_conflict');
+            const policy={unit_id:body.unit_id,space_id:'main',policy_id:entry.policy_id || 'workboard_entry_'+(__policies.length+1),
+              revision:entry.expected_revision+1,name:entry.name,desired_status:entry.desired_status || 'enabled',valid:true,
+              definition:{mode:'fixed',instructions:'',trigger:structuredClone(entry.trigger),
+                candidates:[{teaching_id:behavior?.teaching_id || previous.behavior_id,revision:behavior?.revision || oldBehavior.revision,
+                  entry_node:entry.entry_node,conditions:[],situation:''}]}};
+            __policies=[...__policies.filter(item=>item.policy_id!==policy.policy_id),policy];return structuredClone(policy);
+          });
+          const board={...previous,board_id:boardId,unit_id:body.unit_id,space_id:'main',name:body.name,
+            revision:body.expected_revision+1,desired_status:'enabled',source_transition_id:body.source_transition_id || null,
+            behavior_id:behavior?.teaching_id || previous?.behavior_id || null,
+            policy_ids:body.entries?savedPolicies.map(item=>item.policy_id):body.policy_ids,
+            layout:structuredClone(body.layout),created_at:previous?.created_at || Date.now()/1000,updated_at:Date.now()/1000};
+          __boards=[...__boards.filter(item=>item.board_id!==boardId),board];
+          return {saved:true,executed:false,board:structuredClone(board),behavior:structuredClone(behavior),
+            policies:savedPolicies,removed_policies,cursor:__boards.reduce((sum,item)=>sum+item.revision,0)};
+        }
         if(url==='/api/response-policies/save') {
           const body=options.body,policy={policy_id:body.policy_id || 'response_'+(__policies.length+1),
             unit_id:body.unit_id,revision:body.expected_revision+1,name:body.name,desired_status:body.desired_status,
@@ -227,7 +263,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       window.__root=ReactDOM.createRoot(document.getElementById('root'));
       window.__render=(key='go2')=>{
         __key=key;
-        const card={...__fixtures[key].card,_online:true};
+        const card={...__fixtures[key].card,_online:window.__deviceOnline!==false};
         __root.render(React.createElement(FsmDevicePage,{key,unitId:card.unit_id,device:card,
           liveState:{state:key==='go2'?__state:(window.__lampState || {ism:'OFF',ts:Date.now()/1000})},actor:'admin',sessionId:'workspace-test',onBack(){}}));
       };
@@ -254,7 +290,7 @@ const html = fs.readFileSync('app/index.html','utf8');
     await page.waitForFunction(()=>__layoutRuns>0 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
     assert.equal(await page.$('.behavior-state__connect,[data-behavior-port],.behavior-state__menu'),null,
       'Native states and transitions cannot be deleted or rewired');
-    assert.equal(await page.$eval('.behavior-board__heading > span:first-child',node=>node.textContent),'基础状态机');
+    assert.equal(await page.$eval('.behavior-board__heading .workspace-title--readonly',node=>node.textContent),'基础状态机');
     assert.equal(await page.$('.behavior-board__context,[aria-label="撤销修改"]'),null);
     assert.equal(await page.evaluate(()=>__writes.length),0,'Entering the editor must not dispatch or save anything');
     assert.equal(await page.$('.behavior-transition--observation,[data-behavior-observation]'),null,
@@ -309,8 +345,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[data-workboard-policy-projection="greeting"]');
       const canvas='.device-workspace-panel:not([hidden])';
       await page.waitForFunction(()=>document.querySelectorAll('.device-workspace-panel:not([hidden]) [data-behavior-node]').length>=3);
-      assert.deepEqual(await page.$$eval(`${canvas} .behavior-board__heading button`,nodes=>nodes.map(node=>node.textContent)),['保存'],
-        'The board header contains only its name and save action');
+      assert.equal(await page.$(`${canvas} [aria-label="保存白板"]`),null,'Opening an unchanged board does not show Save');
+      const rename=async(label,name)=>{
+        await page.click(`${canvas} [aria-label="${label}"]`);
+        await page.keyboard.down('Control');await page.keyboard.press('KeyA');await page.keyboard.up('Control');
+        await page.keyboard.type(name);await page.keyboard.press('Enter');
+      };
+      await rename('白板名称','新的互动白板');
+      await page.waitForSelector(`${canvas} [aria-label="保存白板"]`);
+      await rename('白板名称','主人互动');
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存白板"]'));
       assert.deepEqual(await page.$$eval('[data-workboard-library-row="policy:greeting"] [data-workboard-behavior-link]',nodes=>nodes.map(node=>node.textContent)),['礼貌致意','安静陪伴']);
       assert.equal(await page.$('[aria-label="行为资源"] .teaching-library__relations'),null);
       assert.equal(await page.$(`${canvas} .response-eyebrow,${canvas} .statechart-save-first`),null);
@@ -321,12 +365,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
         await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-desktop.png')});}
       await page.setViewport({width:390,height:844});
+      await rename('白板名称','一个比较长的互动白板名称');
+      await page.waitForSelector(`${canvas} [aria-label="保存白板"]`);
       const mobileHeader=await page.$eval(`${canvas} .behavior-board__heading`,node=>{
         const input=node.querySelector('input').getBoundingClientRect(),save=node.querySelector('button').getBoundingClientRect();
         return {inputRight:input.right,saveLeft:save.left,saveRight:save.right};
       });
       assert(mobileHeader.inputRight<=mobileHeader.saveLeft && mobileHeader.saveRight<=390,'The mobile header keeps the name and save button separate and visible');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-mobile.png')});
+      await rename('白板名称','主人互动');
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存白板"]'));
       await page.setViewport({width:1440,height:1000});
       await page.$eval(`${canvas} [data-behavior-call="wave"] button`,node=>node.click());
       await page.waitForSelector(`${canvas} [data-statechart-composite="wave"]`);
@@ -335,30 +383,35 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-board[aria-busy="true"]'));
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-child.png')});
       assert.equal(await page.evaluate(()=>__writes.length),0,'Expanding a child never executes or rewrites it');
-      assert.equal(await page.$$eval(`${canvas} .behavior-save`,nodes=>nodes.length),1,'A shared behavior has one save button');
+      assert.equal(await page.$(`${canvas} .behavior-save`),null,'Opening an unchanged shared behavior does not show Save');
+      await rename('行为名称','新的礼貌致意');
+      await page.waitForSelector(`${canvas} .behavior-save`);
+      assert.equal(await page.$$eval(`${canvas} .behavior-save`,nodes=>nodes.length),1,'Editing a shared behavior shows one save button');
       assert.equal(await page.$(`${canvas} .statechart-composite-frame footer,${canvas} .behavior-call-boundary`),null);
       await page.click(`${canvas} .behavior-save`);
       await page.waitForFunction(()=>__writes.some(write=>write.url==='/api/training/board/save'));
       assert.equal(await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body.teaching_id),'wave',
         'The visible save button saves the edited shared behavior');
-      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-save:disabled'));
-      await page.click(`${canvas} .statechart-heading-path button`);
+      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-save'));
+      await page.click(`${canvas} .workspace-heading-path button`);
       await page.waitForSelector(`${canvas} [aria-label="白板名称"]`);
       await page.$eval(`${canvas} [data-behavior-decision]`,node=>node.click());
       const focus=`${canvas} [data-behavior-focus-edge]`;
-      await page.waitForSelector(`${focus} [aria-label="选择分支"]`);
+      await page.waitForSelector(`${focus} [aria-label="响应决策"]`,{visible:true});
+      assert.equal(await page.$(`${focus} .behavior-transition-options`),null,'Response decisions are exposed directly');
+      await page.waitForSelector(`${focus} [aria-label="候选响应"]`,{visible:true});
       assert.equal((await page.$$(`${focus} [data-behavior-branch]`)).length,2);
       await page.$eval(`${focus} [data-behavior-branch="transition_0_1_0"]`,node=>node.click());
       await page.waitForSelector(`${canvas} [data-behavior-focus-edge="transition_0_1_0"]`);
       const writesBeforeBranch=await page.evaluate(()=>__writes.length);
-      await page.click(`${focus} [aria-label="添加分支"]`);
-      await page.waitForSelector(`${focus} [aria-label="分支动作"]`);
+      await page.click(`${focus} [aria-label="添加响应"]`);
+      await page.waitForSelector(`${focus} [aria-label="响应动作"]`);
       assert.equal((await page.$$(`${focus} [data-behavior-branch]`)).length,3);
-      const action=await page.$$eval(`${focus} [aria-label="分支动作"] option`,nodes=>nodes.find(node=>node.textContent==='挥手').value);
-      await page.select(`${focus} [aria-label="分支动作"]`,action);
+      const action=await page.$$eval(`${focus} [aria-label="响应动作"] option`,nodes=>nodes.find(node=>node.textContent==='挥手').value);
+      await page.select(`${focus} [aria-label="响应动作"]`,action);
       await page.waitForFunction(()=>document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge]')?.getAttribute('data-step-count')==='1');
-      await page.select(`${focus} [aria-label="转换选择方式"]`,'conditions');
-      await page.waitForFunction(()=>document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge] .response-conditions')?.textContent.includes('分支条件'));
+      await page.select(`${focus} [aria-label="响应决策"]`,'conditions');
+      await page.waitForFunction(()=>document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge] .response-conditions')?.textContent.includes('本响应的条件'));
       const addCondition=await page.$(`${focus} .response-conditions button`);await addCondition.click();
       await page.waitForSelector(`${focus} [aria-label="条件 1 的状态"]`);
       assert.equal(await page.evaluate(()=>__writes.length),writesBeforeBranch,'Branch editing never saves or executes physical actions');
@@ -367,8 +420,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector('.workbench-modal-portal [data-behavior-focus-edge]');
       const branchEditor=await page.$eval('.workbench-modal-portal [data-behavior-focus-edge]',node=>{const rect=node.getBoundingClientRect();return {left:rect.left,right:rect.right};});
       assert(branchEditor.left>=0 && branchEditor.right<=390,'Branch controls remain inside the mobile viewport');
-      const eventIcon=await page.$eval('.workbench-modal-portal .behavior-trigger .behavior-kind-icon',node=>{const rect=node.getBoundingClientRect();return {width:rect.width,height:rect.height};});
-      assert(eventIcon.width<=20 && eventIcon.height<=20,'Mobile portals retain the workspace icon sizing');
+      const eventControl=await page.$eval('.workbench-modal-portal [aria-label="触发事件"]',node=>{const rect=node.getBoundingClientRect();return {left:rect.left,right:rect.right,fontSize:getComputedStyle(node).fontSize};});
+      assert(eventControl.left>=0 && eventControl.right<=390,'The optional event selector fits the mobile sheet');
+      assert.equal(eventControl.fontSize,'16px','Mobile event controls retain readable touch sizing');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-branch-editor-mobile.png')});
       await page.setViewport({width:1440,height:1000});
       await page.waitForSelector(focus);
@@ -376,7 +430,11 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge]'));
       assert.equal((await page.$$(`${canvas} .behavior-transition--branch`)).length,3,'Every candidate remains visible as an actual canvas branch');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-three-branches.png')});
-      await page.click('[data-workboard-library-row="policy:greeting"] .teaching-library__more');
+      await page.focus('[data-workboard-library-item="policy:greeting"]');await page.keyboard.press('ArrowLeft');
+      await page.waitForFunction(()=>{
+        const button=document.querySelector('[data-workboard-delete="policy:greeting"]'),rect=button.getBoundingClientRect();
+        return document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)===button;
+      });
       await page.click('[data-workboard-delete="policy:greeting"]');
       await page.waitForSelector('[role="dialog"][aria-labelledby="teaching-navigation-title"]');
       await page.$$eval('[role="dialog"][aria-labelledby="teaching-navigation-title"] button',nodes=>nodes.find(node=>node.textContent==='放弃修改并切换').click());
@@ -419,7 +477,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       for(const label of ['行为：跳舞','行为：挥手','响应策略：灯闪烁时智能回应','暂不行动','确认并保存'])assert(text.includes(label),label);
       if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
       await page.click('[data-teaching-library-item="wave"]');
-      await page.waitForFunction(()=>document.querySelector('.behavior-board__heading > span:first-child').textContent==='挥手');
+      await page.waitForFunction(()=>document.querySelector('.behavior-board__heading .workspace-title input').value==='挥手');
       await page.type('[aria-label="聊天消息"]','保留当前挥手行为');await page.keyboard.press('Enter');
       await page.waitForFunction(()=>__writes.some(item=>item.body?.params?.message==='保留当前挥手行为'));
       const selection=await page.evaluate(()=>__writes.find(item=>item.body?.params?.message==='保留当前挥手行为').body.params.selection);
@@ -441,7 +499,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       });
       await page.waitForSelector('[data-training-bundle="policy-only"] .btn--accent');
       assert.equal(await page.$('[data-training-bundle="policy-only"] [data-training-behavior]'),null);
-      assert.equal(await page.$eval('.behavior-board__heading > span:first-child',node=>node.textContent),'挥手',
+      assert.equal(await page.$eval('.behavior-board__heading .workspace-title input',node=>node.value),'挥手',
         'A policy-only teaching does not replace the opened behavior with an empty canvas');
       await page.click('[data-training-bundle="policy-only"] .btn--accent');
       await page.waitForFunction(()=>__policies.length===2);
@@ -515,6 +573,145 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.evaluate(()=>__writes.length),0,'Editing colors cannot save a rule or dispatch a physical command.');
       assert.deepEqual(errors,[]);
       console.log('PASS: peer parameter/action colors use named categories, swatches and mobile selectors without RGB inputs or edit side effects.');
+      return;
+    }
+    if(process.argv.includes('--base-edit')) {
+      await page.setViewport({width:1440,height:1000});
+      const original=await page.evaluate(()=>JSON.stringify(__fixtures));
+      await page.evaluate(()=>{
+        clearInterval(__heartbeat);window.__deviceOnline=false;apiClient.eventsConnected=false;
+        Object.assign(__state,{connected:false,connection_state:'offline',body_state:null,body_confirmation:null,body_telemetry_fresh:false});
+        __render('lamp');
+      });
+      await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-behavior-edge]').length===9 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
+      const editor=await openBaseAction('lamp','BLINK','OFF'),id=editor.match(/="([^"]+)"/)[1];
+      await page.waitForSelector(`${editor} [data-field="event"]:not([disabled])`);
+      const source=await page.$eval(editor,node=>node.dataset.directControl);
+      const shell=()=>page.$eval('.behavior-board__focus-content',node=>({
+        heading:node.querySelector('header').className,
+        eyebrow:node.querySelector('.workspace-transition-heading__eyebrow')?.textContent,
+        body:node.querySelector('.behavior-editor-body').className,
+        footer:node.querySelector('.behavior-editor-footer').className,
+        event:!!node.querySelector('[data-field="event"]'),action:!!node.querySelector('[data-field="action"]'),
+        play:!!node.querySelector('.behavior-execute'),
+      }));
+      const baseShell=await shell();
+      assert(baseShell.event && baseShell.action && baseShell.play,'Base editing uses the same event/action card and play control');
+      assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.value),'');
+      assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.disabled),false,'Offline devices can author future events');
+      assert.equal(await page.$('.behavior-compose-control'),null,'The original canvas does not redirect authoring to another board');
+      await page.select(`${editor} [data-field="event"]`,'sensor.sound_detected');
+      const steady=await page.$$eval(`${editor} [data-field="action"] option`,nodes=>nodes.find(node=>node.textContent==='常亮').value);
+      await page.select(`${editor} [data-field="action"]`,steady);
+      assert.equal(await page.$eval(editor,node=>node.dataset.directControl),source,'Changing execution retains its original source association');
+      assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true');
+      assert.equal(await page.$('[data-workboard-id="draft"],[data-teaching-library-draft]'),null);
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Editing while disconnected cannot save implicitly or dispatch');
+      await page.waitForSelector('[aria-label="保存状态机"]:not([disabled])');
+      await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__writes.some(write=>write.url==='/api/training/workboards/save'));
+      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
+      const saved=await page.evaluate(()=>({request:__writes.find(write=>write.url==='/api/training/workboards/save').body,
+        board:structuredClone(__boards[0]),record:structuredClone(__records[0])}));
+      assert.equal(saved.request.source_transition_id,source);
+      assert.equal(saved.request.entries[0].trigger.event_id,'sensor.sound_detected');
+      const edge=saved.record.definition.graph.transitions[0];
+      assert.equal(edge.trigger.event_id,'sensor.sound_detected');
+      assert(edge.steps[0].transition_ids.every(id=>fixture.lamp.catalog.transitions.find(row=>row.id===id)?.action==='SET_STEADY'));
+      assert.equal(await page.$(`[data-workboard-library-item="${saved.board.board_id}"],[data-teaching-library-item="${saved.record.teaching_id}"]`),null,
+        'Native-associated user records stay on their original canvas instead of becoming duplicate resources');
+      await page.keyboard.press('Escape');
+      await page.evaluate(()=>__root.render(null));
+      await page.waitForFunction(()=>!document.querySelector('.behavior-workspace'));
+      await page.evaluate(()=>__render('lamp'));
+      await page.waitForFunction(({id,source})=>{const node=document.querySelector(`[data-behavior-edge="${id}"][data-direct-control="${source}"]`);
+        return node?.querySelector('.behavior-transition__action')?.textContent==='常亮';},{},{id,source});
+      await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
+      await page.waitForSelector(editor);
+      assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.value),'sensor.sound_detected','Reloaded state reads the stored event');
+      assert.equal(await page.$eval(`${editor} [data-field="action"]`,node=>node.selectedOptions[0].textContent),'常亮','Reloaded state reads the stored action');
+      assert.deepEqual(await shell(),baseShell,'Reopening keeps the same shared editor');
+      for(const viewport of [{width:390,height:844},{width:1440,height:1000}]){
+        await page.keyboard.press('Escape');await page.setViewport(viewport);
+        await page.click('[aria-label="适应完整状态机"]');
+        await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
+        await page.waitForSelector(editor,{visible:true});
+        const geometry=await page.$eval('.behavior-board__focus-content',node=>{
+          const panel=node.getBoundingClientRect(),header=node.querySelector('header').getBoundingClientRect(),footer=node.querySelector('footer').getBoundingClientRect();
+          return {overflow:node.scrollWidth>node.clientWidth+1,headerTop:header.top,footerBottom:footer.bottom,
+            top:panel.top,bottom:panel.bottom,width:panel.width,viewport:innerWidth};
+        });
+        assert.equal(geometry.overflow,false,'The shared base editor has no horizontal overflow');
+        assert(geometry.width<=geometry.viewport && geometry.headerTop>=geometry.top-1 && geometry.footerBottom<=geometry.bottom+1,
+          'Desktop and mobile keep the shared header and action bar inside their editor');
+        if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+          await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`base-edit-${viewport.width}.png`)});}
+      }
+      await page.select(`${editor} [data-field="event"]`,'');
+      assert.equal(await page.$(`${editor} .behavior-event-parameters`),null,'No event hides its parameters');
+      await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__writes.filter(write=>write.url==='/api/training/workboards/save').length===2);
+      await page.waitForFunction(()=>!document.querySelector('.behavior-save'));
+      const cleared=await page.evaluate(()=>({request:__writes.filter(write=>write.url==='/api/training/workboards/save').at(-1).body,
+        board:structuredClone(__boards[0]),record:structuredClone(__records.find(row=>row.teaching_id===__boards[0].behavior_id)),
+        policies:structuredClone(__policies)}));
+      assert.equal(cleared.request.board_id,saved.board.board_id);assert.equal(cleared.request.expected_revision,1);
+      assert.equal(cleared.request.behavior.teaching_id,saved.record.teaching_id);assert.equal(cleared.request.behavior.expected_revision,1);
+      assert.deepEqual(cleared.request.entries,[]);assert.equal(cleared.request.policy_removals.length,1);
+      assert.equal(cleared.record.definition.graph.transitions[0].trigger,null);
+      assert(cleared.policies.every(policy=>policy.desired_status==='removed'),'Clearing the event removes its stored admission policy');
+      await page.keyboard.press('Escape');
+      await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
+      assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.value),'');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$(`[data-behavior-edge="${id}"] .behavior-transition__event`),null,'No-event transitions omit their event label');
+      // Compare actual library and workboard cards with the same base editor shell.
+      await page.evaluate(()=>{
+        const {card,catalog}=__fixtures.lamp;
+        const step=(action,src)=>BehaviorDraft.stepFor(catalog.transitions.find(row=>row.action===action&&row.src===src));
+        __records.push({unit_id:card.unit_id,teaching_id:'library-compare',name:'闪烁再关灯',revision:1,desired_status:'enabled',
+          loaded_revision:1,load_status:'loaded',capability_hash:catalog.hash,
+          definition:BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([step('BLINK','OFF'),step('TURN_OFF','BLINKING')]))});
+        const stored=__records.find(row=>row.teaching_id===__boards[0].behavior_id);
+        __records.push({...structuredClone(stored),teaching_id:'board-compare-root',name:'对照白板'});
+        __boards.push({...structuredClone(__boards[0]),board_id:'board-compare',behavior_id:'board-compare-root',name:'对照白板',source_transition_id:null,policy_ids:[]});
+        __emit({type:'training.updated',unit_id:card.unit_id});
+      });
+      await page.waitForSelector('[data-teaching-library-item="library-compare"]');
+      await page.click('[data-teaching-library-item="library-compare"]');
+      await page.waitForSelector('[data-behavior-edge="behavior_main"]');
+      await page.$eval('[data-behavior-edge="behavior_main"]',node=>node.click());
+      await page.waitForSelector('[data-behavior-focus-edge="behavior_main"]');
+      assert.deepEqual(await shell(),baseShell,'Library and base controls share the existing card structure');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-workboard-library-item="board-compare"]');
+      await page.click('[data-workboard-library-item="board-compare"]');
+      await page.waitForSelector('[data-workboard-id="board-compare"] [data-behavior-edge]');
+      await page.$eval('[data-workboard-id="board-compare"] [data-behavior-edge]',node=>node.click());
+      await page.waitForSelector('[data-workboard-id="board-compare"] [data-behavior-focus-edge]');
+      assert.deepEqual(await shell(),baseShell,'Workboards and base controls share the existing card structure');
+      await page.keyboard.press('Escape');
+      assert.deepEqual(await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/commands/'))),[],
+        'Offline base editing, saving and reopening issue no device commands');
+      await page.evaluate(()=>__render('go2'));
+      await page.waitForSelector('[data-native-velocity]');
+      const native=fixture.go2.card.state_machine.regions.flatMap(region=>region.transitions).find(row=>row.velocity_control);
+      const nativeEditor=await openBaseAction('go2',native.action,native.src);
+      assert.equal(await page.$(`${nativeEditor} [data-field="event"]`),null,'Unbounded velocity remains a manual control');
+      assert.equal(await page.$('.behavior-compose-control'),null);
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const beforeNativeEdit=await page.evaluate(()=>__writes.length);
+      await page.select(`${nativeEditor} [data-field="direction"]`,'backward');
+      assert.equal(await page.evaluate(()=>__writes.length),beforeNativeEdit,'Editing manual velocity never creates a request');
+      assert.equal(await page.$('[aria-label="保存状态机"]'),null,'Changing manual velocity cannot create a saved automatic action');
+      assert.equal(await page.evaluate(()=>__writes.filter(write=>write.url==='/api/training/workboards/save').length),2);
+      // An offline Go2 page may attempt its existing automatic transport connection on mount.
+      const physicalWrites=await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/commands/') && write.body.action!=='connect'));
+      assert.deepEqual(physicalWrites,[],
+        'Authoring, saving, reopening and inspecting manual motion never dispatch physical actions');
+      assert.equal(await page.evaluate(()=>JSON.stringify(__fixtures)),original,'User control records never rewrite Card declarations');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: offline base event/action editing saves and reopens on the original canvas, none removes event admission, all three editors share their shell, declarations remain protected and continuous motion stays manual.');
       return;
     }
     if(process.argv.includes('--routing')) {
@@ -610,13 +807,22 @@ const html = fs.readFileSync('app/index.html','utf8');
       if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
       await page.click('[data-teaching-library-item="graph_interaction"]');
       await page.waitForSelector('[data-behavior-edge="rise"]');
+      assert.equal(await page.$('[aria-label="保存状态机"]'),null,'Opening an unchanged library behavior does not show Save');
       assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),3,'Repeated standing states retain independent node identities.');
       assert.equal(await page.$eval('[data-behavior-node="start"] [data-behavior-node-role]',node=>node.textContent),'起点');
       assert.equal(await page.$eval('[data-behavior-node="done"] [data-behavior-node-role]',node=>node.textContent),'结束');
       await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
       const editor='[data-behavior-focus-edge="rise"]';
       assert.equal(await page.$eval(`${editor} [data-field="gesture"]`,node=>node.value),'Closed_Fist');
-      assert.equal(await page.$$eval(`${editor} [aria-label="内部触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      assert.equal(await page.$$eval(`${editor} [aria-label="触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      assert.equal(await page.$(`${editor} .behavior-transition-options`),null,'No hidden advanced settings');
+      assert(await page.$eval(`${editor} [aria-label="响应决策"]`,node=>node.getBoundingClientRect().height)>0,'Response decisions are visible directly');
+      assert.deepEqual(await page.$$eval(`${editor} [aria-label="响应决策"] option`,nodes=>nodes.map(node=>node.value)),['fixed','conditions','agent']);
+      assert.equal(await page.$(`${editor} [aria-label="动作完成方式"]`),null,'Completion follows visible graph markers');
+      await page.select(`${editor} [aria-label="触发事件"]`,'');
+      assert.equal(await page.$(`${editor} [data-field="gesture"]`),null,'None hides event parameters');
+      assert.equal(await page.$('[data-behavior-edge="rise"] .behavior-transition__event'),null,'None removes the canvas event label');
+      await page.select(`${editor} [aria-label="触发事件"]`,'vision.hand_gesture');
       await page.select(`${editor} [data-field="gesture"]`,'Open_Palm');
       await page.keyboard.press('Escape');
       assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,
@@ -887,9 +1093,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.keyboard.press('Escape');
       if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
       const opened=await page.$eval('.behavior-board__world',node=>node.innerHTML);
-      await page.click('[data-teaching-library-row="paused_greeting"] .teaching-library__more');
+      await page.focus('[data-teaching-library-item="paused_greeting"]');await page.keyboard.press('ArrowLeft');
       await page.waitForSelector('[data-teaching-delete="paused_greeting"]');
-      assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),opened,'Opening a resource menu must not open its behavior');
+      assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),opened,'Revealing deletion must not open its behavior');
       await page.evaluate(()=>{window.__deleteFailure=true;});
       await page.click('[data-teaching-delete="paused_greeting"]');
       await page.waitForSelector('.teaching-library__error');
@@ -901,11 +1107,11 @@ const html = fs.readFileSync('app/index.html','utf8');
       const deletes=await page.evaluate(()=>__writes.filter(write=>write.options?.method==='DELETE' || write.url==='/api/training/paused_greeting'));
       assert.equal(deletes.length,2);
       assert(deletes.every(write=>write.body.expected_revision===1 && write.body.capability_hash===fixture.go2.catalog.hash),
-        'Menu removal retains exact revision and capability validation');
+        'Swipe removal retains exact revision and capability validation');
       const currentNode=await page.$eval('[data-behavior-node]',node=>{const r=node.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};});
       await page.mouse.move(currentNode.x,currentNode.y);await page.mouse.down();
       await page.mouse.move(currentNode.x+10,currentNode.y+10,{steps:4});await page.mouse.up();
-      await page.click('[data-teaching-library-row="person_greeting"] .teaching-library__more');
+      await page.focus('[data-teaching-library-item="person_greeting"]');await page.keyboard.press('ArrowLeft');
       await page.waitForSelector('[data-teaching-delete="person_greeting"]');
       await page.click('[data-teaching-delete="person_greeting"]');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===4 && !document.querySelector('[data-teaching-library-item="person_greeting"]'));
@@ -913,7 +1119,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         'Removing the opened teaching discards its unsaved copy rather than offering to restore it');
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);
       assert.deepEqual(errors,[]);
-      console.log('PASS: resource navigation, menu removal with real receipts, failure retention, exact versions, current-selection cleanup and no settings duplication.');
+      console.log('PASS: resource navigation, swipe removal with real receipts, failure retention, exact versions, current-selection cleanup and no settings duplication.');
       return;
     }
     if(process.argv.includes('--ports')) {
@@ -989,11 +1195,15 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: right-input/left-output routing, directed arrows, role-based reconnection and saved/reopened event sides and arbitrary perimeter anchors.');
       return;
     }
-    if(process.argv.includes('--editing')) {
+    if(process.argv.includes('--editing') || process.argv.includes('--editor-placement')) {
       const directory=process.env.SCREENSHOT_DIR;
       if(directory)fs.mkdirSync(directory,{recursive:true});
       const closeEditor=async()=>{
-        const point=await page.$eval('.behavior-board__focus-backdrop',node=>{const r=node.getBoundingClientRect();return {x:r.left+3,y:r.top+3};});
+        const point=await page.$eval('.behavior-board__focus-backdrop',node=>{
+          const r=node.getBoundingClientRect(),p=document.querySelector('.behavior-board__focus-content').getBoundingClientRect();
+          return [{x:r.left+3,y:r.top+3},{x:r.right-3,y:r.top+3},{x:r.left+3,y:r.bottom-3},{x:r.right-3,y:r.bottom-3}]
+            .find(point=>point.x<p.left || point.x>p.right || point.y<p.top || point.y>p.bottom);
+        });
         await page.mouse.click(point.x,point.y);
         await page.waitForFunction(()=>!document.querySelector('.behavior-board__focus-layer'));
       };
@@ -1001,7 +1211,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         view:document.querySelector('.behavior-board__world').style.transform,
         nodes:[...document.querySelectorAll('[data-behavior-node]')].map(node=>[node.dataset.behaviorNode,node.style.left,node.style.top]),
         edges:[...document.querySelectorAll('[data-behavior-edge]')].map(node=>[node.dataset.behaviorEdge,node.style.left,node.style.top])}));
-      for(const [width,height] of [[1440,1000],[390,844]]) {
+      for(const [width,height] of [[1440,1000],[390,844],...(process.argv.includes('--editor-placement')?[[1024,600],[700,360]]:[])]) {
         await page.setViewport({width,height});
         await page.click('[aria-label="适应完整状态机"]');
         const id=await page.evaluate(()=>BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog).edges
@@ -1010,18 +1220,28 @@ const html = fs.readFileSync('app/index.html','utf8');
         const before=await snapshot();
         await page.$eval(label,node=>node.click());
         await page.waitForSelector(editor,{visible:true});
-        await page.waitForFunction(()=>{const c=document.querySelector('.behavior-board__canvas').getBoundingClientRect(),r=document.querySelector('.behavior-board__focus-content').getBoundingClientRect();
+        await page.waitForFunction(()=>{const r=document.querySelector('.behavior-board__focus-content').getBoundingClientRect();
+          const c=document.querySelector('.workbench-modal-portal .behavior-board__focus-content')?{left:0,top:0,right:innerWidth,bottom:innerHeight}:document.querySelector('.behavior-board__canvas').getBoundingClientRect();
           return r.left>=c.left && r.top>=c.top && r.right<=c.right+1 && r.bottom<=c.bottom+1;});
         const geometry=await page.evaluate(id=>{
-          const canvas=document.querySelector('.behavior-board__canvas').getBoundingClientRect(),label=document.querySelector(`[data-behavior-edge="${id}"]`).getBoundingClientRect();
-          const card=document.querySelector('.behavior-board__focus-content').getBoundingClientRect(),mask=getComputedStyle(document.querySelector('.behavior-board__focus-backdrop'));
-          const x=Math.max(canvas.left+12,Math.min(label.left,canvas.right-card.width-12)),y=Math.max(canvas.top+12,Math.min(label.top,canvas.bottom-card.height-12));
-          return {distance:Math.hypot(card.left-x,card.top-y),blur:mask.backdropFilter,background:mask.backgroundColor};
+          const label=document.querySelector(`[data-behavior-edge="${id}"]`).getBoundingClientRect();
+          const element=document.querySelector('.behavior-board__focus-content'),card=element.getBoundingClientRect();
+          const mask=getComputedStyle(document.querySelector('.behavior-board__focus-backdrop'));
+          const gap=Math.max(card.left-label.right,label.left-card.right,card.top-label.bottom,label.top-card.bottom);
+          return {gap,placement:element.dataset.placement,top:card.top,bottom:card.bottom,height:card.height,
+            blur:mask.backdropFilter,background:mask.backgroundColor};
         },id);
-        assert(geometry.distance<2,'The complete card expands at its label, with only viewport clamping');
-        assert.equal(geometry.blur,'blur(0.6px)');
-        const alpha=Number(geometry.background.match(/, ([\d.]+)\)$/)?.[1]);
-        assert(alpha>=.3 && alpha<=.4,'The dimmed background remains visible but distinct');
+        assert(geometry.gap>=11,'The editor leaves the original transition label visible with a gap');
+        if(width<=700){
+          assert(geometry.placement==='top'?geometry.top<2:Math.abs(geometry.bottom-height)<2,'The mobile sheet chooses a viewport edge clear of its label');
+          assert(geometry.height<=height*.83+2,'The mobile editor leaves room above or below the sheet');
+        }
+        assert.equal(geometry.blur,'none','Canvas labels remain sharp while editing');
+        assert.equal(geometry.background,'rgba(0, 0, 0, 0)','The canvas remains readable behind the contextual editor');
+        if(await page.$('.behavior-board__focus-content[data-constrained="true"]')){
+          await page.$eval('.behavior-board__focus-content',node=>{node.scrollTop=node.scrollHeight;});
+          assert(await page.$eval('.behavior-board__focus-content',node=>{const p=node.getBoundingClientRect(),f=node.querySelector('footer').getBoundingClientRect();return f.top>=p.top && f.bottom<=p.bottom+1;}),'A short viewport still permits reaching the action bar by scrolling');
+        }
         assert.equal(await page.$('.behavior-collapse'),null,'There is no redundant collapse button');
         assert.deepEqual(await snapshot(),before,'Opening a card does not change the graph or camera');
         if(directory)await page.screenshot({path:path.join(directory,`event-editor-${width}.png`)});
@@ -1030,6 +1250,12 @@ const html = fs.readFileSync('app/index.html','utf8');
         await page.$eval(label,node=>node.click());
         await page.keyboard.press('Escape');
         await page.waitForFunction(()=>!document.querySelector('.behavior-board__focus-layer'));
+      }
+      if(process.argv.includes('--editor-placement')){
+        assert.equal(await page.evaluate(()=>__writes.length),0,'Repositioning and dismissing the editor cannot save or dispatch');
+        assert.deepEqual(errors,[]);
+        console.log('PASS: desktop/mobile editors avoid their transition labels, stay in bounds, keep the canvas sharp, preserve the camera and dismiss with outside click/Escape.');
+        return;
       }
       await page.setViewport({width:1440,height:1000});
       const id=await page.evaluate(()=>BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog).edges
@@ -1040,10 +1266,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true',
         'Viewing a base action does not navigate to a new behavior');
       assert.equal(await page.$('.behavior-name,.behavior-propose,[data-teaching-library-draft]'),null,
-        'Ordinary base edits do not enter teaching save or naming');
+        'Opening an unchanged base transition does not create a separate teaching');
       assert.deepEqual(await snapshot(),before,'Opening the base action preserves the entire diagram');
-      assert.equal(await page.$('.behavior-shelf'),null,'Native controls do not expose an authoring shelf');
-      assert.equal(await page.$(`${editor} .behavior-add-step`),null,'Native controls cannot append behavior steps');
+      assert(await page.$('.behavior-shelf'),'Inspecting native controls retains the Card-derived capability shelf');
       assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true');
       assert.equal(await page.$('.behavior-name,.behavior-propose,[data-teaching-library-draft]'),null);
       await closeEditor();
@@ -1055,15 +1280,15 @@ const html = fs.readFileSync('app/index.html','utf8');
       await closeEditor();
       if(await page.$('[aria-label="展开编排资源"]'))await page.click('[aria-label="展开编排资源"]');
       await page.click('[aria-label="新建行为"]');
-      assert.equal(await page.$('.teaching-navigation-confirm'),null,'Local base edits do not produce an unsaved-teaching navigation prompt');
+      assert.equal(await page.$('.teaching-navigation-confirm'),null,'Viewing unchanged base transitions does not produce an unsaved-teaching navigation prompt');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===0);
       assert.equal(await page.$$eval('.behavior-board__footer button',buttons=>buttons.some(button=>button.textContent==='恢复草案')),false,
-        'Temporary base edits never become a restorable teaching draft');
+        'An unchanged base transition is not an independent restorable teaching draft');
       await page.click('.teaching-library__base');
       await page.click('.teaching-navigation-confirm button:last-child');
       await page.waitForSelector(label);
-      assert.equal(await page.$eval(label,node=>node.dataset.stepCount),'1','Returning to the base view restores the native capability projection');
-      assert.equal(await page.evaluate(()=>__writes.length),0,'Leaving a temporary base edit never saves it');
+      assert.equal(await page.$eval(label,node=>node.dataset.stepCount),'1','Returning to the unchanged base view keeps its declared topology');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Leaving an unchanged base transition never saves it');
       // Saved teachings still update their original identity and revision.
       await page.evaluate(()=>{
         const {catalog}=__fixtures.go2;
@@ -1086,7 +1311,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(update.operation,'update');assert.equal(update.teaching_id,'existing');assert.equal(update.expected_revision,3);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false);
       assert.deepEqual(errors,[]);
-      console.log('PASS: anchored desktop/mobile controls, readable dimming, blank/Escape dismissal, protected native definitions, and independent saved-behavior updates.');
+      console.log('PASS: desktop/mobile controls avoid labels, keep the canvas clear, support blank/Escape dismissal, protect native definitions and update independent saved behaviors.');
       return;
     }
     if(process.argv.includes('--control')) {

@@ -395,6 +395,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     try {
       const data = await apiClient.request(`/api/devices/${encodeURIComponent(unitId)}/training`);
       if (!current(token) || sequence !== snapshotRequest.current) return;
+      if(snapshotValue.current?.cursor!=null && data.cursor<snapshotValue.current.cursor)return;
       snapshotValue.current = data; setSnapshot(data);
       setCatalogs(previous=>({...previous,[unitId]:data.catalog}));
       setReadErrors(previous => ({...previous,snapshot:''})); return data;
@@ -482,6 +483,26 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     };
     snapshotValue.current=apply(snapshotValue.current);setSnapshot(apply);
     setAllRecords(previous=>[...previous.filter(item=>item.unit_id!==unit || !replacements.has(item.teaching_id)),...receipt.behaviors]);
+  };
+  const receiptGeneration=generation.current;
+  const acceptReceipt=receipt=>{
+    if(!current(receiptGeneration))return false;
+    if(receipt?.saved!==true || receipt.executed!==false)return false;
+    const behaviors=[...(receipt.behaviors || []),...(receipt.behavior?[receipt.behavior]:[]),
+      ...(receipt.removed_behavior?[receipt.removed_behavior]:[])];
+    const policies=[...(receipt.removed_policies || []),...(receipt.policies || [])];
+    if([...behaviors,...policies].some(row=>row.unit_id!==unitId || !Number.isInteger(row.revision)))return false;
+    if(snapshotValue.current?.cursor!=null && receipt.cursor<snapshotValue.current.cursor)return false;
+    const records=snapshotValue.current?.behaviors || snapshotValue.current?.records || [];
+    const currentPolicies=snapshotValue.current?.policies || [];
+    invalidateReads();
+    applyReceipt({behaviors:behaviors.filter(row=>(records.find(item=>item.teaching_id===row.teaching_id)?.revision || 0)<=row.revision),
+      policies:policies.filter(row=>(currentPolicies.find(item=>item.policy_id===row.policy_id)?.revision || 0)<=row.revision)},unitId);
+    if(Number.isInteger(receipt.cursor)){
+      const advance=previous=>previous?{...previous,cursor:receipt.cursor}:previous;
+      snapshotValue.current=advance(snapshotValue.current);setSnapshot(advance);
+    }
+    return true;
   };
   const act = async (selected, action) => {
     const target = selected || proposal;
@@ -756,7 +777,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     return saved;
   };
   return {catalog:snapshot?.catalog, records:snapshot?.behaviors || snapshot?.records || [], policies:snapshot?.policies || [], allRecords,
-    catalogs,saveParameters,saveDraft,
+    catalogs,saveParameters,saveDraft,acceptReceipt,
     proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};
 }

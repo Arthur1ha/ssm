@@ -1,31 +1,91 @@
+/* A horizontal gesture only reveals deletion; the original API still owns removal. */
+function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,deleteProps={},children,relations,...rowProps}) {
+  const [open,setOpen]=React.useState(false),[offset,setOffset]=React.useState(null);
+  const gesture=React.useRef(null),suppressUntil=React.useRef(0),root=React.useRef(null);
+  const width=64;
+  const reset=()=>{gesture.current=null;setOffset(null);};
+  const close=()=>{setOpen(false);reset();};
+  React.useEffect(()=>{
+    if(!canEdit)close();
+  },[canEdit]);
+  React.useEffect(()=>{
+    if(!open)return;
+    const dismiss=event=>{if(!root.current?.contains(event.target))close();};
+    document.addEventListener('pointerdown',dismiss);
+    return()=>document.removeEventListener('pointerdown',dismiss);
+  },[open]);
+  const finish=event=>{
+    const start=gesture.current;
+    if(!start || start.pointerId!==event.pointerId)return;
+    if(start.drag){
+      setOpen(Math.max(-width,Math.min(0,start.start+event.clientX-start.x))<-26);
+      suppressUntil.current=performance.now()+400;
+    }
+    reset();
+    if(event.currentTarget.hasPointerCapture?.(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  return <div {...rowProps} ref={root} className={'teaching-library__row'+(open?' is-open':'')} aria-busy={busy}>
+    <div className="teaching-library__swipe" style={{touchAction:canEdit?'pan-y':undefined}}
+      onPointerDown={event=>{
+        if(!canEdit || busy || !event.isPrimary || event.button!==0 || event.target.closest('.teaching-library__delete'))return;
+        suppressUntil.current=0;
+        gesture.current={pointerId:event.pointerId,x:event.clientX,y:event.clientY,start:open?-width:0,drag:false};
+      }}
+      onPointerMove={event=>{
+        const start=gesture.current;
+        if(!start || start.pointerId!==event.pointerId)return;
+        const dx=event.clientX-start.x,dy=event.clientY-start.y;
+        if(!start.drag && Math.abs(dy)>8 && Math.abs(dy)>Math.abs(dx)){reset();return;}
+        if(!start.drag && Math.abs(dx)>8 && Math.abs(dx)>Math.abs(dy)*1.3){
+          start.drag=true;event.currentTarget.setPointerCapture?.(event.pointerId);
+        }
+        if(start.drag){event.preventDefault();setOffset(Math.max(-width,Math.min(0,start.start+dx)));}
+      }}
+      onPointerUp={finish} onPointerCancel={reset}
+      onLostPointerCapture={event=>{if(event.target===event.currentTarget)reset();}}
+      onDragStart={event=>event.preventDefault()}
+      onWheel={event=>{if(canEdit && !busy && Math.abs(event.deltaX)>Math.abs(event.deltaY) && Math.abs(event.deltaX)>3)setOpen(event.deltaX>0);}}
+      onKeyDown={event=>{
+        if(!canEdit || busy)return;
+        if(event.key==='ArrowLeft' || event.key==='Delete'){event.preventDefault();setOpen(true);}
+        if(event.key==='ArrowRight' || event.key==='Escape'){
+          event.preventDefault();event.stopPropagation();close();
+          root.current?.querySelector('.teaching-library__entry')?.focus();
+        }
+      }}
+      onClickCapture={event=>{
+        if(event.target.closest('.teaching-library__delete'))return;
+        if(performance.now()<suppressUntil.current){event.preventDefault();event.stopPropagation();return;}
+        if(open){event.preventDefault();event.stopPropagation();close();}
+      }}>
+      <div className="teaching-library__swipe-front" style={{transform:'translateX('+(offset ?? (open?-width:0))+'px)',transition:offset===null?undefined:'none'}}>
+        {children}
+      </div>
+      {canEdit && <button {...deleteProps} type="button" className="teaching-library__delete"
+        aria-label={'删除'+(kind==='board'?'白板':'行为')+'：'+label} aria-hidden={!(open || offset<0)} tabIndex={open?0:-1}
+        disabled={busy} onClick={onRemove}>删除</button>}
+    </div>
+    {relations}
+  </div>;
+}
+window.TeachingLibrarySwipeRow=TeachingLibrarySwipeRow;
+
 /* The rail exposes device definitions, complete workboards and shared behaviors. */
-function TeachingLibrary({training,policies,workboards,canEdit=false,target,responseSelection,activeView='behavior',draftName,onNavigate,onRemove,onRename,onRemoveDraft}) {
+function TeachingLibrary({training,policies,workboards,canEdit=false,target,responseSelection,activeView='behavior',draftName,onNavigate,onRemove,onRemoveDraft}) {
   const [expanded,setExpanded]=React.useState(true);
-  const [menu,setMenu]=React.useState(null);
-  const [menuPosition,setMenuPosition]=React.useState({left:0,top:0});
-  const [renaming,setRenaming]=React.useState(null);
-  const [name,setName]=React.useState('');
   const [removing,setRemoving]=React.useState(null);
   const [removeError,setRemoveError]=React.useState('');
-  const root=React.useRef(null),menuRef=React.useRef(null),renameActive=React.useRef(null),pending=React.useRef(false);
+  const pending=React.useRef(false);
   const contentId=React.useId();
   const responseActive=activeView==='response';
   const responses=(policies?.policies || []).filter(item=>item.desired_status!=='removed');
   const boards=workboards?.boards || [];
-  const assigned=new Set(boards.flatMap(board=>board.policy_ids));
+  const assigned=new Set([...boards,...(workboards?.controlBoards || [])].flatMap(board=>board.policy_ids));
   const projected=workboards?.loaded?responses.filter(policy=>!assigned.has(policy.policy_id)):[];
   const policyNavigation=id=>{
     const board=boards.find(board=>board.policy_ids.includes(id));
     return board?{kind:'board',id:board.board_id,policyId:id}:{kind:'board',policyId:id,projection:true};
   };
-  React.useEffect(()=>{
-    if(!menu)return;
-    const close=event=>{if(!root.current?.contains(event.target) && !menuRef.current?.contains(event.target))setMenu(null);};
-    const hide=()=>setMenu(null);
-    document.addEventListener('pointerdown',close);
-    window.addEventListener('resize',hide);window.addEventListener('scroll',hide,true);
-    return()=>{document.removeEventListener('pointerdown',close);window.removeEventListener('resize',hide);window.removeEventListener('scroll',hide,true);};
-  },[menu]);
   const removeEntry=async(entry,navigation)=>{
     if(!canEdit || pending.current)return;
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft';
@@ -33,7 +93,6 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     try{
       const result=entry.teaching_id?await (onRemove || training.remove)(entry):await onRemoveDraft?.(navigation);
       if(result===false)throw new Error('删除失败，请重试');
-      setMenu(null);setRenaming(null);
     }catch(error){setRemoveError(error.message || '删除失败，请重试');}
     finally{pending.current=false;setRemoving(null);}
   };
@@ -44,7 +103,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
   const proposals=(bundle?.behaviors || []).filter(item=>item.operation!=='remove' && !item.board_id)
     .map(item=>trainingProposalBehavior(bundle,(item.after || item.before).teaching_id));
   const newProposals=proposals.filter(item=>!records.some(record=>record.teaching_id===item.teaching_id));
-  const navigate=navigation=>{setMenu(null);setRemoveError('');onNavigate(navigation);};
+  const navigate=navigation=>{setRemoveError('');onNavigate(navigation);};
   const behaviorNavigation=id=>{
     const proposal=proposals.find(item=>item.teaching_id===id);
     return proposal?{kind:'proposal',id:proposal.proposal_id,behaviorId:id}:{kind:'record',id};
@@ -63,64 +122,37 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
       for(const candidate of policy.definition?.candidates || [])visit(candidate.teaching_id);
     return found;
   };
-  const toggleMenu=(event,key)=>{
-    const rect=event.currentTarget.getBoundingClientRect();
-    setMenuPosition({left:Math.max(6,Math.min(rect.right+6,window.innerWidth-196)),top:Math.max(6,Math.min(rect.top,window.innerHeight-150))});
-    setMenu(menu===key?null:key);setRenaming(null);setRemoveError('');
-  };
   const renderEntry=(entry,navigation,{selected=false,draft=false}={})=>{
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft',label=entry.name || '新的行为';
-    const finishRename=()=>{
-      if(renameActive.current!==key)return;
-      renameActive.current=null;const next=name.trim();
-      if(next && next!==label)onRename?.(navigation,next);setRenaming(null);
-    };
-    return <div key={key} className="teaching-library__row" data-teaching-library-row={key}
-      aria-busy={removing===key} onKeyDown={event=>{if(event.key==='Escape'){setMenu(null);setRenaming(null);}}}>
-      {renaming===key?<input autoFocus className="teaching-library__entry teaching-library__rename" aria-label="教导名称"
-        value={name} maxLength={120} onFocus={event=>event.target.select()} onChange={event=>setName(event.target.value)}
-        onBlur={finishRename} onKeyDown={event=>{
-          if(event.key==='Enter'){event.preventDefault();finishRename();}
-          if(event.key==='Escape'){event.preventDefault();event.stopPropagation();renameActive.current=null;setRenaming(null);}
-        }}/>:<button type="button" className={'teaching-library__entry'+(selected?' is-selected':'')}
+    return <TeachingLibrarySwipeRow key={key} data-teaching-library-row={key} label={label} kind="behavior"
+      canEdit={canEdit} busy={!!removing} deleteProps={{'data-teaching-delete':key}}
+      onRemove={()=>removeEntry(entry,navigation)}>
+      <button type="button" className={'teaching-library__entry'+(selected?' is-selected':'')}
         data-teaching-library-item={draft?undefined:key} data-teaching-library-draft={draft?'true':undefined}
-      aria-label={'打开行为：'+label} aria-pressed={selected} title={label} disabled={removing===key}
+        aria-label={'打开行为：'+label} aria-pressed={selected} title={label} disabled={removing===key}
+        aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
         onClick={()=>navigate(draft?{...navigation,resume:true}:navigation)}><span>{label}</span>
-        {entry.desired_status==='disabled' && <small>已停用</small>}</button>}
-      {canEdit && <button type="button" className="teaching-library__more" aria-label={'管理教导：'+label}
-        aria-haspopup="menu" aria-expanded={menu===key} disabled={!!removing}
-        onClick={event=>toggleMenu(event,key)}>…</button>}
-      {menu===key && canEdit && ReactDOM.createPortal(<div ref={menuRef} className="teaching-library__menu" style={menuPosition} role="menu" aria-label={label+'的操作'}
-        onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
-        <button type="button" role="menuitem" onClick={()=>{renameActive.current=key;setRenaming(key);setName(label);setMenu(null);}}>重命名</button>
-        <button type="button" role="menuitem" className="teaching-library__delete" data-teaching-delete={key}
-          aria-label={'删除教导：'+label} onClick={()=>removeEntry(entry,navigation)}>删除</button>
-      </div>,document.body)}
-    </div>;
+        {entry.desired_status==='disabled' && <small>已停用</small>}</button>
+    </TeachingLibrarySwipeRow>;
   };
   const renderBoard=(board,navigation,selected,projection=false)=>{
     const key=board.board_id || 'policy:'+navigation.policyId;
     const references=boardBehaviors(board);
-    return <div key={key} className="teaching-library__row" data-workboard-library-row={key}>
+    const relations=references.length>0?<div className="teaching-library__relations" aria-label={board.name+'引用的行为'}>
+      {references.map(record=><button type="button" key={record.teaching_id} className="teaching-library__relation"
+        data-workboard-behavior-link={record.teaching_id} aria-label={'打开行为：'+record.name}
+        onClick={()=>navigate(behaviorNavigation(record.teaching_id))}>{record.name}</button>)}
+    </div>:null;
+    return <TeachingLibrarySwipeRow key={key} data-workboard-library-row={key} label={board.name} kind="board"
+      canEdit={canEdit} busy={!!removing} deleteProps={{'data-workboard-delete':key}} relations={relations}
+      onRemove={()=>navigate({...navigation,action:'delete'})}>
       <button type="button" data-workboard-library-item={key} data-workboard-policy-projection={projection?navigation.policyId:undefined}
         className={'teaching-library__entry'+(selected?' is-selected':'')}
-        aria-label={'打开白板：'+board.name} aria-pressed={selected}
+        aria-label={'打开白板：'+board.name} aria-pressed={selected} aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
         onClick={()=>navigate(navigation)}><span>{board.name}</span></button>
-      {canEdit && <button type="button" className="teaching-library__more" aria-label={'管理白板：'+board.name}
-        aria-haspopup="menu" aria-expanded={menu===key} onClick={event=>toggleMenu(event,key)}>…</button>}
-      {references.length>0 && <div className="teaching-library__relations" aria-label={board.name+'引用的行为'}>
-        {references.map(record=><button type="button" key={record.teaching_id} className="teaching-library__relation"
-          data-workboard-behavior-link={record.teaching_id} aria-label={'打开行为：'+record.name}
-          onClick={()=>navigate(behaviorNavigation(record.teaching_id))}>{record.name}</button>)}
-      </div>}
-      {menu===key && canEdit && ReactDOM.createPortal(<div ref={menuRef} className="teaching-library__menu" style={menuPosition} role="menu" aria-label={board.name+'的操作'}
-        onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
-        <button type="button" role="menuitem" className="teaching-library__delete" data-workboard-delete={key}
-          onClick={()=>navigate({...navigation,action:'delete'})}>删除</button>
-      </div>,document.body)}
-    </div>;
+    </TeachingLibrarySwipeRow>;
   };
-  return <nav ref={root} className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="编排资源">
+  return <nav className={'teaching-library'+(expanded?' is-expanded':' is-collapsed')} aria-label="编排资源">
     <button type="button" className="teaching-library__toggle" aria-label={expanded?'收起编排资源':'展开编排资源'}
       aria-expanded={expanded} aria-controls={contentId} title={expanded?'收起编排资源':'展开编排资源'}
       onClick={()=>setExpanded(value=>!value)}>
