@@ -176,23 +176,6 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
       if(owner.current===token)onBoardRemoved?.(board);
     }catch(error){if(owner.current===token)setError(apiErrorText(error,'白板未删除。'));}
   };
-  const transitionStatus=({item,graph})=>{
-    const trigger=item.external_trigger || item.definition?.trigger;if(!trigger)return null;
-    const allowed=[graph.entry,...(graph.entries || [])].includes(item.source);
-    if(!allowed)return '等待新事件';
-    const key=B.decisionKey(item.source,trigger),entry=authoredEntries.find(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key);
-    return entry?.desired_status==='disabled'?'自动启动已暂停':'自动启动入口';
-  };
-  const transitionInspector=context=>{
-    const label=transitionStatus(context);if(!label)return null;
-    const waiting=label==='等待新事件';
-    return <div className="statechart-entry-settings" data-entry-status={waiting?'waiting':label==='自动启动已暂停'?'paused':'enabled'}>
-      <span>{label}</span>
-      <small>{waiting?'流程走到这里后，等待新的事件再继续。':label==='自动启动已暂停'
-        ?'此入口不会自动开启流程；可在白板顶部恢复自动响应。'
-        :'事件发生时，从这里启动流程。'}</small>
-    </div>;
-  };
   const parent=currentRoot();
   const rootIssues=projectionIssues.length?projectionIssues:rootDraft?.issues || [];
   return <section className="response-workspace response-workspace--canvas statechart-workspace" aria-label="智能编排白板" data-workboard-id={board?.board_id || (selection.projection?'policy:'+selection.policy_id:'draft')}>
@@ -220,8 +203,6 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
               </>}
               {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存白板" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
             </div></>,
-          transitionInspector:childMode?null:transitionInspector,
-          transitionStatus:childMode?null:transitionStatus,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} catalog={catalog} records={records}
             path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,

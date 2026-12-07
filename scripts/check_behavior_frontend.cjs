@@ -48,6 +48,16 @@ const html = fs.readFileSync('app/index.html','utf8');
         y:side==='top'?r.top+1:side==='bottom'?r.bottom-1:r.top+r.height*ratio};
     },{side,ratio});
     const clickStateBoundary=async(id,side,ratio)=>{const p=await stateBoundaryPoint(id,side,ratio);await page.mouse.click(p.x,p.y);};
+    const openDecisionForSource=async source=>{
+      if(await page.$('[data-behavior-focus-edge],[data-behavior-focus-decision]'))await page.keyboard.press('Escape');
+      await page.waitForFunction(()=>!document.querySelector('[data-behavior-focus-edge],[data-behavior-focus-decision]'));
+      await page.$$eval('[data-behavior-decision]',(nodes,source)=>{
+        const matches=nodes.filter(node=>node.dataset.behaviorDecision.startsWith(source+':'));
+        if(matches.length!==1)throw new Error('Expected one visible decision for '+source);
+        matches[0].click();
+      },source);
+      await page.waitForSelector('[data-behavior-focus-decision]',{visible:true});
+    };
     const openBaseAction=async(key,action,source)=>{
       const id=await page.evaluate(({key,action,source})=>{
         const {card,catalog}=__fixtures[key],graph=BehaviorDraft.baseGraph(card,catalog);
@@ -293,9 +303,19 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.equal(await page.$eval('.behavior-board__heading .workspace-title--readonly',node=>node.textContent),'基础状态机');
     assert.equal(await page.$('.behavior-board__context,[aria-label="撤销修改"]'),null);
     assert.equal(await page.evaluate(()=>__writes.length),0,'Entering the editor must not dispatch or save anything');
+    const previousCapabilityTab=await page.$eval('[data-capability-tab][aria-selected="true"]',node=>node.dataset.capabilityTab);
+    await page.click('[data-capability-tab="events"]');
+    await page.waitForSelector('.behavior-shelf [data-behavior-capability="manual"]',{visible:true});
+    assert.equal(await page.$eval('.behavior-shelf [data-behavior-capability="manual"] .behavior-capability__label',node=>node.textContent),'用户请求',
+      'User requests remain available in the device capability shelf');
+    await page.click(`[data-capability-tab="${previousCapabilityTab}"]`);
     assert.equal(await page.$('.behavior-transition--observation,[data-behavior-observation]'),null,
       'Device feedback must not appear as an authoring card');
     assert.equal(await page.$('.behavior-optional'),null,'All editable parameters are directly visible');
+    const nativeCompactStyle=await page.$eval('[data-behavior-edge].behavior-transition--compact:not(.is-selected)',node=>{
+      const style=getComputedStyle(node);
+      return Object.fromEntries(['height','minHeight','borderRadius','borderTopWidth','paddingTop','paddingBottom'].map(key=>[key,style[key]]));
+    });
     assert.equal(await page.$eval('.teaching-library__toggle',node=>node.getAttribute('aria-expanded')),'true');
     assert.equal(await page.$('.device-overview__stop'),null,'The retired custom stop button is absent');
     assert.equal(await page.$$eval('[data-direct-control]',nodes=>nodes.some(node=>node.textContent.includes('紧急制停'))),false,
@@ -360,6 +380,17 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$(`${canvas} .response-eyebrow,${canvas} .statechart-save-first`),null);
       assert.equal(await page.$(`${canvas} [data-response-candidate]`),null,'Statechart branches are transitions and composite regions rather than candidate cards');
       assert.equal(await page.$(`${canvas} [data-response-node="event"]`),null,'Triggers are attached to state transitions');
+      const boardTransitions=await page.$$eval(`${canvas} [data-behavior-edge].behavior-transition--compact`,nodes=>nodes.map(node=>{
+        const style=getComputedStyle(node);
+        return {style:Object.fromEntries(['height','minHeight','borderRadius','borderTopWidth','paddingTop','paddingBottom'].map(key=>[key,style[key]])),
+          text:node.textContent,extra:!!node.querySelector('.behavior-entry-status,.behavior-flow-marker,.behavior-branch-condition')};
+      }));
+      assert.equal(boardTransitions.length,2);
+      for(const card of boardTransitions){
+        assert.deepEqual(card.style,nativeCompactStyle,'Whiteboard transitions use the native compact card dimensions and border treatment');
+        assert.equal(card.extra,false,'Whiteboard transitions do not stack entry, completion or branch explanation rows');
+        assert(!card.text.includes('自动启动入口') && !card.text.includes('行为：'),'Whiteboard labels omit internal entry wording and redundant prefixes');
+      }
       assert.equal(await page.evaluate(()=>__writes.length),0,'Opening an existing statechart never executes or rewrites it');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-board[aria-busy="true"]'));
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
@@ -376,7 +407,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await rename('白板名称','主人互动');
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [aria-label="保存白板"]'));
       await page.setViewport({width:1440,height:1000});
-      await page.$eval(`${canvas} [data-behavior-call="wave"] button`,node=>node.click());
+      await page.$eval(`${canvas} button[data-behavior-call="wave"],${canvas} [data-behavior-call="wave"] button`,node=>node.click());
       await page.waitForSelector(`${canvas} [data-statechart-composite="wave"]`);
       assert((await page.$$(`${canvas} [data-parent-state]`)).length>=3,
         'Expanding a shared child retains its outer states and connections in the same canvas');
@@ -396,22 +427,40 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click(`${canvas} .workspace-heading-path button`);
       await page.waitForSelector(`${canvas} [aria-label="白板名称"]`);
       await page.$eval(`${canvas} [data-behavior-decision]`,node=>node.click());
-      const focus=`${canvas} [data-behavior-focus-edge]`;
-      await page.waitForSelector(`${focus} [aria-label="响应决策"]`,{visible:true});
-      assert.equal(await page.$(`${focus} .behavior-transition-options`),null,'Response decisions are exposed directly');
-      await page.waitForSelector(`${focus} [aria-label="候选响应"]`,{visible:true});
-      assert.equal((await page.$$(`${focus} [data-behavior-branch]`)).length,2);
-      await page.$eval(`${focus} [data-behavior-branch="transition_0_1_0"]`,node=>node.click());
-      await page.waitForSelector(`${canvas} [data-behavior-focus-edge="transition_0_1_0"]`);
+      // Editors may attach to the viewport when the canvas is short.
+      const focus='[data-behavior-focus-edge]';
+      const decision='[data-behavior-focus-decision]';
+      await page.waitForSelector(`${decision} [aria-label="响应决策"]`,{visible:true});
+      assert.equal(await page.$(focus),null,'Selecting a decision never opens its first candidate');
+      assert.equal(await page.$(`${decision} .behavior-execution`),null,'Shared decisions do not edit candidate actions');
+      assert.equal((await page.$$(`${decision} [data-behavior-branch]`)).length,2);
+      const oldDecision=await page.$eval(decision,node=>node.dataset.behaviorFocusDecision);
+      const decisionSource=oldDecision.slice(0,oldDecision.indexOf(':'));
+      await page.select(`${decision} [aria-label="触发事件"]`,'sensor.sound_detected');
+      await page.waitForFunction(old=>document.querySelector('[data-behavior-focus-decision]')?.dataset.behaviorFocusDecision!==old,{},oldDecision);
+      assert.equal((await page.$$(`${decision} [data-behavior-branch]`)).length,2,'Changing a shared trigger retains the whole candidate group');
+      assert.equal((await page.$$(`${canvas} [data-behavior-decision][data-decision-selected="true"]`)).length,1,
+        'The decision remains selected after its trigger changes its group key');
+      await page.select(`${decision} [aria-label="触发事件"]`,'group:vision');
+      await page.$eval(`${decision} [data-behavior-branch="transition_0_1_0"]`,node=>node.click());
+      await page.waitForSelector('[data-behavior-focus-edge="transition_0_1_0"]');
+      assert.equal(await page.$(`${focus} [aria-label="触发事件"]`),null,'A candidate cannot edit the shared trigger');
+      assert.equal(await page.$(`${focus} [aria-label="响应决策"]`),null,'A candidate cannot edit shared selection settings');
+      assert.equal(await page.$eval('.workspace-transition-heading .behavior-execute',node=>node.disabled),true,'Referenced behavior tests retain parent execution ownership');
       const writesBeforeBranch=await page.evaluate(()=>__writes.length);
-      await page.click(`${focus} [aria-label="添加响应"]`);
+      assert.equal(await page.$(`${focus} [aria-label="编辑共享触发与决策"]`),null,'Execution cards provide no reverse navigation to decisions');
+      await openDecisionForSource(decisionSource);
+      await page.click(`${decision} [aria-label="添加响应"]`);
       await page.waitForSelector(`${focus} [aria-label="响应动作"]`);
-      assert.equal((await page.$$(`${focus} [data-behavior-branch]`)).length,3);
       const action=await page.$$eval(`${focus} [aria-label="响应动作"] option`,nodes=>nodes.find(node=>node.textContent==='挥手').value);
       await page.select(`${focus} [aria-label="响应动作"]`,action);
-      await page.waitForFunction(()=>document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge]')?.getAttribute('data-step-count')==='1');
-      await page.select(`${focus} [aria-label="响应决策"]`,'conditions');
-      await page.waitForFunction(()=>document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge] .response-conditions')?.textContent.includes('本响应的条件'));
+      await page.waitForFunction(()=>document.querySelector('[data-behavior-focus-edge]')?.getAttribute('data-step-count')==='1');
+      const newBranch=await page.$eval(focus,node=>node.dataset.behaviorFocusEdge);
+      await openDecisionForSource(decisionSource);
+      assert.equal((await page.$$(`${decision} [data-behavior-branch]`)).length,3);
+      await page.select(`${decision} [aria-label="响应决策"]`,'conditions');
+      await page.$eval(`${decision} [data-behavior-branch="${newBranch}"]`,node=>node.click());
+      await page.waitForFunction(()=>document.querySelector('[data-behavior-focus-edge] .response-conditions')?.textContent.includes('本响应的条件'));
       const addCondition=await page.$(`${focus} .response-conditions button`);await addCondition.click();
       await page.waitForSelector(`${focus} [aria-label="条件 1 的状态"]`);
       assert.equal(await page.evaluate(()=>__writes.length),writesBeforeBranch,'Branch editing never saves or executes physical actions');
@@ -420,14 +469,17 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector('.workbench-modal-portal [data-behavior-focus-edge]');
       const branchEditor=await page.$eval('.workbench-modal-portal [data-behavior-focus-edge]',node=>{const rect=node.getBoundingClientRect();return {left:rect.left,right:rect.right};});
       assert(branchEditor.left>=0 && branchEditor.right<=390,'Branch controls remain inside the mobile viewport');
-      const eventControl=await page.$eval('.workbench-modal-portal [aria-label="触发事件"]',node=>{const rect=node.getBoundingClientRect();return {left:rect.left,right:rect.right,fontSize:getComputedStyle(node).fontSize};});
-      assert(eventControl.left>=0 && eventControl.right<=390,'The optional event selector fits the mobile sheet');
-      assert.equal(eventControl.fontSize,'16px','Mobile event controls retain readable touch sizing');
+      assert.equal(await page.$('.workbench-modal-portal [aria-label="触发事件"]'),null,'Mobile candidates also keep shared events outside their editor');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-branch-editor-mobile.png')});
+      await openDecisionForSource(decisionSource);
+      const eventControl=await page.$eval('.workbench-modal-portal [aria-label="触发事件"]',node=>{const rect=node.getBoundingClientRect();return {left:rect.left,right:rect.right,fontSize:getComputedStyle(node).fontSize};});
+      assert(eventControl.left>=0 && eventControl.right<=390,'The shared event selector fits the mobile decision sheet');
+      assert.equal(eventControl.fontSize,'16px','Mobile event controls retain readable touch sizing');
+      if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-decision-editor-mobile.png')});
       await page.setViewport({width:1440,height:1000});
-      await page.waitForSelector(focus);
+      await page.waitForSelector(decision);
       await page.keyboard.press('Escape');
-      await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) [data-behavior-focus-edge]'));
+      await page.waitForFunction(()=>!document.querySelector('[data-behavior-focus-edge],[data-behavior-focus-decision]'));
       assert.equal((await page.$$(`${canvas} .behavior-transition--branch`)).length,3,'Every candidate remains visible as an actual canvas branch');
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-three-branches.png')});
       await page.focus('[data-workboard-library-item="policy:greeting"]');await page.keyboard.press('ArrowLeft');
@@ -589,14 +641,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       const source=await page.$eval(editor,node=>node.dataset.directControl);
       const shell=()=>page.$eval('.behavior-board__focus-content',node=>({
         heading:node.querySelector('header').className,
-        eyebrow:node.querySelector('.workspace-transition-heading__eyebrow')?.textContent,
+        eyebrow:!!node.querySelector('.workspace-transition-heading__eyebrow'),
         body:node.querySelector('.behavior-editor-body').className,
-        footer:node.querySelector('.behavior-editor-footer').className,
+        footer:!!node.querySelector('.behavior-editor-footer'),
         event:!!node.querySelector('[data-field="event"]'),action:!!node.querySelector('[data-field="action"]'),
-        play:!!node.querySelector('.behavior-execute'),
+        play:!!node.querySelector('header .behavior-execute'),
       }));
       const baseShell=await shell();
       assert(baseShell.event && baseShell.action && baseShell.play,'Base editing uses the same event/action card and play control');
+      assert.equal(baseShell.footer,false,'The editor has no redundant bottom action bar');
+      assert.equal(baseShell.eyebrow,false,'The heading shows only the state route');
       assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.value),'');
       assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.disabled),false,'Offline devices can author future events');
       assert.equal(await page.$('.behavior-compose-control'),null,'The original canvas does not redirect authoring to another board');
@@ -637,13 +691,13 @@ const html = fs.readFileSync('app/index.html','utf8');
         await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
         await page.waitForSelector(editor,{visible:true});
         const geometry=await page.$eval('.behavior-board__focus-content',node=>{
-          const panel=node.getBoundingClientRect(),header=node.querySelector('header').getBoundingClientRect(),footer=node.querySelector('footer').getBoundingClientRect();
-          return {overflow:node.scrollWidth>node.clientWidth+1,headerTop:header.top,footerBottom:footer.bottom,
+          const panel=node.getBoundingClientRect(),header=node.querySelector('header').getBoundingClientRect(),play=node.querySelector('header .behavior-execute').getBoundingClientRect();
+          return {overflow:node.scrollWidth>node.clientWidth+1,headerTop:header.top,playRight:play.right,playBottom:play.bottom,
             top:panel.top,bottom:panel.bottom,width:panel.width,viewport:innerWidth};
         });
         assert.equal(geometry.overflow,false,'The shared base editor has no horizontal overflow');
-        assert(geometry.width<=geometry.viewport && geometry.headerTop>=geometry.top-1 && geometry.footerBottom<=geometry.bottom+1,
-          'Desktop and mobile keep the shared header and action bar inside their editor');
+        assert(geometry.width<=geometry.viewport && geometry.headerTop>=geometry.top-1 && geometry.playBottom<=geometry.bottom+1 && geometry.playRight<=geometry.viewport,
+          'Desktop and mobile keep the route and test icon inside the compact header');
         if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
           await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`base-edit-${viewport.width}.png`)});}
       }
@@ -664,7 +718,8 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
       assert.equal(await page.$eval(`${editor} [data-field="event"]`,node=>node.value),'');
       await page.keyboard.press('Escape');
-      assert.equal(await page.$(`[data-behavior-edge="${id}"] .behavior-transition__event`),null,'No-event transitions omit their event label');
+      assert.equal(await page.$eval(`[data-behavior-edge="${id}"] .behavior-transition__event`,node=>node.textContent),'用户请求',
+        'Base controls explicitly show user requests when no automatic entry is configured');
       // Compare actual library and workboard cards with the same base editor shell.
       await page.evaluate(()=>{
         const {card,catalog}=__fixtures.lamp;
@@ -689,7 +744,11 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector('[data-workboard-id="board-compare"] [data-behavior-edge]');
       await page.$eval('[data-workboard-id="board-compare"] [data-behavior-edge]',node=>node.click());
       await page.waitForSelector('[data-workboard-id="board-compare"] [data-behavior-focus-edge]');
-      assert.deepEqual(await shell(),baseShell,'Workboards and base controls share the existing card structure');
+      assert.deepEqual(await shell(),{...baseShell,event:false},'Workboards share the editor shell while shared triggers stay in their decision editor');
+      assert.equal(await page.$('[data-workboard-id="board-compare"] [aria-label="编辑共享触发与决策"]'),null,
+        'A fixed candidate does not add reverse navigation inside its execution card');
+      assert(await page.$('[data-workboard-id="board-compare"] [data-behavior-decision]'),
+        'A fixed single candidate retains shared-trigger editing through its decision diamond');
       await page.keyboard.press('Escape');
       assert.deepEqual(await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/commands/'))),[],
         'Offline base editing, saving and reopening issue no device commands');
@@ -811,19 +870,66 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),3,'Repeated standing states retain independent node identities.');
       assert.equal(await page.$eval('[data-behavior-node="start"] [data-behavior-node-role]',node=>node.textContent),'起点');
       assert.equal(await page.$eval('[data-behavior-node="done"] [data-behavior-node-role]',node=>node.textContent),'结束');
+      assert.equal(await page.$$eval('[data-behavior-decision]',nodes=>nodes.length),2,
+        'Fixed single-candidate transitions retain their decision diamonds');
       await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
       const editor='[data-behavior-focus-edge="rise"]';
-      assert.equal(await page.$eval(`${editor} [data-field="gesture"]`,node=>node.value),'Closed_Fist');
-      assert.equal(await page.$$eval(`${editor} [aria-label="触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      await page.waitForSelector(editor,{visible:true});
+      const executionHeading=await page.$eval(`${editor} .behavior-execution-type`,node=>{
+        const plus=node.querySelector('button.behavior-add-step'),label=node.querySelector('.behavior-execution-label'),range=document.createRange();
+        if(label?.firstChild)range.selectNodeContents(label.firstChild);
+        const a=plus?.getBoundingClientRect(),b=label?.firstChild?range.getBoundingClientRect():null;
+        return {hasPlus:!!plus,sameRow:!!a && !!b && a.top<b.bottom && b.top<a.bottom,afterLabel:!!a && !!b && a.left>=b.right};
+      });
+      assert(executionHeading.hasPlus && executionHeading.sameRow && executionHeading.afterLabel,
+        'The add-action plus sits beside the execution label rather than on a separate row');
+      assert.equal(await page.$(`${editor} .behavior-sequence button.behavior-add-step`),null,'The action list has no redundant bottom plus row');
+      assert.equal(await page.$('.behavior-board__focus-content footer'),null,'Response cards have no bottom action bar');
+      assert.equal(await page.$(`${editor} .behavior-decision-membership`),null,'Execution cards omit decision summaries');
+      assert.equal(await page.$(`${editor} .behavior-flow-outcome`),null,'Execution cards omit completion controls');
+      assert.equal(await page.$('.workspace-transition-heading__eyebrow'),null,'Only the state route appears in the header');
+      assert.equal(await page.$eval('.workspace-transition-heading__route',node=>node.textContent),'坐下站立');
+      await page.click(`${editor} button.behavior-add-step`);
+      await page.waitForSelector(`${editor} [data-pending-step="rise"]`);
+      assert.equal(await page.$eval(`${editor} [data-field="pending_action"]`,node=>node.value),'',
+        'The plus creates an empty selectable action rather than silently choosing an action');
+      assert.equal(await page.$('[aria-label="保存状态机"]:not([disabled])'),null,'An unfinished action cannot be saved');
+      assert.equal(await page.$eval('.workspace-transition-heading .behavior-execute',node=>node.disabled),true,
+        'An unfinished action cannot be tested');
+      assert.equal(await page.$eval('[aria-label="启动完整行为"]',node=>node.disabled),true,'An unfinished action cannot start the graph');
+      await page.keyboard.press('Escape');
+      await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
+      await page.waitForSelector(`${editor} [data-pending-step="rise"]`);
+      await page.click(`${editor} [aria-label="移除待选动作"]`);
+      assert.equal(await page.$(`${editor} [data-pending-step]`),null,'A blank action can be removed without changing saved steps');
+      await page.click(`${editor} button.behavior-add-step`);
+      const appendedAction=await page.$$eval(`${editor} [data-field="pending_action"] option`,nodes=>nodes.find(node=>node.textContent==='挥手').value);
+      await page.select(`${editor} [data-field="pending_action"]`,appendedAction);
+      await page.waitForSelector(`${editor} [data-behavior-step="1"]`);
+      assert.equal(await page.$(`${editor} [data-pending-step]`),null,'Choosing the action replaces the blank with a real step');
+      assert.equal(await page.$eval(`${editor} [aria-label="第 2 步动作"]`,node=>node.selectedOptions[0].textContent),'挥手');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Adding and selecting an action only edits the draft');
+      assert.equal(await page.$(`${editor} [aria-label="触发事件"]`),null,'Internal candidates only display their shared trigger summary');
       assert.equal(await page.$(`${editor} .behavior-transition-options`),null,'No hidden advanced settings');
-      assert(await page.$eval(`${editor} [aria-label="响应决策"]`,node=>node.getBoundingClientRect().height)>0,'Response decisions are visible directly');
-      assert.deepEqual(await page.$$eval(`${editor} [aria-label="响应决策"] option`,nodes=>nodes.map(node=>node.value)),['fixed','conditions','agent']);
       assert.equal(await page.$(`${editor} [aria-label="动作完成方式"]`),null,'Completion follows visible graph markers');
-      await page.select(`${editor} [aria-label="触发事件"]`,'');
-      assert.equal(await page.$(`${editor} [data-field="gesture"]`),null,'None hides event parameters');
-      assert.equal(await page.$('[data-behavior-edge="rise"] .behavior-transition__event'),null,'None removes the canvas event label');
-      await page.select(`${editor} [aria-label="触发事件"]`,'vision.hand_gesture');
-      await page.select(`${editor} [data-field="gesture"]`,'Open_Palm');
+      await openDecisionForSource('seated');
+      const decision='[data-behavior-focus-decision]';
+      await page.waitForSelector(`${decision} [aria-label="触发事件"]`);
+      assert.equal(await page.$eval(`${decision} [data-field="gesture"]`,node=>node.value),'Closed_Fist');
+      assert.equal(await page.$$eval(`${decision} [aria-label="触发事件"] option`,nodes=>nodes.some(node=>node.value==='system.timer')),false);
+      assert.deepEqual(await page.$$eval(`${decision} [aria-label="响应决策"] option`,nodes=>nodes.map(node=>node.value)),['fixed','conditions','agent']);
+      await page.select(`${decision} [aria-label="触发事件"]`,'');
+      assert.equal(await page.$(`${decision} [data-field="gesture"]`),null,'Automatic continuation hides event parameters');
+      assert.equal(await page.$$eval('.behavior-decision-event',nodes=>nodes.filter(node=>node.textContent==='自动衔接').length),2,
+        'Automatic continuation remains explicitly labeled on the common decision inputs');
+      await page.select(`${decision} [aria-label="触发事件"]`,'group:vision');
+      await page.select(`${decision} .behavior-material__variant`,'vision.target_presence');
+      await page.waitForSelector(`${decision} [data-field="target"]`);
+      await page.type(`${decision} [data-field="target"]`,'blue cup');
+      assert.equal(await page.$eval(`${decision} [data-field="target"]`,node=>node.value),'blue cup',
+        'Editing event parameters continuously preserves input focus while the decision key changes');
+      await page.select(`${decision} [aria-label="触发事件"]`,'vision.hand_gesture');
+      await page.select(`${decision} [data-field="gesture"]`,'Open_Palm');
       await page.keyboard.press('Escape');
       assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),false,
         await page.$eval('[aria-label="保存状态机"]',node=>node.title));
@@ -833,6 +939,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(save.body.teaching_id,'graph_interaction');assert.equal(save.body.expected_revision,1);
       assert.equal(save.body.connections,undefined);
       assert.equal(save.body.definition.graph.transitions.length,2);
+      assert.equal(save.body.definition.graph.transitions[1].steps.length,2,'The selected appended action is saved exactly once');
       assert.deepEqual(save.body.definition.graph.transitions[1].trigger.where,{gesture:'Open_Palm'});
       assert.equal(await page.evaluate(()=>__records.length),1);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);

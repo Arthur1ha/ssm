@@ -31,6 +31,23 @@ assert(B.parameterIssues(B.eventSpec(timer,delayWhere).schema,{...delayWhere,min
 assert.equal(B.parameterIssues(daily.schema,{...timerDefaults,time:'25:30'}).length,1);
 assert.equal(B.eventSpec(timer,{kind:'once'}).schema.properties.at.format,'datetime-local');
 assert.deepEqual(B.eventGroups(items.eventCards).map(group=>group.label),['用户触发','本机感知','同伴事件','系统事件']);
+const entryOptions=B.eventOptions(items),internalOptions=B.eventOptions(items,{internal:true});
+const eventShelf=B.eventOptions(items,{includeStartSources:true});
+assert(eventShelf.eventCards.some(item=>item.id==='manual' && item.startSource),'User request remains an actionable source in the event shelf.');
+assert(!entryOptions.eventCards.some(item=>item.id==='manual'),'Event selectors do not present a start source as an internal waiting event.');
+assert(!internalOptions.events.some(item=>item.id==='manual'));
+assert(entryOptions.events.some(event=>event.id==='system.timer'),'Timers remain available for external starts.');
+assert(entryOptions.eventCards.some(event=>event.id==='system.timer'));
+assert(!internalOptions.events.some(event=>event.id==='system.timer'),'Timers cannot become internal wait events.');
+assert(!internalOptions.eventCards.some(event=>event.id==='system.timer'));
+assert(items.eventCards.some(event=>event.id==='system.timer'),'Context filtering leaves the shared catalog intact.');
+const unavailableGesture={id:'vision.hand_gesture',kind:'event',available:false,availabilityReason:'手势模型未加载'};
+const filtered=B.eventOptions({events:[unavailableGesture],eventCards:[
+  {id:'manual',manual:true},
+  {id:'group:observations',variants:[unavailableGesture,{id:'removed'}]}]}, {internal:true});
+assert.deepEqual(filtered.events,[unavailableGesture],'Unavailable declared events remain editable with their availability reason.');
+assert.deepEqual(filtered.eventCards[0].variants,[unavailableGesture],'Both shelf and select use the same declared event options.');
+assert.equal(filtered.eventCards.length,1);
 const sharedAction=items.events.find(item=>item.id==='device.action_started');
 const lampSource=catalog.event_sources.find(item=>item.unit_id===fixtures.lamp.card.unit_id);
 assert(lampSource,'Event source options project the other fixture Card.');
@@ -186,7 +203,9 @@ assert(!items.eventCards.some(item=>item.id==='vision.face_presence' || item.lab
 assert(!items.events.some(item=>item.id==='vision.face_presence'),'Retired face events are absent from the current catalog.');
 assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.owner_recognized')),{recognized:true});
 assert.deepEqual(B.eventDefaults(seeing.variants.find(item=>item.id==='vision.person_presence')),{detected:true});
-assert(items.eventCards.some(item=>item.manual && item.label==='用户请求'));
+assert(items.eventCards.some(item=>item.id==='manual' && item.startSource),'User requests remain available from the capability shelf.');
+assert.equal(items.startSources[0].label,'用户请求');
+assert.equal(items.startSources[0].kind,'start');
 const handGesture=items.eventCards.find(item=>item.id==='vision.hand_gesture');
 assert(handGesture,'The Card-derived event shelf exposes gesture recognition.');
 assert.deepEqual(handGesture.schema.properties.gesture.enum,
@@ -264,8 +283,11 @@ const tampered=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:
 assert.equal(tampered.nodes[0].x,motionGraph.nodes[0].x);
 assert.equal(tampered.edges[0].position,undefined);
 assert.equal(tampered.edges[0].sourcePort,undefined);
-assert.equal(B.setTrigger(definition,items.eventCards.find(item=>item.manual),{},catalog).trigger,null,
-  'User command material does not create a sensor event.');
+assert.throws(()=>B.setTrigger(definition,items.startSources[0],{},catalog),/用户请求用于启动整个流程/,
+  'User request sources cannot silently become automatic transitions.');
+assert.throws(()=>B.setTrigger(definition,{id:'manual',manual:true},{},catalog),/自动衔接/,
+  'Legacy user request materials cannot silently become automatic transitions.');
+assert.equal(B.setTrigger(definition,null,{},catalog).trigger,null,'Explicit automatic continuation clears the event trigger.');
 const saved=B.copy(plan);
 const incompatible=B.replaceStep(plan,0,group('Sit'),{},catalog);
 assert(B.definitionIssues(incompatible,catalog).some(issue=>issue.includes('接续')));

@@ -10,7 +10,7 @@ const BehaviorDraft=require('../app/src/utils/behaviorDraft.js');
 const context=vm.createContext({React,window:{},BehaviorDraft});
 vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorMaterials.jsx','utf8'),
   {transforms:['jsx'],production:true}).code,context);
-const {BehaviorParameterFields,BehaviorCapabilityCard,BehaviorKindIcon,BehaviorMaterials}=context.window;
+const {BehaviorParameterFields,BehaviorMaterialParameters,BehaviorCapabilityCard,BehaviorKindIcon,BehaviorMaterials}=context.window;
 const schema={type:'object',properties:{target_type:{type:'string',enum:['visual','location','coordinate']},
   target:{type:'string'},x:{type:'number'},y:{type:'number'},decision_reason:{type:'string'},
   max_advance_m:{type:'number',title:'本次最大推进距离'},localization_session_id:{type:'string',readOnly:true}},required:['target_type']};
@@ -62,6 +62,29 @@ for(const kind of ['state','event','action','skill'])assert.match(renderToStatic
 assert.equal(BehaviorMaterials.parameterLabel('unknown',{},{}),'参数');
 assert.equal(BehaviorMaterials.valueLabel('unknown',{enum:['unknown']}),'选项 1');
 assert.equal(BehaviorMaterials.label({id:'sensor.sound_detected',label:'sensor.sound_detected'}),'检测到声音');
+const userStart={id:'manual',kind:'start',startSource:true,label:'用户请求',description:'由用户启动整个流程'};
+const startMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:userStart}));
+assert.match(startMarkup,/用户请求/);
+assert.match(startMarkup,/由用户启动整个流程/);
+assert.match(startMarkup,/role="button"/);
+assert.match(startMarkup,/draggable="true"/);
+let startChosen=0,startDragged;
+const startCard=BehaviorCapabilityCard({item:userStart,onChoose:item=>{startChosen++;assert.equal(item.startSource,true);},onDragStart:(event,item)=>{startDragged=item;}});
+startCard.props.onClick({target:{closest:()=>null}});
+startCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefault(){}});
+startCard.props.onDragStart({});
+assert.equal(startChosen,2,'The restored user request source supports pointer and keyboard selection.');
+assert.equal(startDragged.kind,'start','Dragging retains startup semantics instead of fabricating an observation event.');
+const readOnlyStart=BehaviorCapabilityCard({item:userStart,disabled:true,onChoose:()=>startChosen++});
+readOnlyStart.props.onClick({target:{closest:()=>null}});
+assert.equal(startChosen,2,'Read-only users cannot edit the startup source.');
+const messageEvent={id:'peer.message',kind:'event',sources:[{unit_id:'lamp',name:'灯'}]};
+const messageValue={params:{source_unit_id:'lamp'},situation:'邀请游戏'};
+const messageParameters=renderToStaticMarkup(React.createElement(BehaviorMaterialParameters,{item:messageEvent,value:messageValue}));
+assert.match(messageParameters,/消息适用情境/,'Message materials retain their authored situation input.');
+const triggerParameters=renderToStaticMarkup(React.createElement(BehaviorMaterialParameters,{item:messageEvent,value:messageValue,showSituation:false}));
+assert.doesNotMatch(triggerParameters,/消息适用情境|内容符合|邀请游戏/,'Trigger editors hide unsupported situation input instead of showing an edit that cannot be saved.');
+assert.match(triggerParameters,/data-field="source_unit_id"/,'Hiding situation preserves the declared message event fields.');
 const eventItem={id:'vision.owner_recognized',kind:'event',label:'识别到主人',available:false,
   availabilityReason:'当前识别服务不可用，暂不能自动触发',schema:{properties:{}},fields:{recognized:'boolean'}};
 const unavailable=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:eventItem,value:{params:{recognized:true}}}));
@@ -76,6 +99,8 @@ disabledCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefaul
 assert.equal(chosen,0,'A read-only material cannot change a teaching through pointer or keyboard gestures.');
 vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorBoardVisuals.jsx','utf8'),
   {transforms:['jsx'],production:true}).code,context);
+assert.equal(context.window.behaviorTransitionEventLabel(null,{trigger:null},{}),'自动衔接',
+  'An internal transition without an event is automatic, never an implicit user request.');
 const gestureEvent={id:'vision.hand_gesture',kind:'event',schema:{type:'object',required:['gesture'],properties:{
   gesture:{type:'string',enum:['Closed_Fist','Thumb_Up'],'x-enum-labels':{Closed_Fist:'握拳',Thumb_Up:'点赞'}}}},
   available:false,availabilityReason:'手势模型未加载'};
@@ -122,6 +147,8 @@ const sharedEvent={id:'device.action_started',kind:'event',label:'动作开始',
       g:{type:'integer',minimum:0,maximum:255},b:{type:'integer',minimum:0,maximum:255}}}}]}]};
 const sourceValue={params:{source_unit_id:'lamp',action:'BLINK',params:{r:0,g:0,b:255}}};
 const sharedMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:sharedEvent,value:sourceValue}));
+const sharedParameters=renderToStaticMarkup(React.createElement(BehaviorMaterialParameters,{item:sharedEvent,value:sourceValue}));
+assert(sharedMarkup.includes(sharedParameters),'The focused editor and capability shelf share the same compact parameter controls.');
 assert.match(sharedMarkup,/behavior-capability--event/,'Shared sources use the original event card style.');
 assert.match(sharedMarkup,/智能灯/);assert.match(sharedMarkup,/闪烁/);
 assert.doesNotMatch(sharedMarkup,/请选择/);
@@ -131,6 +158,10 @@ const sharedCard=BehaviorCapabilityCard({item:sharedEvent,value:sourceValue,onCh
 React.Children.toArray(sharedCard.props.children).find(child=>child.type===BehaviorParameterFields).props.onChange('params.b',128);
 assert.equal(sharedUpdate.params.params.b,128);
 assert.equal(sharedUpdate.params.source_unit_id,'lamp');
+let focusedUpdate;
+const focusedParameters=BehaviorMaterialParameters({item:sharedEvent,value:sourceValue,onChange:value=>{focusedUpdate=value;}});
+React.Children.toArray(focusedParameters.props.children).find(child=>child.type===BehaviorParameterFields).props.onChange('params.b',128);
+assert.deepEqual(focusedUpdate,sharedUpdate,'Focused parameter editing retains the same nested event filters as the material card.');
 const colorMatching={version:1,colors:[{id:'red',label:'红色',swatch:'#ff0000'},
   {id:'blue',label:'蓝色',swatch:'#0000ff'}]};
 const categoryEvent={...sharedEvent,colorMatching};

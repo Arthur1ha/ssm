@@ -87,7 +87,15 @@ function workspace(fixture,extra={}) {
   const graph=()=>cells.find(value=>value && value.kind && Array.isArray(value.edges) && Array.isArray(value.nodes));
   const click=(node)=>node.props.onClick({stopPropagation(){},target:{closest(){return null;}}});
   const open=id=>{click(find(node=>node.props['data-behavior-edge']===id));render();
-    return find(node=>node.props['data-behavior-focus-edge']===id);};
+    return find(node=>String(node.props.className || '').split(' ').includes('behavior-board__focus-content'));};
+  const decision=id=>{
+    const item=graph().edges.find(edge=>edge.id===id),key=context.BehaviorDraft.decisionKey(item.source,item.definition.trigger);
+    const current=all(node=>node.props['data-behavior-focus-decision']===key)[0];if(current)return current;
+    const close=all(node=>['关闭转换编辑','关闭决策编辑'].includes(node.props['aria-label']))[0];
+    if(close){click(close);render();}
+    click(find(node=>node.props['data-behavior-decision']===key));render();
+    return find(node=>!!node.props['data-behavior-focus-decision']);
+  };
   const settleLayout=async()=>{
     for(let pass=0;pass<20;pass++){
       const layouts=[...timers].filter(([,timer])=>timer.delay===80);if(!layouts.length)return;
@@ -96,7 +104,7 @@ function workspace(fixture,extra={}) {
     throw new Error('Workspace layout failed to settle');
   };
   render();
-  return {context,render,all,find,graph,open,click,saved,executed,drafts,props,settleLayout};
+  return {context,render,all,find,graph,open,decision,click,saved,executed,drafts,props,settleLayout};
 }
 
 async function editableBase(key,action) {
@@ -128,6 +136,16 @@ async function editableBase(key,action) {
   assert.equal(ui.all(node=>node.props['data-behavior-port']).length,0,'Editing an overlay never unlocks native ports');
   assert.equal(ui.all(node=>node.props['aria-label']==='保存状态机').length,0,'Opening a control does not make a draft');
   assert.equal(ui.graph().dirty,false);
+  ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focused));ui.render();
+  assert.equal(ui.drafts.at(-1).complete,false,'Native overlays report an editor-only unfinished action');
+  assert.equal(ui.drafts.at(-1).dirty,true);
+  focused=ui.open(base.id);
+  assert.equal(ui.find(node=>node.props['data-behavior-play']===base.id,focused).props.disabled,true,
+    'A blank action row cannot fall back to native direct execution');
+  await ui.find(node=>node.props['data-behavior-play']===base.id,focused).props.onClick({stopPropagation(){}});ui.render();
+  assert.equal(controls.length,0);assert.equal(ui.executed.length,0);
+  ui.click(ui.find(node=>node.props['aria-label']==='移除待选动作',ui.open(base.id)));ui.render();
+  focused=ui.open(base.id);
   assert.equal(ui.context.behaviorBoardUpdateDefinition(ui.graph(),base.id,{steps:[]},{}),ui.graph(),
     'An unpromoted native graph still rejects arbitrary definition mutation');
   ui.find(node=>node.props['aria-label']==='触发事件',focused).props.onChange({target:{value:eventId}});ui.render();
@@ -174,6 +192,14 @@ async function editableBase(key,action) {
   assert.equal(reloaded.find(node=>node.props['aria-label']==='触发事件',reopened).props.value,eventId);
   assert.equal(reloaded.graph().edges.find(item=>item.id===base.id).definition.steps[0].transition_ids[0],expectedAction);
   assert.equal(reloaded.saved.length,0);assert.equal(reloaded.executed.length,0);
+  reloaded.click(reloaded.find(node=>node.props['aria-label']==='接续动作',reopened));reloaded.render();
+  const pendingBase=plain(reloaded.props.baseControlEdits[0]);
+  reloaded.props.baseControlEdits=[{...pendingBase,board:{...pendingBase.board,revision:20},record:{...pendingBase.record,revision:20}}];reloaded.render();
+  assert.equal(reloaded.graph().edges.find(row=>row.id===base.id).base_record.revision,1,
+    'A pending row pins the native overlay revision before any real action is appended');
+  reloaded.click(reloaded.find(node=>node.props['aria-label']==='移除待选动作',reloaded.open(base.id)));reloaded.render();
+  assert.equal(reloaded.graph().edges.find(row=>row.id===base.id).base_record.revision,20,
+    'Discarding the local row allows fresh external overlay projections again');
   // A late external revision must not replace the content/revision the user is editing.
   focused=ui.open(base.id);
   ui.find(node=>node.props['aria-label']==='触发事件',focused).props.onChange({target:{value:''}});ui.render();
@@ -189,7 +215,9 @@ async function editableBase(key,action) {
   assert.equal(writes[1].external_trigger,null);
   assert.equal(writes[1].definition.graph.transitions[0].trigger,null,'No event removes external and internal trigger together');
   focused=ui.open(base.id);
-  ui.find(node=>node.props['aria-label']==='删除转换编排',focused).props.onClick({stopPropagation(){}});
+  ui.click(ui.find(node=>node.props['aria-label']==='关闭转换编辑'));ui.render();
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  canvas.props.onKeyDown({key:'Delete',target:canvas,currentTarget:canvas,preventDefault(){}});
   await Promise.resolve();await Promise.resolve();await Promise.resolve();ui.render();
   assert.equal(removals.length,1);
   assert.deepEqual(removals[0],{sourceId:base.controlTransition.id,expected:{board_id:'base-board-'+key,board_revision:2,teaching_id:'base-user-'+key,expected_revision:2}});
@@ -250,40 +278,36 @@ function internalEvents() {
       {id:'end',field:transition.state_field,value:B.endState(transition)}],
       transitions:[{id:'internal-edge',source:'start',target:'end',trigger:null,conditions:[],steps:[B.stepFor(transition)]}]}};
   const ui=workspace(fixture,{record:{teaching_id:'graph',revision:1,name:'内部事件',definition}});
-  let focused=ui.open('internal-edge');
-  assert.equal(ui.all(node=>node.props['aria-label']==='执行方式',focused).length,0);
+  let branch=ui.open('internal-edge');
+  assert.equal(ui.all(node=>node.props['aria-label']==='触发事件' || node.props['aria-label']==='响应决策',branch).length,0,
+    'A candidate editor cannot edit the shared event or selection mode');
+  assert.equal(ui.all(node=>node.props['aria-label']==='后续流程',branch).length,0);
+  assert.deepEqual(plain(ui.graph().terminals),['end'],'Opening the execution editor preserves terminal configuration');
+  const compact=ui.find(node=>node.props['data-behavior-edge']==='internal-edge');
+  assert.equal(ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,compact).props.showEvent,false);
+  assert(ui.all(node=>node.props['data-behavior-decision']).length,'Fixed single responses retain a visible decision diamond');
+  let focused=ui.decision('internal-edge');
   let select=ui.find(node=>node.props['aria-label']==='触发事件',focused);
   assert.equal(select.props.value,'');
-  assert(ui.all(node=>node.type==='option' && node.props.value==='' && node.props.children.includes('到达此处后执行'),select).length);
-  assert.equal(ui.all(node=>node.props.eventFields,focused).length,0,'No event has no event parameters');
-  const compact=ui.find(node=>node.props['data-behavior-edge']==='internal-edge');
-  assert.equal(ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,compact).props.showEvent,false,
-    'No event omits the entire compact event label');
-  assert.equal(ui.all(node=>node.type==='details' && node.props.className==='behavior-transition-options',focused).length,0);
+  assert(ui.all(node=>node.type==='option' && node.props.value==='' && node.props.children.includes('自动衔接'),select).length);
+  assert.equal(ui.all(node=>node.props.eventFields,focused).length,0);
   const decision=ui.find(node=>node.props['aria-label']==='响应决策',focused);
-  assert.deepEqual(ui.all(node=>node.type==='option',decision).map(node=>node.props.value),['fixed','conditions','agent'],
-    'The primary editor exposes exactly the three user response decisions');
-  assert.equal(decision.props.value,'fixed');
-  assert.equal(ui.all(node=>node.props['aria-label']==='动作完成方式' || node.props['aria-label']==='子行为完成方式',focused).length,0);
-  assert.equal(ui.find(node=>node.props['aria-label']==='后续流程',focused).props['data-flow-outcome'],'behavior',
-    'A terminal target is shown explicitly without a hidden completion selector');
-  assert(!ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length,
-    'Internal transitions do not introduce external scheduler events');
+  assert.deepEqual(ui.all(node=>node.type==='option',decision).map(node=>node.props.value),['fixed','conditions','agent']);
+  assert.equal(decision.props.value,'fixed','Fixed single candidates retain a shared decision editing entry');
+  assert.equal(ui.all(node=>node.props['aria-label']==='转换执行内容' || node.props['data-behavior-play'],focused).length,0,
+    'The decision editor cannot configure or execute an action sequence');
+  assert(!ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length);
+  const oldKey=focused.props['data-behavior-focus-decision'];
   select.props.onChange({target:{value:'vision.hand_gesture'}});ui.render();
-  const graph=ui.graph();
-  assert.equal(graph.edges[0].definition.trigger.event_id,'vision.hand_gesture');
-  assert.equal(graph.edges[0].response_trigger,undefined,
-    'Internal events remain attached to their own graph transition');
-  const draft=ui.drafts.at(-1);
-  assert.equal(draft.definition.graph.transitions[0].trigger.event_id,'vision.hand_gesture');
-  assert.equal(draft.response_trigger,undefined);
-  focused=ui.open('internal-edge');
-  assert.equal(ui.all(node=>node.props.eventFields,focused).length,1,'Selecting an event reveals only its own parameters');
+  focused=ui.find(node=>!!node.props['data-behavior-focus-decision']);
+  assert.notEqual(focused.props['data-behavior-focus-decision'],oldKey,'Editing the event preserves decision focus under its new key');
+  assert.equal(ui.graph().edges[0].definition.trigger.event_id,'vision.hand_gesture');
+  assert.equal(ui.drafts.at(-1).definition.graph.transitions[0].trigger.event_id,'vision.hand_gesture');
+  assert.equal(ui.all(node=>node.props.eventFields,focused).length,1);
   ui.find(node=>node.props['aria-label']==='触发事件',focused).props.onChange({target:{value:''}});ui.render();
   assert.equal(ui.graph().edges[0].definition.trigger,null);
-  assert.equal(ui.drafts.at(-1).definition.graph.transitions[0].trigger,null,'Clearing an event persists null');
-  assert.equal(ui.all(node=>node.props.eventFields,ui.open('internal-edge')).length,0);
-  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0,'Editing event selection does not execute');
+  assert.equal(ui.all(node=>node.props.eventFields,ui.decision('internal-edge')).length,0);
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
 }
 
 function manualOnly() {
@@ -306,7 +330,7 @@ function chooseShelf(ui,predicate) {
 function emptyEvent(ui) {
   chooseShelf(ui,item=>item.kind==='event' && item.id==='vision.hand_gesture');
   const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
-  canvas.props.ref.current={getBoundingClientRect:()=>({left:0,top:0})};
+  canvas.props.ref.current={focus(){},getBoundingClientRect:()=>({left:0,top:0})};
   const event={button:0,clientX:300,clientY:150,pointerId:1,target:{closest(){return null;}},
     currentTarget:{setPointerCapture(){}}};
   canvas.props.onPointerDown(event);canvas.props.onPointerUp(event);ui.render();
@@ -326,7 +350,8 @@ function quickEventActions() {
   assert.equal(ui.graph().entry,edge.source);
   assert.equal(edge.definition.trigger.event_id,'vision.hand_gesture');
   for(const action of ['Dance1','FingerHeart','Stretch','Dance2','Content','FrontPounce','FrontJump']) {
-    const focus=ui.open(id),select=ui.find(node=>node.props['aria-label']==='接续动作',focus);
+    const focus=ui.open(id);ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
+    const select=ui.find(node=>node.props['aria-label']==='选择新增动作');
     const material=B.capabilities(fixture.card,fixture.catalog).actions.find(item=>item.action===action);
     select.props.onChange({target:{value:material.id}});ui.render();
   }
@@ -360,6 +385,54 @@ function quickEventActions() {
   assert.equal(direct.drafts.at(-1).complete,true,direct.drafts.at(-1).issues.join('；'));
 }
 
+function timerMaterialsRequireConnectedTransition() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js'),caps=B.capabilities(fixture.card,fixture.catalog);
+  const timer=caps.eventCards.find(item=>item.id==='system.timer'),hello=caps.actions.find(item=>item.action==='Hello');
+  assert(timer && hello);
+  const ui=workspace(fixture,{workspaceRequest:{request:1,kind:'new',reusable:true},workboardRoot:true});
+  let canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  canvas.props.ref.current={focus(){},getBoundingClientRect:()=>({left:0,top:0})};
+  const drop=(material,target=null)=>{
+    canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+    canvas.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
+      dataTransfer:{getData:()=>JSON.stringify(material)},target:{closest:selector=>target?.[selector] || null}});ui.render();
+  };
+  const blank=plain(ui.graph());drop(timer);
+  assert.deepEqual(plain(ui.graph()),blank,'A timer dropped on empty canvas never becomes an internal timer transition');
+  assert(JSON.stringify(ui.all(node=>node.props.role==='alert')).includes('已连接输入状态'));
+  drop(hello);
+  const loose=ui.graph().materials[0];assert(loose,'An unplaced action is a loose material');
+  const before=plain(ui.graph());drop(timer,{'[data-behavior-material]':{dataset:{behaviorMaterial:loose.id}}});
+  assert.deepEqual(plain(ui.graph()),before,'A timer cannot combine with loose action material into an invalid internal edge');
+  const dangling=workspace(fixture,{workspaceRequest:{request:3,kind:'new',reusable:true},workboardRoot:true});
+  const id=emptyEvent(dangling),graphBefore=plain(dangling.graph());
+  dangling.open(id);
+  dangling.find(node=>node.props['data-behavior-focus-edge']===id).props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
+    dataTransfer:{getData:()=>JSON.stringify(timer)},target:{closest:selector=>selector==='[data-behavior-edge],[data-behavior-focus-edge]'?{dataset:{behaviorFocusEdge:id}}:null}});dangling.render();
+  assert.deepEqual(plain(dangling.graph()),graphBefore,'Timer material on a disconnected conversion is rejected');
+  // Select the candidate first: decision editors deliberately reject action materials.
+  dangling.open(id);chooseShelf(dangling,item=>item.action==='Hello');
+  let focus=dangling.decision(id);
+  dangling.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'system.timer'}});dangling.render();
+  const edge=dangling.graph().edges.find(row=>row.id===id);
+  assert.equal(edge.definition.trigger,null,'Connected timers normalize to automatic entry transitions');
+  assert.equal(edge.external_trigger.event_id,'system.timer');
+  const originalSteps=plain(edge.definition.steps);
+  dangling.open(id);
+  const branch=dangling.find(node=>node.props['data-behavior-focus-edge']===id);
+  branch.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
+    dataTransfer:{getData:()=>JSON.stringify(timer)},
+    target:{closest:selector=>selector==='[data-behavior-edge],[data-behavior-focus-edge]'?{dataset:{behaviorFocusEdge:id}}:null}});dangling.render();
+  assert.equal(dangling.graph().edges[0].definition.trigger,null,'Explicit edge timer drops use the same entry normalization');
+  dangling.click(dangling.find(node=>node.props['aria-label']==='关闭转换编辑'));dangling.render();
+  dangling.find(node=>node.props['aria-label']==='可平移和缩放的行为画布').props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
+    dataTransfer:{getData:()=>JSON.stringify(timer)},target:{closest(){return null;}}});dangling.render();
+  assert.equal(dangling.graph().edges[0].definition.trigger,null,'Timer drops with a selected connected edge cannot create internal timers');
+  assert.deepEqual(plain(dangling.graph().edges[0].definition.steps),originalSteps);
+  assert.equal(dangling.drafts.at(-1).complete,true,dangling.drafts.at(-1).issues.join('；'));
+  assert.equal(ui.saved.length+dangling.saved.length,0);assert.equal(ui.executed.length+dangling.executed.length,0);
+}
+
 function quickExistingBehavior() {
   const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
   const steps=['Hello','Dance1'].map(action=>B.stepFor(fixture.catalog.transitions.find(row=>row.action===action)));
@@ -390,18 +463,21 @@ function executionSettingsSurviveSwitching() {
     transitions:[{id:'switch',source:'start',target:'start',steps:[step],trigger:null,completion:'finish'}]}};
   const child={teaching_id:'child',revision:1,name:'子行为',desired_status:'enabled',definition:B.reusableDefinition(B.definitionFor([step,step]))};
   const ui=workspace(fixture,{record:{teaching_id:'parent',revision:1,name:'切换执行',definition},behaviorRecords:[child]});
+  let initial=ui.open('switch');ui.click(ui.find(node=>node.props['aria-label']==='接续动作',initial));ui.render();
+  assert(ui.all(node=>node.props['data-pending-step']).length,'Switching execution starts with a visible editor-only row');
   const toggle=label=>{const focused=ui.open('switch');ui.click(ui.find(node=>node.type==='button' && node.props.children.includes(label),focused));ui.render();};
   toggle('引用行为');
+  assert.equal(ui.all(node=>node.props['data-pending-step']).length,0,'Changing to a behavior reference discards the now-hidden pending row');
   let focused=ui.open('switch');
-  const outcome=ui.find(node=>node.props['aria-label']==='后续流程',focused);
-  assert.equal(outcome.props['data-flow-outcome'],'continue');
-  ui.click(ui.find(node=>node.props['aria-label']==='标记为结束',outcome));ui.render();
+  assert.equal(ui.all(node=>node.props['aria-label']==='后续流程',focused).length,0);
+  assert.equal(ui.graph().edges[0].behavior.completion,'return','A new behavior reference retains its existing return default');
   toggle('直接动作');
+  assert.equal(ui.all(node=>node.props['data-pending-step']).length,0,'Returning to direct actions does not restore an unfinished row');
   assert.equal(ui.graph().edges[0].completion,'finish','Switching execution retains the original direct completion');
   assert.deepEqual(plain(ui.graph().edges[0].definition.steps),[step]);
   toggle('引用行为');
   assert.equal(ui.graph().edges[0].behavior.teaching_id,'child');
-  assert.equal(ui.graph().edges[0].behavior.completion,'finish','Switching back retains the referenced behavior completion');
+  assert.equal(ui.graph().edges[0].behavior.completion,'return','Switching back retains the referenced behavior completion');
   assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
 }
 
@@ -413,19 +489,21 @@ function decisionBranches(mode) {
     nodes:[{id:'start',field:transition.state_field,value:transition.src},{id:'end',field:transition.state_field,value:B.endState(transition)}],
     transitions:[{id:'first',source:'start',target:'end',trigger,conditions:[],steps:[B.stepFor(transition)]}]}};
   const ui=workspace(fixture,{record:{teaching_id:'branches',revision:1,name:'选择动作',definition}});
-  let focused=ui.open('first');
+  let focused=ui.decision('first');
   ui.find(node=>node.props['aria-label']==='响应决策',focused).props.onChange({target:{value:mode}});ui.render();
-  focused=ui.open('first');
+  focused=ui.decision('first');
   assert.equal(ui.all(node=>node.props['data-behavior-branch'],focused).length,1);
-  if(mode==='conditions')assert.equal(ui.find(node=>node.props.label==='本响应的条件',focused).props.value.length,0,
+  if(mode==='conditions')assert.equal(ui.find(node=>node.props.label==='本响应的条件',ui.open('first')).props.value.length,0,
     'Condition choices expose their condition editor even before a condition is added');
+  focused=ui.decision('first');
   ui.click(ui.find(node=>node.props['aria-label']==='添加响应',focused));ui.render();
   const added=ui.graph().edges.find(edge=>edge.id!=='first');
   assert.equal(added.source,'start');assert.deepEqual(plain(added.definition.trigger),trigger);
   assert.equal(added.definition.steps.length,0,'Adding a branch does not silently duplicate a physical action');
   assert.equal(ui.drafts.at(-1).complete,false,'An unfinished branch cannot be saved');
   focused=ui.open(added.id);
-  assert.equal(ui.all(node=>node.props['data-behavior-branch'],focused).length,2);
+  assert.equal(ui.all(node=>node.props['data-behavior-branch'],ui.decision(added.id)).length,2);
+  focused=ui.open(added.id);
   const actions=ui.find(node=>node.props['aria-label']==='响应动作',focused);
   const materials=B.capabilities(fixture.card,fixture.catalog);
   for(const option of ui.all(node=>node.type==='option' && !!node.props.value,actions)){
@@ -445,7 +523,7 @@ function decisionBranches(mode) {
   assert.equal(payload.complete,true,payload.issues.join('；'));
   assert.equal(ui.executed.length,0);assert.equal(ui.saved.length,0);
   const restored=workspace(fixture,{record:{teaching_id:'branches',revision:2,name:'选择动作',definition:payload.definition},canEdit:false});
-  focused=restored.open(added.id);
+  focused=restored.decision(added.id);
   assert.equal(restored.all(node=>node.props['data-behavior-branch'],focused).length,2,'Both branches survive reopening');
   assert.equal(restored.all(node=>node.props['aria-label']==='添加响应',focused).length,0);
 }
@@ -464,36 +542,36 @@ function independentResponseDecisions() {
       {id:'patrol',source:'patrol',target:'patrol_done',trigger,conditions:[],steps:[B.stepFor(hello)]}],
     decisions:[{source:'patrol',trigger,mode:'fixed',instructions:''}]}};
   const ui=workspace(fixture,{record:{teaching_id:'separate-decisions',revision:1,name:'独立事件决策',definition}});
-  const mode=(id,value)=>{const focus=ui.open(id);ui.find(node=>node.props['aria-label']==='响应决策',focus).props.onChange({target:{value}});ui.render();};
+  const mode=(id,value)=>{const focus=ui.decision(id);ui.find(node=>node.props['aria-label']==='响应决策',focus).props.onChange({target:{value}});ui.render();};
   mode('greet','agent');
-  let focus=ui.open('greet');
+  let focus=ui.decision('greet');
   ui.find(node=>node.props['aria-label']==='转换智能选择偏好',focus).props.onChange({target:{value:'依据来访者当前动作选择'}});ui.render();
   focus=ui.open('greet');
   ui.find(node=>node.props['aria-label']==='本响应适用情境',focus).props.onChange({target:{value:'对方正在挥手'}});ui.render();
-  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.open('patrol')).props.value,'fixed',
+  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.decision('patrol')).props.value,'fixed',
     'The same person event in a different workflow location keeps its own decision');
   mode('patrol','conditions');
-  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.open('greet')).props.value,'agent');
-  assert.equal(ui.find(node=>node.props['aria-label']==='转换智能选择偏好',ui.open('greet')).props.value,'依据来访者当前动作选择');
+  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.decision('greet')).props.value,'agent');
+  assert.equal(ui.find(node=>node.props['aria-label']==='转换智能选择偏好',ui.decision('greet')).props.value,'依据来访者当前动作选择');
   const beforeChoice=plain(ui.graph());
   mode('greet','fixed');
   assert.deepEqual(plain(ui.graph()),beforeChoice,'Choosing fixed mode alone cannot discard or silently choose a response');
-  focus=ui.open('greet');
+  focus=ui.decision('greet');
   const chooser=ui.find(node=>node.props['aria-label']==='选择固定执行的响应',focus);
   const choices=ui.all(node=>node.type==='button' && node.props.children.includes('固定执行：'),chooser);
   assert.equal(choices.length,2);
   ui.click(choices[0]);ui.render();
-  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.open('greet')).props.value,'fixed');
+  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.decision('greet')).props.value,'fixed');
   assert.deepEqual(ui.drafts.at(-1).definition.graph.transitions.map(edge=>edge.id).sort(),['greet','patrol']);
   assert(!JSON.stringify(ui.drafts.at(-1).definition).includes('responseDecisionDrafts'));
   mode('greet','agent');
-  focus=ui.open('greet');
+  focus=ui.decision('greet');
   assert.equal(ui.all(node=>node.props['data-behavior-branch'],focus).length,2,'Switching back restores both candidate responses');
   assert.equal(ui.find(node=>node.props['aria-label']==='转换智能选择偏好',focus).props.value,'依据来访者当前动作选择');
-  assert.equal(ui.find(node=>node.props['aria-label']==='本响应适用情境',focus).props.value,'对方正在挥手');
-  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.open('patrol')).props.value,'conditions');
+  assert.equal(ui.find(node=>node.props['aria-label']==='本响应适用情境',ui.open('greet')).props.value,'对方正在挥手');
+  assert.equal(ui.find(node=>node.props['aria-label']==='响应决策',ui.decision('patrol')).props.value,'conditions');
   assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
-  focus=ui.open('greet');
+  focus=ui.decision('greet');
   ui.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'vision.hand_gesture'}});ui.render();
   assert(ui.graph().edges.filter(edge=>edge.source==='greeting').every(edge=>edge.definition.trigger.event_id==='vision.hand_gesture'),
     'Editing a shared event updates every candidate at the current location');
@@ -501,17 +579,158 @@ function independentResponseDecisions() {
     'The same old event in another location remains unchanged');
   assert.equal(ui.graph().decisions.find(row=>row.source==='greeting').trigger.event_id,'vision.hand_gesture');
   assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
-  mode('greet','fixed');focus=ui.open('greet');
+  mode('greet','fixed');focus=ui.decision('greet');
   const fixedAgain=ui.find(node=>node.props['aria-label']==='选择固定执行的响应',focus);
   ui.click(ui.all(node=>node.type==='button' && node.props.children.includes('固定执行：'),fixedAgain)[0]);ui.render();
-  focus=ui.open('greet');
+  focus=ui.decision('greet');
   ui.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'group:vision'}});ui.render();
   mode('greet','agent');
   assert(ui.graph().edges.filter(edge=>edge.source==='greeting').every(edge=>edge.definition.trigger.event_id==='vision.person_presence'),
     'Event edits while fixed also rekey cached candidates before restoring them');
-  assert.equal(ui.all(node=>node.props['data-behavior-branch'],ui.open('greet')).length,2);
+  assert.equal(ui.all(node=>node.props['data-behavior-branch'],ui.decision('greet')).length,2);
   assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
   assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0,'Configuring decisions never runs a device action');
+}
+
+function whiteboardCompactSummaryKeepsOtherContexts() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
+  const hello=fixture.catalog.transitions.find(row=>row.action==='Hello' && row.src==='standing'),step=B.stepFor(hello);
+  const trigger={event_id:'vision.person_presence',where:{detected:true}};
+  const child={teaching_id:'compact-child',revision:1,name:'欢迎动作',desired_status:'enabled',definition:B.reusableDefinition(B.definitionFor([step,step]))};
+  const definition={steps:[],origins:['user_delegated','agent_autonomous'],graph:{entry:'start',terminals:['end'],
+    nodes:[{id:'start',field:'body_state',value:'standing'},{id:'end',field:'body_state',value:'standing'}],
+    transitions:[{id:'direct',source:'start',target:'end',trigger,steps:[step,step]},
+      {id:'call',source:'start',target:'end',trigger,steps:[],behavior:{teaching_id:child.teaching_id,completion:'finish'}}],
+    decisions:[{source:'start',trigger,mode:'conditions'}]}};
+  const record={teaching_id:'compact-parent',revision:1,name:'紧凑白板',definition},opened=[];
+  const ui=workspace(fixture,{record,workboardRoot:true,behaviorRecords:[child],onOpenBehavior:(...args)=>opened.push(args)});
+  for(const id of ['direct','call']){
+    const compact=ui.find(node=>node.props['data-behavior-edge']===id);
+    assert.equal(compact.props['data-workboard-transition'],'true');
+    const summary=ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,compact);
+    assert.equal(summary.props.showEvent,false);
+    assert.equal(summary.props.remainingCount,id==='direct'?1:0);
+    assert.equal(ui.all(node=>['behavior-branch-condition','behavior-entry-status','behavior-flow-marker','behavior-call-summary'].includes(node.props.className),compact).length,0,
+      'A whiteboard transition does not stack branch, admission, finish or expanded-call summary rows');
+    assert.equal(ui.all(node=>node.props['data-behavior-play']===id,compact).length,1);
+  }
+  const call=ui.find(node=>node.props['data-behavior-edge']==='call');
+  assert.equal(ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,call).props.actionLabel,child.name,
+    'A referenced behavior uses its name without a repeated behavior prefix');
+  const expand=ui.find(node=>node.props['data-behavior-call']===child.teaching_id,call);
+  assert.equal(expand.type,'button');assert.equal(expand.props.className,'behavior-workboard-call-open');
+  assert.equal(expand.props['aria-label'],'展开引用行为');ui.click(expand);ui.render();
+  assert.deepEqual(plain(opened),[[child.teaching_id,{transition_id:'call'}]],'The compact expansion icon preserves the original call identity');
+  assert.equal(ui.all(node=>node.props.className==='behavior-start-sources').length,0);
+  const library=workspace(fixture,{record,behaviorRecords:[child],onOpenBehavior(){}});
+  const libraryCall=library.find(node=>node.props['data-behavior-edge']==='call');
+  assert.equal(libraryCall.props['data-workboard-transition'],undefined);
+  assert.equal(library.find(node=>node.type===library.context.BehaviorTransitionLabel,libraryCall).props.actionLabel,'行为：'+child.name);
+  assert.equal(library.all(node=>node.props.className==='behavior-branch-condition',libraryCall).length,1);
+  assert.equal(library.all(node=>node.props.className==='behavior-flow-marker',libraryCall).length,1);
+  assert.equal(library.find(node=>node.props['data-behavior-call']===child.teaching_id,libraryCall).type,'div',
+    'Existing library call cards keep their original summary layout');
+  const focus=ui.open('direct');
+  assert.equal(ui.all(node=>node.props['aria-label']==='所属决策' || node.props['aria-label']==='编辑共享触发与决策',focus).length,0,
+    'Execution editors contain no shared decision summary or return navigation');
+  assert.equal(ui.all(node=>node.props['aria-label']==='触发事件' || node.props['aria-label']==='后续流程',focus).length,0);
+  assert.deepEqual(plain(ui.graph().terminals),['end']);
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
+}
+
+async function pendingActionsStayLocal() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
+  const hello=fixture.catalog.transitions.find(row=>row.action==='Hello' && row.src==='standing');
+  const step=B.stepFor(hello),dirty=[];
+  const definition={steps:[],origins:['user_delegated','agent_autonomous'],graph:{entry:'start',terminals:['end'],
+    nodes:[{id:'start',field:'body_state',value:'standing'},{id:'end',field:'body_state',value:'standing'}],
+    transitions:[{id:'act',source:'start',target:'end',trigger:null,steps:[step]}]}};
+  const ui=workspace(fixture,{record:{teaching_id:'pending',revision:1,name:'待选动作',definition},workboardRoot:true,onDirtyChange:value=>dirty.push(value)});
+  let focus=ui.open('act');
+  const header=ui.find(node=>node.props.className==='workspace-transition-heading',focus);
+  assert.equal(ui.all(node=>String(node.props.className || '').includes('eyebrow'),header).length,0);
+  assert.equal(ui.all(node=>node.type==='footer',focus).length,0);
+  assert.equal(ui.all(node=>node.props['data-behavior-play']==='act',header).length,1,'The header owns the single editor test button');
+  const executionLabel=ui.find(node=>node.props.className==='behavior-execution-label',focus);
+  assert.equal(ui.all(node=>node.props['aria-label']==='接续动作',executionLabel).length,1,'The add action button sits beside the execution label');
+  assert.equal(ui.all(node=>node.props['aria-label']==='接续动作',ui.find(node=>node.props.className==='behavior-sequence',focus)).length,0,
+    'Adding an action no longer takes a separate sequence row');
+  const before=plain(ui.graph());
+  ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
+  assert.equal(ui.all(node=>node.props['data-pending-step']==='act').length,2,'Canvas and editor project one local pending row');
+  assert.deepEqual(plain(ui.graph()),before,'An empty action row never becomes an invalid executable step');
+  assert.equal(ui.drafts.at(-1).complete,false);assert.equal(ui.drafts.at(-1).dirty,true);assert.equal(dirty.at(-1),true);
+  assert.equal(ui.drafts.at(-1).definition.graph.transitions[0].steps.length,1);
+  assert.equal(ui.find(node=>node.props['aria-label']==='保存状态机').props.disabled,true);
+  assert.equal(ui.find(node=>node.props['data-behavior-play']==='act',ui.open('act')).props.disabled,true);
+  await ui.find(node=>node.props['data-behavior-play']==='act',ui.open('act')).props.onClick({stopPropagation(){}});ui.render();
+  assert.equal(ui.executed.length,0,'Handler guards prevent testing through a pending blank row');
+  ui.click(ui.find(node=>node.props['aria-label']==='移除待选动作',ui.open('act')));ui.render();
+  assert.equal(ui.drafts.at(-1).complete,true);assert.equal(dirty.at(-1),false);
+  focus=ui.open('act');ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
+  let pending=ui.find(node=>node.props['aria-label']==='选择新增动作',ui.open('act'));
+  pending.props.onChange({target:{value:B.capabilities(fixture.card,fixture.catalog).actions.find(row=>row.action==='Stretch').id}});ui.render();
+  assert.equal(ui.graph().edges[0].definition.steps.length,2);
+  assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
+  assert.equal(ui.all(node=>node.props['data-pending-step']).length,0);
+  focus=ui.open('act');ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的行为画布');
+  canvas.props.onKeyDown({key:'z',ctrlKey:true,target:canvas,currentTarget:canvas,preventDefault(){}});ui.render();
+  assert.equal(ui.all(node=>node.props['data-pending-step']).length,0,'Undo first discards the editor-only empty row');
+  assert.equal(ui.graph().edges[0].definition.steps.length,2,'Undoing an empty row does not undo the prior valid action');
+  focus=ui.open('act');ui.click(ui.find(node=>node.props['aria-label']==='接续动作',focus));ui.render();
+  chooseShelf(ui,item=>item.action==='Dance1');
+  assert.equal(ui.all(node=>node.props['data-pending-step']).length,0,'Selecting a compatible action from materials fills the pending row');
+  assert.equal(ui.graph().edges[0].definition.steps.length,3);
+  const fresh=workspace(fixture,{record:{teaching_id:'versioned',revision:1,name:'版本保留',definition},workboardRoot:true});
+  focus=fresh.open('act');fresh.click(fresh.find(node=>node.props['aria-label']==='接续动作',focus));fresh.render();
+  fresh.props.record={...fresh.props.record,revision:2,definition:{...definition,graph:{...definition.graph,
+    transitions:[{...definition.graph.transitions[0],steps:[step,step]}]}}};fresh.render();
+  assert(fresh.all(node=>node.props['data-pending-step']).length,'A late external version cannot silently discard a local pending row');
+  assert.equal(fresh.graph().behaviorIdentity.revision,1);
+  fresh.click(fresh.find(node=>node.type==='button' && node.props.children.includes('查看新草案')));fresh.render();
+  assert.equal(fresh.all(node=>node.props['data-pending-step']).length,0,'Explicitly loading another source clears local action placeholders');
+  assert.equal(fresh.graph().behaviorIdentity.revision,2);
+  const full=workspace(fixture,{record:{teaching_id:'twelve',revision:1,name:'最多十二步',definition:{...definition,graph:{...definition.graph,
+    transitions:[{...definition.graph.transitions[0],steps:Array.from({length:12},()=>step)}]}}},workboardRoot:true});
+  assert.equal(full.find(node=>node.props['aria-label']==='接续动作',full.open('act')).props.disabled,true);
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
+}
+
+function decisionSelectionAndTriggerCollision() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
+  const hello=fixture.catalog.transitions.find(row=>row.action==='Hello' && row.src==='standing');
+  const person={event_id:'vision.person_presence',where:{detected:true}},hand={event_id:'vision.hand_gesture',where:{gesture:'Open_Palm'}};
+  const definition={steps:[],origins:['agent_autonomous'],graph:{entry:'start',terminals:['end'],
+    nodes:[{id:'start',field:'body_state',value:'standing'},{id:'end',field:'body_state',value:'standing'}],
+    transitions:[{id:'person',source:'start',target:'end',trigger:person,steps:[B.stepFor(hello)]},
+      {id:'hand',source:'start',target:'end',trigger:hand,steps:[B.stepFor(hello)]}],
+    decisions:[{source:'start',trigger:person,mode:'agent'},{source:'start',trigger:hand,mode:'conditions'}]}};
+  const ui=workspace(fixture,{record:{teaching_id:'collision',revision:1,name:'共享事件碰撞',definition}});
+  const key=B.decisionKey('start',hand);
+  const diamond=ui.find(node=>node.props['data-behavior-decision']===key);
+  const before=plain(ui.graph());ui.click(diamond);ui.render();
+  assert.equal(ui.find(node=>node.props['data-behavior-decision']===key).props['data-decision-selected'],'true');
+  assert.equal(ui.all(node=>node.props['data-transition-selected']==='true').length,0,
+    'Selecting a decision never silently selects its first branch');
+  assert.equal(ui.all(node=>node.props['data-behavior-focus-edge']).length,0);
+  const background=ui.find(node=>node.props.className==='behavior-board__world');
+  assert.equal(background.props.inert,'','A decision editor isolates background controls from keyboard focus');
+  assert.equal(background.props['aria-hidden'],true);
+  assert.deepEqual(plain(ui.graph()),before,'Opening a decision never edits or executes the graph');
+  assert.equal(ui.all(node=>node.props['aria-label']==='流程启动来源')[0].props.children.flat(4).filter(node=>node?.props?.title).length,0,
+    'Autonomous-only behaviors do not advertise user requests as an allowed start source');
+  let focus=ui.find(node=>node.props['data-behavior-focus-decision']===key);
+  ui.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'group:vision'}});ui.render();
+  assert.deepEqual(plain(ui.graph()),before,'An event edit cannot silently merge two decision groups');
+  assert(JSON.stringify(ui.all(node=>node.props.role==='alert')).includes('已有相同触发时机'));
+  assert.equal(ui.find(node=>node.props['data-behavior-focus-decision']===key).props['data-behavior-focus-decision'],key);
+  focus=ui.decision('hand');
+  ui.click(ui.find(node=>node.props['data-behavior-branch']==='hand',focus));ui.render();
+  assert.equal(ui.find(node=>node.props['data-behavior-focus-edge']==='hand').props['data-transition-selected'],'true');
+  assert.equal(ui.find(node=>node.props['data-behavior-decision']===key).props['data-decision-selected'],'false');
+  assert.equal(ui.all(node=>node.props['data-behavior-focus-decision']).length,0);
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
 }
 
 function selfLoopEndMarkers() {
@@ -522,21 +741,22 @@ function selfLoopEndMarkers() {
     nodes:[{id:'ready',field:'body_state',value:'standing'}],transitions:[{id:'wave',source:'ready',target:'ready',
       trigger,conditions:[],steps:[B.stepFor(hello)],completion:'finish'}]}};
   const ui=workspace(fixture,{record:{teaching_id:'self-loop',revision:1,name:'挥手后结束',definition}});
-  assert.equal(ui.all(node=>node.props['data-behavior-end']==='behavior').length,1,
-    'An action returning to the same physical state still shows an explicit workflow end marker');
-  let focus=ui.open('wave');
-  assert.equal(ui.find(node=>node.props['aria-label']==='后续流程',focus).props['data-flow-outcome'],'behavior');
-  assert.equal(ui.all(node=>node.props['aria-label']==='动作完成方式' || node.props['aria-label']==='子行为完成方式',focus).length,0);
-  ui.click(ui.find(node=>node.props['aria-label']==='取消结束标记',focus));ui.render();
-  focus=ui.open('wave');
-  const outcome=ui.find(node=>node.props['aria-label']==='后续流程',focus);
-  assert.equal(outcome.props['data-flow-outcome'],'continue');
-  assert(JSON.stringify(outcome.props.children).includes('等待下一事件'));
-  assert.equal(ui.all(node=>node.props['data-behavior-end']==='behavior').length,0);
-  ui.click(ui.find(node=>node.props['aria-label']==='标记为结束',outcome));ui.render();
+  const before=plain(ui.graph()),serialized=plain(ui.drafts.at(-1).definition);
+  const focus=ui.open('wave');
+  assert.equal(ui.all(node=>node.props['aria-label']==='后续流程' || node.props['aria-label']==='标记为结束'
+    || node.props['aria-label']==='取消结束标记' || node.props['aria-label']==='所属决策'
+    || node.props['aria-label']==='编辑共享触发与决策' || node.props['aria-label']==='触发事件',focus).length,0,
+    'The action editor offers neither completion controls nor shared decision navigation');
+  assert.deepEqual(plain(ui.graph()),before,'Hiding completion controls never edits an existing finish or terminal definition');
+  assert.deepEqual(plain(ui.drafts.at(-1).definition),serialized);
   assert.equal(ui.drafts.at(-1).definition.graph.transitions[0].completion,'finish');
-  assert.equal(ui.all(node=>node.props['data-behavior-end']==='behavior').length,1);
-  assert.equal(ui.graph().nodes.length,1,'Flow markers do not invent a second physical device state');
+  const C=ui.context.Statechart;
+  assert.equal(C.completionFor(ui.graph().edges[0],ui.graph()).kind,'behavior');
+  const continued=C.setCompletion(ui.graph(),'wave',false);
+  assert.equal(C.completionFor(continued.edges[0],continued).kind,'continue','Completion projection retains its runtime semantics');
+  const finished=C.setCompletion(continued,'wave',true);
+  assert.equal(finished.edges[0].completion,'finish');
+  assert.equal(ui.graph().nodes.length,1,'No extra state is invented for an existing self-loop finish');
   assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
 }
 
@@ -574,6 +794,6 @@ function editorPlacementKeepsLabelVisible() {
   await editableBase('lamp','BLINK');
   await baseBatchSaveKeepsConcurrentEdits();
   internalEvents();manualOnly();executionSettingsSurviveSwitching();decisionBranches('conditions');decisionBranches('agent');
-  independentResponseDecisions();selfLoopEndMarkers();quickEventActions();quickExistingBehavior();
+  independentResponseDecisions();whiteboardCompactSummaryKeepsOtherContexts();await pendingActionsStayLocal();decisionSelectionAndTriggerCollision();selfLoopEndMarkers();quickEventActions();timerMaterialsRequireConnectedTransition();quickExistingBehavior();
   console.log('PASS: persisted base-control overlays and protected native source definitions; event/branch editing; empty-event action insertion; eight standing gestures; explicit drop targets; saved behavior references and reopening without execution.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

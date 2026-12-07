@@ -33,6 +33,7 @@ const BehaviorMaterials = (() => {
     'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {
     const action=item?.action || item?.invoke?.action;
+    if(item?.startSource || item?.id==='manual')return '用户请求';
     if(item?.kind==='behavior')return item.label || item.name || '已有行为';
     if(names[action])return names[action];
     if(eventNames[item?.id])return eventNames[item.id];
@@ -219,14 +220,17 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
     : colorGroup && ['g','b','brightness'].includes(field[0])?null:renderField(field))}</>;
 }
 
-function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
+function behaviorMaterialView(item,value) {
   const selectedVariant=item.variants?.find(option=>option.id===value?.variant) || item.variants?.[0] || item;
   const rawParams=value?.params || (item.kind==='event'?BehaviorDraft.eventDefaults(selectedVariant):{});
   const params=item.kind==='event' && BehaviorDraft.eventSelection?BehaviorDraft.eventSelection(selectedVariant,rawParams):rawParams;
   const variant=item.kind==='event' && BehaviorDraft.eventSpec?BehaviorDraft.eventSpec(selectedVariant,params):selectedVariant;
   const fieldValues=item.kind==='event' && BehaviorDraft.eventValues?BehaviorDraft.eventValues(variant,params):params;
-  const name=BehaviorMaterials.label(item);
-  const material=()=>({...variant,kind:item.kind,params,...(variant.id==='peer.message'?{situation:value?.situation || null}:{})});
+  return {variant,params,fieldValues};
+}
+
+function behaviorMaterialParameterElements({item,value,onChange,disabled,compact=true,eventFields=item.kind==='event',showSituation=true}) {
+  const {variant,params,fieldValues}=behaviorMaterialView(item,value),name=BehaviorMaterials.label(item);
   const update=(key,next)=>{
     const updated=item.kind==='event' && BehaviorDraft.updateEventParams?BehaviorDraft.updateEventParams(variant,params,key,next):{...params};
     if(item.kind==='event' && BehaviorDraft.updateEventParams){onChange?.({...value,variant:variant.id,params:updated});return;}
@@ -242,15 +246,7 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
   };
   const unavailable=item.kind==='event' && variant.available===false;
   const availabilityReason=unavailable ? variant.availabilityReason || '当前识别服务不可用，暂不能自动触发' : '';
-  return <div className={`behavior-capability behavior-material behavior-capability--${item.kind}${loose?' behavior-capability--loose':''}`}
-    role="button" tabIndex={disabled?-1:0} draggable={!disabled} aria-disabled={disabled || undefined}
-    data-behavior-capability={item.id || item.key} onDragStart={event=>{if(disabled)event.preventDefault();else onDragStart?.(event,material());}}
-    onClick={event=>{if(!disabled && !event.target.closest('input,select,summary,details,button'))onChoose?.(material());}}
-    onKeyDown={event=>{if(!disabled && event.target===event.currentTarget && ['Enter',' '].includes(event.key)){event.preventDefault();onChoose?.(material());}}}>
-    <span className="behavior-material__heading"><BehaviorKindIcon kind={item.kind}/>
-      <span className="behavior-capability__label">{name}</span>
-    </span>
-    {item.variants && <select className="behavior-material__variant" aria-label={item.kind==='event'?`${name}目标`:`${name}方式`}
+  return [item.variants && <select key="variant" className="behavior-material__variant" aria-label={item.kind==='event'?`${name}目标`:`${name}方式`}
       disabled={disabled} value={variant.id}
       style={{width:BehaviorMaterials.fieldWidth((/[\u3400-\u9fff]/.test(variant.variantLabel || variant.label || '')
         ? variant.variantLabel || variant.label : '可选方式')+(variant.available===false?'（当前不可触发）':''),26)}}
@@ -263,16 +259,35 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
       }}>
       {item.variants.map(option=><option key={option.id} value={option.id}>{(/[\u3400-\u9fff]/.test(option.variantLabel || option.label || '')
         ? option.variantLabel || option.label : '可选方式')+(option.available===false?'（当前不可触发）':'')}</option>)}
-    </select>}
-    <BehaviorParameterFields schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact eventFields={item.kind==='event'} onPatch={patch}
-      fixed={variant.fixed} onChange={update} disabled={disabled}/>
-    {variant.id==='peer.message' && <label className="behavior-param behavior-param--text" title="消息适用情境">
+    </select>,
+    <BehaviorParameterFields key="params" schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact={compact} eventFields={eventFields} onPatch={patch}
+      fixed={variant.fixed} onChange={update} disabled={disabled}/>,
+    showSituation && variant.id==='peer.message' && <label key="situation" className="behavior-param behavior-param--text" title="消息适用情境">
       <span>内容符合</span><input aria-label="消息适用情境" placeholder="不限内容" value={value?.situation || ''} disabled={disabled}
         style={{width:BehaviorMaterials.fieldWidth(value?.situation || '不限内容')}}
         onChange={event=>onChange?.({variant:variant.id,params,situation:event.target.value})}/>
-    </label>}
-    {unavailable && <span className="behavior-material__availability" role="status" title={availabilityReason}>不可用</span>}
+    </label>,
+    unavailable && <span key="availability" className="behavior-material__availability" role="status" title={availabilityReason}>不可用</span>];
+}
+
+function BehaviorMaterialParameters(props) {
+  return <>{behaviorMaterialParameterElements(props)}</>;
+}
+
+function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
+  const {variant,params}=behaviorMaterialView(item,value),name=BehaviorMaterials.label(item);
+  const material=()=>({...variant,kind:item.kind,params,...(variant.id==='peer.message'?{situation:value?.situation || null}:{})});
+  return <div className={`behavior-capability behavior-material behavior-capability--${item.startSource?'event':item.kind}${loose?' behavior-capability--loose':''}`}
+    role="button" tabIndex={disabled?-1:0} draggable={!disabled} aria-disabled={disabled || undefined}
+    title={item.description} data-behavior-start-source={item.startSource?item.id:undefined}
+    data-behavior-capability={item.id || item.key} onDragStart={event=>{if(disabled)event.preventDefault();else onDragStart?.(event,material());}}
+    onClick={event=>{if(!disabled && !event.target.closest('input,select,summary,details,button'))onChoose?.(material());}}
+    onKeyDown={event=>{if(!disabled && event.target===event.currentTarget && ['Enter',' '].includes(event.key)){event.preventDefault();onChoose?.(material());}}}>
+    <span className="behavior-material__heading"><BehaviorKindIcon kind={item.startSource?'event':item.kind}/>
+      <span className="behavior-capability__label">{name}</span>
+    </span>
+    {behaviorMaterialParameterElements({item,value,onChange,disabled})}
     {onRemove && <button type="button" className="behavior-icon-button" onClick={event=>{event.stopPropagation();onRemove();}} aria-label="删除未连接组件">×</button>}
   </div>;
 }
-Object.assign(window,{BehaviorMaterials,BehaviorKindIcon,BehaviorParameterFields,BehaviorCapabilityCard});
+Object.assign(window,{BehaviorMaterials,BehaviorKindIcon,BehaviorParameterFields,BehaviorMaterialParameters,BehaviorCapabilityCard});

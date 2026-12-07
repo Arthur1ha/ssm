@@ -135,7 +135,11 @@
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
-    const eventCards=[{id:'manual',kind:'event',manual:true,label:'用户请求',schema:{type:'object',properties:{},additionalProperties:false},fields:{}}], used=new Set();
+    // Starting a run is separate from waiting for an event inside that run.
+    // In particular, a user request must never turn into an automatic edge.
+    const startSources=[{id:'manual',kind:'start',startSource:true,label:'用户请求',
+      description:'用户通过对话请求或点击启动整个流程；不作为内部等待事件。'}];
+    const eventCards=[...startSources], used=new Set();
     const visualOrder=['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'];
     const family=visualOrder.map(id=>events.find(event=>event.id===id)).filter(Boolean);
     family.forEach(event=>used.add(event.id));
@@ -148,7 +152,16 @@
     const bodyEvent=events.find(event=>event.id==='vision.body_posture');
     if(bodyEvent){used.add(bodyEvent.id);eventCards.push(bodyEvent);}
     eventCards.push(...events.filter(event=>!used.has(event.id)));
-    return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
+    return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], startSources,events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
+  }
+  function eventOptions(capabilities, {internal=false,includeStartSources=false} = {}) {
+    const events=(capabilities?.events || []).filter(event=>!event.manual && !event.startSource && event.id!=='manual'
+      && (!internal || event.id!=='system.timer'));
+    const ids=new Set(events.map(event=>event.id));
+    const eventCards=(capabilities?.eventCards || []).filter(group=>includeStartSources || !group.manual && !group.startSource && group.id!=='manual')
+      .map(group=>group.variants?{...group,variants:group.variants.filter(event=>ids.has(event.id))}:group)
+      .filter(group=>group.variants?group.variants.length:ids.has(group.id) || includeStartSources && (group.startSource || group.manual || group.id==='manual'));
+    return {events,eventCards};
   }
   function eventDefaults(event) {
     const where = schemaDefaults(event?.schema || event?.params_schema || {properties: {}}, false);
@@ -175,7 +188,7 @@
   function eventGroups(items) {
     const groups=[{id:'user',label:'用户触发',items:[]},{id:'local',label:'本机感知',items:[]},
       {id:'peer',label:'同伴事件',items:[]},{id:'system',label:'系统事件',items:[]}];
-    for(const item of items || [])groups[item.manual?0:item.id?.startsWith('system.')?3:
+    for(const item of items || [])groups[item.manual || item.startSource || item.id==='manual'?0:item.id?.startsWith('system.')?3:
       item.id?.startsWith('device.') || item.id==='peer.message'?2:1].items.push(item);
     return groups.filter(group=>group.items.length);
   }
@@ -503,9 +516,10 @@
     return {...copy(definition), steps: [...copy(definition.steps), step]};
   }
   function setTrigger(definition, event, where, catalog) {
-    if(event?.manual || event?.id==='manual')event=null;
-    // A trigger starts a behavior; it neither selects nor authorizes a device
-    // transition. Event schema/source and transition legality are validated separately.
+    if(event?.manual || event?.startSource || event?.id==='manual')
+      throw new Error('用户请求用于启动整个流程，不能作为内部等待事件；自动继续请选择“自动衔接”。');
+    // Event schema/source and transition legality are validated separately.
+    // null explicitly means automatic continuation for an internal transition.
     const result = copy(definition);
     if(event)result.reusable=false;
     result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
@@ -758,7 +772,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,
-    capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
+    capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,callableEndpoints,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

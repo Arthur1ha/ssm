@@ -37,11 +37,11 @@
 .statechart-dialog-layer header button { border:0; background:transparent; color:var(--color-text-muted); font:20px var(--font-sans); }
 .statechart-parent-scene { position:absolute; inset:0; width:0; height:0; }
 .statechart-parent-connections { position:absolute; width:1px; height:1px; overflow:visible; pointer-events:none; }
-.statechart-parent-connections path { fill:none; stroke:var(--color-rule-border); stroke-width:1.5; vector-effect:non-scaling-stroke; }
+.statechart-parent-connections path { fill:none; stroke:var(--color-border-strong); stroke-width:1.2; vector-effect:non-scaling-stroke; }
 .statechart-parent-edge-label { display:block; overflow:hidden; padding:3px 5px; color:var(--color-text-muted); background:var(--color-bg); font:var(--text-caption)/1.5 var(--font-sans); text-overflow:ellipsis; white-space:nowrap; }
 .statechart-parent-state { display:grid; place-items:center; color:var(--color-text-muted); pointer-events:none; }
-.statechart-parent-decision { pointer-events:none; }
-.statechart-composite-frame { position:absolute; border:1px solid var(--color-rule-border); border-radius:var(--radius-card); background:var(--color-rule-surface); pointer-events:none; }
+.statechart-parent-decision { border-color:var(--color-border-strong); background:var(--color-surface-1); color:var(--color-text-dim); pointer-events:none; }
+.statechart-composite-frame { position:absolute; border:1px solid var(--color-border); border-radius:var(--radius-card); background:var(--color-surface-1); pointer-events:none; }
 .statechart-composite-frame > header { display:flex; align-items:center; justify-content:space-between; gap:14px; height:52px; margin:0 16px; border-bottom:1px solid var(--color-border); pointer-events:auto; }
 .statechart-composite-frame nav { color:var(--color-text); font:var(--text-caption)/1.4 var(--font-sans); }
 .statechart-composite-frame > header > div:last-child { display:flex; align-items:center; gap:10px; }

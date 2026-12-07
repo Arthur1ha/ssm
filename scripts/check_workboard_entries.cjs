@@ -31,10 +31,10 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
           setDraft(next);props.onDraftChange(next);
         };
         React.useEffect(()=>{props.onDraftChange({...props.record,complete:true,dirty:false,layout:{nodes:[],edges:[]}});},[]);
+        window.__entryComposition=props.composition;
         return E('div',null,
           props.composition.header({workspaceName:props.record.name,stateCount:null}),
-          ...graph.transitions.map(edge=>E('div',{key:edge.id,'data-transition':edge.id},
-            props.composition.transitionInspector({item:{...edge,definition:{trigger:edge.trigger}},graph}))));
+          ...graph.transitions.map(edge=>E('div',{key:edge.id,'data-transition':edge.id})));
       };
       const definition={origins:['user_delegated','agent_autonomous'],steps:[],graph:{
         entry:'start',nodes:[{id:'start',field:'ism',value:'OFF'},{id:'middle',field:'ism',value:'ON'},
@@ -61,9 +61,9 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
       __renderEntries('disabled');
     });
     await page.waitForSelector('[data-automatic-status="paused"]');
-    assert.equal(await page.$eval('[data-transition="entrance"] [data-entry-status]',node=>node.dataset.entryStatus),'paused');
-    assert.equal(await page.$eval('[data-transition="middle-wait"] [data-entry-status]',node=>node.dataset.entryStatus),'waiting',
-      'The same event in the middle of a chain remains an internal wait');
+    assert.equal(await page.$('.statechart-entry-settings'),null,'The workboard injects no redundant per-transition entry explanation');
+    assert.equal(await page.evaluate(()=>__entryComposition.transitionInspector),undefined);
+    assert.equal(await page.evaluate(()=>__entryComposition.transitionStatus),undefined);
     assert.equal(await page.$('input[type="checkbox"]'),null,'The redundant event-start checkbox is removed');
     await page.click('.workspace-entry-toggle');
     await page.waitForSelector('[data-automatic-status="enabled"]');
@@ -77,8 +77,6 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
     await page.evaluate(()=>__renderEntries('new'));
     await page.waitForSelector('[data-workboard-id="board-new"] [data-automatic-status="enabled"]',{timeout:5000})
       .catch(async error=>{throw new Error(error.message+'\n'+JSON.stringify({errors,body:await page.$eval('body',node=>node.innerHTML)}));});
-    assert.equal(await page.$eval('[data-transition="entrance"] [data-entry-status]',node=>node.dataset.entryStatus),'enabled',
-      'A newly authored event entrance automatically defaults to enabled');
     await page.click('.workspace-entry-toggle');
     await page.waitForSelector('[data-automatic-status="paused"]');
     await page.click('.workboard-save');

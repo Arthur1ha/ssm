@@ -1,6 +1,8 @@
 /* Presentation-only regression: no API, model, runtime data or device calls. */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const code=fs.readFileSync('app/src/utils/behaviorLayout.js','utf8')+'\n'+fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8').split('/* One behavior editor')[0];
+const workspace=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8');
+const code=fs.readFileSync('app/src/utils/behaviorLayout.js','utf8')+'\n'+workspace.slice(
+  workspace.indexOf('function behaviorBoardUpdateDefinition'),workspace.indexOf('/* One behavior editor'));
 const context=vm.createContext({});vm.runInContext(code,context);
 // ELK uses realm-local Array checks; instantiate its graph adapter in Node's
 // realm rather than passing graph objects across a VM boundary.
