@@ -41,6 +41,38 @@ def test_indexes_page_large_teachings_and_exact_detail_remains_retrievable():
     assert detail['catalog']['hash'] == full['catalog']['hash'] and full == original
 
 
+@pytest.mark.asyncio
+async def test_index_and_exact_queries_preserve_configuration_limits_without_exposing_history():
+    source = snapshot(count=1)
+    record, = source['behaviors']
+    record.update(executable=False, execution_reasons=[{'code': 'capability_changed'}],
+                  source_text='private authoring text', history=[{'revision': 1}])
+    record['definition']['origins'] = ['user_delegated']
+    source['policies'] = [{'policy_id': 'policy', 'name': 'Configured policy',
+        'desired_status': 'enabled', 'valid': False,
+        'validation_reasons': [{'code': 'candidate_capability_changed'}],
+        'definition': {'trigger': {'event_id': 'signal'}, 'mode': 'fixed'}}]
+    original = deepcopy(source)
+    async def api(*_args, **_kwargs):
+        return source
+    index = await list_training({'unit_id': 'go2'}, {}, api)
+    behavior, = index['behaviors']
+    assert behavior['executable'] is False
+    assert behavior['execution_reasons'] == record['execution_reasons']
+    assert behavior['origins'] == ['user_delegated']
+    assert not {'source_text', 'history', 'definition'} & behavior.keys()
+    policy, = index['policies']
+    assert policy['valid'] is False
+    assert policy['validation_reasons'] == source['policies'][0]['validation_reasons']
+    detail = await list_training({'unit_id': 'go2', 'teaching_id': record['teaching_id'],
+                                  'details': True}, {}, api)
+    full, = detail['behaviors']
+    assert full['definition'] == record['definition']
+    assert full['execution_reasons'] == behavior['execution_reasons']
+    assert not {'source_text', 'history'} & full.keys()
+    assert source == original
+
+
 @pytest.mark.parametrize('details', [False, True])
 @pytest.mark.parametrize('selector,field,identity', [
     ('teaching_id', 'behaviors', 'teaching_id'), ('policy_id', 'policies', 'policy_id'),

@@ -130,6 +130,8 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 模型工具 `list_training` 默认返回分页索引，转换索引仅列可教导项；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。未指定 ID 时，即使 `details=true` 也只返回索引。指定确切对象、转换或事件 ID 时，仅返回所选类别及对象，忽略浏览用的 `offset/limit`；`details=true` 返回其完整详情，确切转换 ID 可读取不可教导项的属性。`context_page` 标记内容层级、查询是否限定 ID、分页总数和剩余页，`missing_ids` 按类别报告未找到的请求 ID。ID 查询中其他类别的空列表不表示该类没有对象。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
 
+配置存在性与执行资格分别投影：角色决策上下文与只读查询保留当前存储中未删除的行为和响应策略，不因禁用、能力指纹不符、定义失效或调用来源不符而隐去对象。行为索引包含已声明的 `origins`；已知执行限制以 `executable=false/execution_reasons` 表示，响应策略的定义有效性以 `valid/validation_reasons` 表示，启用状态仍由 `desired_status` 表示。缺少执行限制字段不表示获准执行；索引可用于读取确切定义和解释限制，不能恢复失效配置、绕过确认或替代派发时复核。当前查看对象及未保存草案仅提供指代上下文，本轮用户原话决定是否修改它们或创建独立对象。
+
 读请求使用 Cookie 会话；下表配置写入均要求管理员 Cookie 和 CSRF，版本冲突拒绝。配置写入不派发物理动作；更新沿既有设备作用域 `training.updated` SSE 通知。
 
 | 接口 | 请求及结果约束 |
@@ -167,4 +169,5 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | 视频播放 | `GET /api/go2/video/config` 读取 ICE；Cookie＋CSRF `POST /api/go2/video/offer` 提交单个 recvonly 视频 offer，返回 `{sdp,type:"answer",viewer_id}`；同样认证 `DELETE /api/go2/video/viewers/{viewer_id}` 释放。拒绝上传媒体、音频及 data channel；每会话最多 2 个、全局 4 个播放器 |
 | 兼容视频 | 同源 `WS /api/go2/video/frames` 校验 Origin、Cookie 及会话有效性；每会话最多 2 个、全局 4 个连接。每帧二进制 JPEG 绘制后回复 `next` 才发送最新帧；不积压历史帧，不接受设备控制。失败降级 MJPEG/快照；隐藏、离开、断流或源连接变化释放资源 |
 | 视频源诊断 | 管理员 `GET /api/go2/diagnostics/video-source` 返回源帧尺寸、时钟及协商编码；可选 `sample=true` 仅查询一次官方 `videohub/1001` 取图接口，返回取图状态与图片尺寸，不返回图片、SDP 或凭据。取图不改变视频质量设置；离线或连接变更不可返回旧证据 |
+| 感知识别原帧 | 认证 `GET /api/go2/diagnostics/perception/frame` 返回已有语义观察实际使用的原图片，查询参数 `observation_id` 为 `vision.hand_gesture`（默认）或 `vision.body_posture`；不额外取图。`X-Perception-Evidence` 为 JSON，包含 `observation_id/frame/diagnostics/observation`，与返回图片使用同一帧证据；`X-Frame-Id/Source/Timestamp` 标识原帧、来源及采集时间。响应禁止缓存；原帧已淘汰、过期、离线、连接或目标代次失效时返回 503，不以其他图片替代 |
 | 感知诊断 | `GET /api/go2/diagnostics/perception` 返回最近语义观察及原帧身份、模型可用性和最近触发阶段；`motion.diagnostics` 按观察 ID 返回检测数量、原始类别/分数、确认状态及关节不可用或几何未分类原因，可包含膝关节角度，不返回原始关键点；诊断与对应的 `motion.observation_frames` 使用同一原帧证据，不代表已确认的语义事件。最近触发阶段包含响应未选中的原因、候选不可用原因及当时的机器狗身体状态。`motion.observation_frames` 按观察 ID 保留各自的原帧身份、采集时间及目标代次，`fresh_by_observation` 分别表示两类观察证据的新鲜性，`fresh` 仅在连接在线且两类证据均新鲜时为 true。分支独立更新，缺少某类观察键不表示该类未知，另一类更新不能刷新其证据时间；`image` 返回识别取图来源、状态、实际像素尺寸与原帧年龄，旧观察不能当作当前事实。连接 `video` 诊断区分源帧尺寸、协商编码、接收帧率、解码前后队列深度、丢帧数量、图片等待耗时与源时钟速率比；`perception_image` 与感知诊断的 `image` 同义。时钟不相容时源 PTS 时间轴偏差为 null，该偏差不表示相机到屏幕的端到端时延 |

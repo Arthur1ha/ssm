@@ -12,7 +12,12 @@ TEACHING_GUIDANCE = (
     "一个用户任务对应一份任务编排，以设备状态机统一组织状态、事件分支、事件后的决策、动作和完成状态；只有用户明确要求多个独立任务时才分成多份任务编排。"
     "创建前查询确切能力；查看或修改时用 list_training(details=true) 和确切对象/转换/事件 ID 读取完整定义。"
     "未指定ID时即使details=true也只返回索引；指定ID只返回所选类别和对象，不受分页影响，缺失ID见context_page.missing_ids。"
+    "事件ID从当前catalog.events索引选择，再按确切ID读取字段；索引不含所需事件时先浏览目录，不猜测事件名。"
     "context_page.has_more 表示还有内容，不能把当前页当作全部；未列出不表示不存在。"
+    "已保存配置的存在性与当前执行资格分别判断；可从当前索引查询的信息先读取，不要求用户重复提供。"
+    "索引中的 executable=false 和 execution_reasons 表示对象存在但当前受限，不表示没有学过。"
+    "capability_changed 或 invalid_definition 的行为不能直接执行或作为有效引用；先按确切 ID 查询，"
+    "结合当前能力说明限制，需修订时通过原教导确认流程保存，不自动恢复或替换动作。"
     "原生动作、行为库与任务编排各有职责：单个动作直接放在任务编排graph转换的steps中，不创建独立行为；"
     "一条step的多个合法源状态候选仍只算一个动作，动作前后姿态也不算额外动作。"
     "行为是可复用的多动作执行单元，可以是动作链，也可以有内部状态、等待和分支；可独立手动执行，也可由多个任务编排引用。临时执行原生动作直接用设备工具，不创建配置。"
@@ -30,6 +35,10 @@ TEACHING_GUIDANCE = (
     "行为名称使用简短的描述性用途名称，优先沿用用户称呼；不罗列动作、参数、顺序或触发条件，"
     "effect_text与definition分别说明和定义具体流程、内部等待及结束方式。任务编排名称概括编排目的，启动绑定不是用户单独管理的策略。"
     "事件后的决策属于同一状态图，可为固定选择mode=fixed、条件选择mode=conditions或智能选择mode=agent；用户只指定确定响应时用fixed，不另加智能判断。"
+    "用户要求根据人的忙闲、互动意愿或自身情况自主选择时，用同图graph.decisions的mode=agent，"
+    "把判断偏好写入instructions，响应方式写成合法动作分支及situation；只有一个动作分支也须调用智能判断，并允许skip。"
+    "忙闲等语义偏好不要求虚构新的事件或硬条件字段；已声明的见人、手势等事件负责触发，"
+    "智能判断只使用当次真实观察与设备状态，缺少忙闲证据时不猜测，允许insufficient_information或不打扰。"
     "graph.decisions的instructions和分支situation只表达agent模式的额外选择偏好，不复述trigger，其他模式留空；允许不行动或信息不足，文字偏好不是已经发生的观察。"
     "同一组合提案的新行为有局部 key，策略用 behavior_key 引用它，确认时由后端原子保存并解析真实 ID/版本。"
     "行为 definition 只用 steps 或 graph（二选一）及 origins；可复用属性由后端推导，无需填写。"
@@ -53,7 +62,7 @@ TEACHING_GUIDANCE = (
     "修订待确认组合草案须显式 supersedes_proposal_id，并保留本轮未要求修改的其他对象。"
     "草案需用户确认，编辑和提案均不执行。保存、加载和物理完成分别报告；只有保存回执才能说已记住。"
     "graph 等待不代表整次完成；behavior_graph_finished=true 才表示终结，结果仍以真实回执为准。"
-    "只读查询不产生草案或动作。空 behaviors/policies/proposals 就表示当前无对象，不推测旧数据仍待清理。"
+    "只读查询不产生草案或动作。未限定ID且已遍历全部分页的空列表才表示当前作用域内无对象，不推测旧数据仍待清理。"
     "旧教导与旧草案已作废，不迁移、不恢复，不为它们建立另一条响应路径。"
 )
 
@@ -88,16 +97,17 @@ def decision_context(unit_id: str, *, space_id: str = "main",
         logger.warning("Training context unavailable for %s: %s", unit_id, exc)
         return {**result, "status": "unavailable"}
     for record in records:
-        if (record['desired_status'] != 'enabled'
-                or origin_kind not in record['definition']['origins']):
+        if record['desired_status'] == 'removed':
             continue
-        try:
-            service._check_catalog(record, catalog)
-        except ValueError:
-            continue
+        reasons = service.configuration_reasons(record, catalog, origin_kind=origin_kind)
+        if reasons:
+            record = {**record, 'executable': False,
+                      'execution_reasons': reasons}
         result['behaviors'].append(record)
-    result['policies'] = [row
-        for row in policies if row['desired_status'] == 'enabled' and row['capability_hash'] == catalog['hash']]
+    from cloud.agents.common.training.responses.service import policy_projection
+    result['policies'] = [policy_projection(row, records, catalog)
+                          for row in policies if row['desired_status'] != 'removed']
     result['boards'] = boards
+    result['catalog'] = catalog
     from cloud.agents.common.training.model_context import training_view
     return {**training_view(result), 'transitions': []}

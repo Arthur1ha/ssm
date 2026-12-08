@@ -110,7 +110,9 @@ def test_all_policy_projections_follow_updates_without_rewriting_policy_history(
     assert all(row['revision'] == 1 and row['history'] == [] for row in policies)
     assert all(row['definition']['candidates'][0]['revision'] == latest['revision'] for row in policies)
     projected = training.snapshot(env.card['unit_id'], env.session)['policies']
-    assert projected == policies
+    records = store.list_records(env.card['unit_id'], space_id='main')
+    assert projected == [service.policy_projection(row, records, env.catalog) for row in policies]
+    assert all(row['valid'] is True and row['validation_reasons'] == [] for row in projected)
     with store.partition_lock(env.card['unit_id'], space_id='main') as data:
         assert data == before
 

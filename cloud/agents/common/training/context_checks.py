@@ -12,6 +12,7 @@ from cloud.agents.common.check_fixtures import JsonReplyModel
 from cloud.agents.common.runner import GraphRun, run_role_graph
 from cloud.agents.common.training import service, store
 from cloud.agents.common.training.catalog import catalog_for
+from cloud.agents.common.training.check_fixtures import person_greeting_fixture
 from cloud.agents.common.training.context import decision_context
 from cloud.agents.common.training.models import ApplyTraining
 from cloud.agents.common.training.tools import prepare_training_application
@@ -111,6 +112,9 @@ def test_new_session_sees_confirmed_teaching_and_current_state(teachings, role):
         else:
             assert context["device_state"]["body_state"] == "lying"
             assert training['transitions'] == []
+            events = training['catalog']['events']
+            assert {'vision.owner_recognized', 'vision.stranger_recognized'} <= {row['id'] for row in events}
+            assert all('params_schema' not in row for row in events)
 
 
 @pytest.mark.parametrize("role", ["lamp", "go2"])
@@ -122,12 +126,21 @@ def test_each_model_turn_refreshes_revision_disable_and_removal(teachings, role)
     for status in ("disabled", "removed"):
         changed = store.commit(changed | {"desired_status": status},
                                expected_revision=changed["revision"], proposal_id=status)
-        assert teachings.messages(role)[1]["training"]["behaviors"] == []
+        behaviors = teachings.messages(role)[1]["training"]["behaviors"]
+        if status == 'removed':
+            assert behaviors == []
+        else:
+            record, = behaviors
+            assert record['desired_status'] == 'disabled' and record['executable'] is False
+            assert record['execution_reasons'] == [{'code': 'disabled'}]
 
 
 @pytest.mark.parametrize("role", ["lamp", "go2"])
-@pytest.mark.parametrize("change", ["capability", "definition", "origin"])
-def test_incompatible_or_wrong_origin_rules_are_not_offered(teachings, role, change):
+@pytest.mark.parametrize("change,code", [("capability", "capability_changed"),
+                                       ("definition", "invalid_definition"),
+                                       ("origin", "training_origin_mismatch")])
+@pytest.mark.asyncio
+async def test_incompatible_current_behaviors_remain_discoverable_but_blocked(teachings, role, change, code):
     saved = teachings.save(role)
     changed = deepcopy(saved)
     if change == "capability":
@@ -135,10 +148,28 @@ def test_incompatible_or_wrong_origin_rules_are_not_offered(teachings, role, cha
     elif change == "definition":
         changed["definition"]["steps"][0]["transition_ids"] = ["obsolete_transition"]
     else:
-        changed["definition"]["origins"] = ["agent_autonomous"]
+        changed['definition']['origins'] = ['agent_autonomous']
     store.commit(changed, expected_revision=1, proposal_id="incompatible")
+    before = store.list_records(saved['unit_id'], space_id='main')
     context = teachings.messages(role)[1]["training"]
-    assert context["behaviors"] == [] and context["transitions"] == []
+    record, = context['behaviors']
+    assert record['teaching_id'] == saved['teaching_id']
+    assert record['name'] == saved['name'] and record['effect_text'] == saved['effect_text']
+    assert record['executable'] is False
+    assert record['execution_reasons'] == [{'code': code}]
+    assert 'definition' not in record and context['transitions'] == []
+    assert record['origins'] == changed['definition']['origins']
+    if change != 'origin':
+        with pytest.raises(service.TrainingError, match=code):
+            service._check_catalog(changed, catalog_for(teachings.cards[role]))
+    async def api(*_args, **_kwargs):
+        return service.snapshot(saved['unit_id'], teachings.session)
+    # A visible index never authorizes the same record through the apply path.
+    with pytest.raises(ValueError, match=('unknown or untrainable transition' if change == 'definition' else code)):
+        await prepare_training_application({
+            'unit_id': saved['unit_id'], 'teaching_id': record['teaching_id'],
+            'revision': record['revision']}, teachings.session, api)
+    assert store.list_records(saved['unit_id'], space_id='main') == before
 
 
 def test_context_cannot_read_another_space_and_reports_storage_failure(teachings, monkeypatch):
@@ -152,6 +183,52 @@ def test_context_cannot_read_another_space_and_reports_storage_failure(teachings
     monkeypatch.setattr(store, "list_records", unreadable)
     assert decision_context(unit) == {
         "unit_id": unit, "status": "unavailable", "behaviors": [], "policies": [], "transitions": []}
+
+
+@pytest.mark.parametrize('change,code', [
+    ('capability', 'capability_changed'),
+    ('candidate', 'candidate_unavailable'),
+    ('origin', 'candidate_requires_pure_behavior'),
+    ('disabled', None),
+    ('removed', None),
+])
+def test_policy_discovery_retains_configuration_limits_and_matches_api(teachings, change, code):
+    from cloud.agents.common.training.responses.service import snapshot as policy_snapshot
+
+    fixture = person_greeting_fixture()
+    record, = fixture['records']
+    policy, = fixture['policies']
+    if change == 'capability':
+        policy['capability_hash'] = '0' * 64
+    elif change == 'candidate':
+        record['desired_status'] = 'disabled'
+    elif change == 'origin':
+        record['definition']['origins'] = ['user_delegated']
+    else:
+        policy['desired_status'] = change
+    with store.partition_lock('go2', space_id='main', write=True) as data:
+        data['records'][record['teaching_id']] = record
+        data['response_policies'][policy['policy_id']] = policy
+    with store.partition_lock('go2', space_id='main') as data:
+        before = deepcopy(data)
+    context = teachings.messages('go2')[1]['training']
+    api = policy_snapshot('go2', teachings.session)
+    training_api = service.snapshot('go2', teachings.session)
+    assert api['policies'] == training_api['policies']
+    if change == 'removed':
+        assert context['policies'] == api['policies'] == []
+    else:
+        index, = context['policies']
+        full, = api['policies']
+        assert index['policy_id'] == policy['policy_id']
+        assert index['desired_status'] == policy['desired_status']
+        assert index['valid'] == full['valid'] == (code is None)
+        assert index['validation_reasons'] == full['validation_reasons']
+        if code:
+            assert index['validation_reasons'][0]['code'] == code
+        assert 'definition' not in index
+    with store.partition_lock('go2', space_id='main') as data:
+        assert data == before
 
 
 def test_semantic_lighting_tasks_can_apply_saved_teaching_without_editing_it():

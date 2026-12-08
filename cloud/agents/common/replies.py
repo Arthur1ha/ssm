@@ -192,9 +192,10 @@ def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
             "工具调用格式无效，未执行新动作。", "模型返回空内容，未执行新动作。",
             "模型回复格式无效，未执行新动作。", "模型回复未完整生成，未执行新动作。",
             "暂时无法可靠理解下一步；已执行的动作不会重发。",
+            "模型服务响应超时，本轮未生成新的操作。",
         } else "后续处理未完成。"
         if any(step.get("tool") == "list_training" for step, _ in results):
-            return "已查询当前事件，但" + diagnosis + "本次没有新增或修改事件。"
+            return "已读取教导配置，但" + diagnosis + "本次没有生成新草案，也没有保存修改。"
         return "查询已返回，但" + diagnosis + "本次未执行新的操作。"
     kinds = {step_kind(step) for step, result in results if result.get("result") in SUCCESS}
     if "training_proposal" in kinds:

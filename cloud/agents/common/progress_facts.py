@@ -96,6 +96,75 @@ def public_decision_basis(value: object) -> dict:
     return {"reason": reason, "evidence": evidence}
 
 
+def public_training_query(value: object) -> dict:
+    """Bound configuration query facts, including across repeated SSE projections."""
+    if not isinstance(value, dict) or value.get('detail') not in {'full', 'index'}:
+        return {}
+    result = {'detail': value['detail'], 'items': []}
+    kinds = {'behavior', 'policy', 'board', 'proposal', 'transition', 'event'}
+    rows = value.get('items')
+    for row in (rows[:20] if isinstance(rows, list) else []):
+        if not isinstance(row, dict) or row.get('kind') not in kinds:
+            continue
+        item = {key: _scalar(row[key]) for key in ('kind', 'name', 'summary', 'status')
+                if isinstance(row.get(key), str)}
+        if type(row.get('revision')) is int:
+            item['revision'] = row['revision']
+        if type(row.get('available')) is bool:
+            item['available'] = row['available']
+        if item.get('name'):
+            result['items'].append(item)
+    for key in ('count', 'missing_count'):
+        if type(value.get(key)) is int and value[key] >= 0:
+            result[key] = value[key]
+    if type(value.get('has_more')) is bool:
+        result['has_more'] = value['has_more']
+    return result
+
+
+def training_query_facts(view: dict, catalog: dict) -> dict:
+    """Describe what this query actually returned, never infer current device facts."""
+    page = view.get('context_page') or {}
+    events = {row['id']: row for row in catalog.get('events', [])}
+    rows = []
+    for field, kind in (('boards', 'board'), ('behaviors', 'behavior'), ('policies', 'policy'),
+                        ('proposals', 'proposal'), ('transitions', 'transition'), ('events', 'event')):
+        source = view.get('catalog', {}) if field in {'transitions', 'events'} else view
+        for record in source.get(field, []):
+            item = {'kind': kind, 'name': record.get('name') or record.get('summaryText') or ''}
+            for key in ('revision', 'available'):
+                if key in record:
+                    item[key] = record[key]
+            item['status'] = record.get('desired_status') or record.get('status') or ''
+            if kind == 'behavior':
+                item['summary'] = record.get('effect_text') or record.get('transitionLabel') or ''
+                if record.get('executable') is False:
+                    item['status'] = 'restricted'
+            elif kind == 'board':
+                item['summary'] = f"包含 {len(record.get('policy_ids', []))} 个事件入口"
+            elif kind == 'policy':
+                definition = record.get('definition') or record
+                trigger = definition.get('trigger') or {}
+                name = (events.get(trigger.get('event_id')) or {}).get('name')
+                mode = {'fixed': '固定响应', 'conditions': '按条件选择', 'agent': '智能选择'}.get(definition.get('mode'))
+                item['summary'] = ' · '.join(text for text in (name, mode) if text)
+                if record.get('valid') is False:
+                    item['status'] = 'restricted'
+            elif kind == 'event':
+                item['summary'] = record.get('description') or ''
+            elif kind == 'transition':
+                labels = (catalog.get('presentation') or {}).get('actions') or {}
+                item['name'] = labels.get(record.get('action')) or item['name']
+                states = (catalog.get('state_fields', {}).get(record.get('state_field')) or {}).get('labels', {})
+                source_state, target_state = record.get('src'), record.get('completion_state', record.get('dst'))
+                if source_state in states and target_state in states:
+                    item['summary'] = f"{states[source_state]} → {states[target_state]}"
+            rows.append(item)
+    return public_training_query({'detail': page.get('detail', 'index'), 'items': rows,
+        'count': len(rows), 'missing_count': sum(len(ids) for ids in page.get('missing_ids', {}).values()),
+        'has_more': any(page.get('has_more', {}).values()) or len(rows) > 20})
+
+
 def public_tool_result(value: object, *, result_kind="action", depth=0) -> dict:
     """Typed, bounded receipt facts; no arbitrary result/context/memory dictionaries."""
     if not isinstance(value, dict) or depth > 2:
@@ -106,6 +175,10 @@ def public_tool_result(value: object, *, result_kind="action", depth=0) -> dict:
     failed = value.get("result") in {"error", "partial", "blocked", "rejected", "timeout", "unknown"}
     result = {key: _scalar(value[key], 8192 if key == "message" and failed else 400) for key in fields if key in value
               and isinstance(value[key], (str, bool, int, float))}
+    if result_kind == 'query':
+        query = public_training_query(value.get('training_query'))
+        if query:
+            result['training_query'] = query
     if result_kind == 'training' and isinstance(value.get('behavior_path'), list):
         result['behavior_path'] = [{key: _scalar(frame[key], 128) for key in
             ('teaching_id', 'revision', 'node_id', 'transition_id') if key in frame

@@ -62,7 +62,7 @@ class BehaviorTransition(StrictModel):
     behavior: BehaviorCall | None = None
     completion: Literal['continue', 'finish'] = Field(default='continue',
         exclude_if=lambda value: value == 'continue',
-        description='原生动作真实完成后继续或结束本图；finish允许单节点一次性自循环，不重复派发')
+        description='仅供steps原生动作真实完成后继续或结束本图；引用behavior时省略此字段，只用behavior.completion。finish允许单节点一次性自循环，不重复派发')
 
     @model_validator(mode='after')
     def one_transition_execution(self):

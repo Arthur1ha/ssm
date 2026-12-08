@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -899,6 +900,46 @@ async def go2_perception_diagnostics(context=Depends(require_authenticated_read)
             'availability': motion_detector.availability(),
             'triggers': [worker.last_trigger for worker in person_teachings._motion_listeners
                          if worker.last_trigger is not None]}
+
+
+@router.get('/diagnostics/perception/frame')
+async def go2_perception_frame(
+    observation_id: Literal['vision.hand_gesture', 'vision.body_posture'] = 'vision.hand_gesture',
+    context=Depends(require_authenticated_read),
+):
+    """Read the exact original behind a motion result, without another capture."""
+    from cloud.go2.perception.vision import frame_is_fresh, image_work
+    motion = vision_loop.latest_motion or {}
+    evidence = dict((motion.get('observation_frames') or {}).get(observation_id) or {})
+    diagnostics = dict((motion.get('diagnostics') or {}).get(observation_id) or {})
+    observation = (motion.get('observations') or {}).get(observation_id)
+    frame_id = evidence.get('frame_id')
+    sample = vision_loop.get_frame_sample(frame_id) if type(frame_id) is int else None
+    session = getattr(go2, '_odom_session_id', None)
+
+    def current():
+        from cloud.space.user_goals import get_goal_registry
+        return (go2.is_connected and evidence.get('camera_session_id') == session
+                and getattr(go2, '_odom_session_id', None) == session
+                and frame_is_fresh(evidence)
+                and get_goal_registry().is_current(evidence.get('goal_revision')))
+
+    if sample is None or not current():
+        raise HTTPException(status_code=503, detail='暂无新鲜的识别原帧')
+    jpeg = sample if isinstance(sample, bytes) else await image_work(sample.jpeg)
+    if not current():
+        raise HTTPException(status_code=503, detail='识别原帧已失效')
+    media_type = 'image/png' if jpeg.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg'
+    return Response(content=jpeg, media_type=media_type, headers={
+        'Cache-Control': 'private, no-store',
+        'X-Frame-Id': str(evidence['frame_id']),
+        'X-Frame-Source': evidence.get('image_source', 'video'),
+        'X-Frame-Timestamp': str(evidence['ts']),
+        'X-Perception-Evidence': json.dumps({
+            'observation_id': observation_id, 'frame': evidence,
+            'diagnostics': diagnostics, 'observation': observation,
+        }, ensure_ascii=True, separators=(',', ':')),
+    })
 
 
 @router.get("/vision/stream")

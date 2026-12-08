@@ -103,6 +103,8 @@ def prepare_manual(value, card, context):
 
 def draft_context(value):
     return {'behavior_draft': value,
-        'instruction': '这是用户当前编辑的未保存行为草案。根据本轮原话修改同一完整定义，'
-        '通过原 propose_training 产生待确认提案；编辑不执行，不表示观察事件已发生。'
-        '保留未要求修改的触发、动作顺序、条件和参数。'}
+        'instruction': '这是用户当前编辑的未保存行为草案，仅作指代上下文，不决定本轮目标。'
+        '只有本轮原话要求修改它时，才修改同一完整定义，通过原 propose_training 产生待确认提案，'
+        '保留未要求修改的触发、动作顺序、条件和参数。独立新要求创建新对象；'
+        '提到其他已有行为时查询对应行为，不因打开此草案而并入本草案。'
+        '编辑不执行，不表示观察事件已发生。'}

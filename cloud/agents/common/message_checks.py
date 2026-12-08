@@ -178,7 +178,8 @@ async def test_query_then_model_timeout_does_not_invent_pending_training(agent_i
         effect_ledger=FileEffectLedger(tmp_path / 'effects'))
     assert model.calls == 2 and dispatched == ['list_training']
     assert current.status == 'error' and current.reply_source == 'runtime'
-    assert '没有新增或修改事件' in current.response
+    assert '模型服务响应超时' in current.response
+    assert '没有生成新草案，也没有保存修改' in current.response
     assert '清理' not in current.response and '待处理' not in current.response
     assert current.steps[0]['result']['records'] == []
 

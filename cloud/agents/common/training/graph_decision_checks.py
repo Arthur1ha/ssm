@@ -1,6 +1,7 @@
 """Internal choices retain the original Graph and per-action authority."""
 from copy import deepcopy
 from dataclasses import replace
+import time
 
 import pytest
 
@@ -126,3 +127,43 @@ async def test_model_wait_cannot_preserve_stale_branch_conditions(graph_env, mon
     result = await run(env)
     assert result['result'] == 'blocked' and result['error'] == 'source_state_unavailable'
     assert not env.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('choice', ['skip', 'insufficient_information', 'select'])
+async def test_slow_decision_keeps_no_action_result_without_allowing_stale_dispatch(
+        graph_env, monkeypatch, choice):
+    env = graph_env
+    trigger = {'event_id': 'sensor.signal', 'where': {'detected': True}}
+    branch_graph(env, trigger=trigger)
+    now = time.time()
+    clock = [now]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    event = env.event()
+    published = []
+
+    async def choose(*_):
+        # The event was fresh at admission, but inference takes longer than
+        # its five-second window, as in the real person-greeting incident.
+        clock[0] += 6
+        return {'choice': choice, 'teaching_id': 'other' if choice == 'select' else None,
+                'reason': '没有足够的当次观察，保持安静。' if choice != 'select' else '选择动作',
+                'evidence_refs': []}
+
+    monkeypatch.setattr('cloud.agents.common.training.graph_runtime._select_branch', choose)
+    monkeypatch.setattr('cloud.agents.common.training.graph_runtime._publish_branch',
+                        lambda state, decision, event: published.append(decision))
+    result = await run(env, context=replace(env.context, trigger_event=event))
+    assert result['behavior_graph_finished'] and not env.calls
+    assert result['decision']['choice'] == choice
+    assert [decision['choice'] for decision in published] == [choice]
+    if choice == 'select':
+        assert result['result'] == 'blocked' and result['error'] == 'behavior_event_expired'
+    else:
+        assert result['result'] == 'ok' and result['skipped'] and result['choice'] == choice
+        assert '没有足够的当次观察' in result['reason']
+    replay = await run(env)
+    assert replay['replayed'] and replay['result'] == result['result']
+    if choice != 'select':
+        assert replay['choice'] == choice and replay['reason'] == result['reason']
+    assert len(published) == 1 and not env.calls

@@ -124,6 +124,20 @@ def remove(policy_id, request, session):
     return {'policy': saved, 'saved': True, 'cursor': cursor}
 
 
+def policy_projection(current, records, catalog):
+    """Retain a configured policy and describe validity using shared checks."""
+    current = resolve_policy_references(current, records)
+    reasons = []
+    try:
+        if current['capability_hash'] != catalog['hash']:
+            raise ResponsePolicyError('capability_changed', 409)
+        current['definition'] = validate_policy_definition(current['definition'], records, catalog)
+    except (ResponsePolicyError, ValueError) as exc:
+        reasons.append({'code': getattr(exc, 'code', 'invalid_response_policy'),
+                        'details': getattr(exc, 'details', str(exc))})
+    return {**current, 'valid': not reasons, 'validation_reasons': reasons}
+
+
 def snapshot(unit_id, session):
     training._session(session)
     catalog = catalog_for(training._target(unit_id, session['space_id']))
@@ -132,16 +146,7 @@ def snapshot(unit_id, session):
         for current in data['response_policies'].values():
             if current['desired_status'] == 'removed':
                 continue
-            current = resolve_policy_references(current, data['records'])
-            reasons = []
-            try:
-                if current['capability_hash'] != catalog['hash']:
-                    raise ResponsePolicyError('capability_changed', 409)
-                current['definition'] = validate_policy_definition(current['definition'], data['records'], catalog)
-            except (ResponsePolicyError, ValueError) as exc:
-                reasons.append({'code': getattr(exc, 'code', 'invalid_response_policy'),
-                                'details': getattr(exc, 'details', str(exc))})
-            policies.append({**deepcopy(current), 'valid': not reasons, 'validation_reasons': reasons})
+            policies.append(policy_projection(current, data['records'], catalog))
         return {'unit_id': unit_id, 'space_id': session['space_id'], 'catalog': catalog,
                 'policies': policies, 'cursor': data['cursor']}
 

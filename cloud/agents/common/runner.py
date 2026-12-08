@@ -72,6 +72,7 @@ class _State(TypedDict):
     turns: int
     effects: int
     pending_calls: list[dict]
+    tool_format_repairs: int
     messages: Annotated[list[AnyMessage], add_messages]
 
 
@@ -283,6 +284,13 @@ async def run_role_graph(
         if used:
             messages.append(context_message({"unavailable_tools": sorted(used),
                 "reason": "本次运行已执行过这些一次性操作；沿用原回执，不重复执行。"}))
+        if state.get("decision", {}).get("tool_format_error"):
+            messages.append(SystemMessage(content=(
+                "上一轮 propose_training 的原生工具参数不是合法 JSON，整批调用均未执行。"
+                "请根据原始用户目标、已查询的完整定义和工具 schema 重新生成一次完整草案调用。"
+                "保留全部事件、条件、智能偏好、动作与确切版本，不重复已成功的操作。"
+                "只修正格式，不把草案改成发言，不声称已保存或执行。错误位置："
+                + json.dumps(state["decision"]["tool_format_error"], ensure_ascii=False))))
         messages.insert(0, response_policy)
         emit("model.request", turn=turns, input=messages)
         started = time.monotonic()
@@ -293,7 +301,11 @@ async def run_role_graph(
             emit("model.error", turn=turns, error=type(exc).__name__, message=str(exc),
                  cause=type(exc.__cause__).__name__ if exc.__cause__ else None,
                  cause_message=str(exc.__cause__) if exc.__cause__ else None)
-            current.status, current.response = "error", "暂时无法可靠理解下一步；已执行的动作不会重发。"
+            from openai import APITimeoutError
+            current.status = "error"
+            current.response = ("模型服务响应超时，本轮未生成新的操作。"
+                if isinstance(exc, (TimeoutError, APITimeoutError)) else
+                "暂时无法可靠理解下一步；已执行的动作不会重发。")
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
         check_goal()
         calls = getattr(response, "tool_calls", None) or []
@@ -333,9 +345,22 @@ async def run_role_graph(
             current.status, current.response = "error", "模型回复未完整生成，未执行新动作。"
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
         if getattr(response, "invalid_tool_calls", None):
+            diagnostics = _invalid_tool_details(response, tool_schemas)
             emit("model.error", turn=turns, error="ModelInvalidToolCalls", **details,
-                 invalid_tool_calls=_invalid_tool_details(response, tool_schemas),
+                 invalid_tool_calls=diagnostics,
                  message="模型返回的工具调用参数无法解析，未执行本轮工具调用。")
+            # A proposal has no physical effect and this entire batch was never
+            # dispatched. Let the original Graph request one fresh native call;
+            # never repair JSON ourselves or retry a physical/mixed batch.
+            if ("propose_training" in tool_schemas and "propose_training" not in used
+                    and all(call.get("name") == "propose_training" for call in
+                            [*calls, *response.invalid_tool_calls])
+                    and state.get("tool_format_repairs", 0) == 0
+                    and time.time() < current.deadline - 1):
+                emit("model.tool_format_retry", turn=turns, tool="propose_training")
+                return {"run": asdict(current), "turns": turns, "pending_calls": [],
+                        "tool_format_repairs": 1,
+                        "decision": {"kind": "model", "tool_format_error": diagnostics}}
             current.status, current.response = "error", "工具调用格式无效，未执行新动作。"
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
         if not calls:
@@ -683,7 +708,8 @@ async def run_role_graph(
     graph.add_node("ask", ask_node)
     graph.add_node("finalize", finalize_node)
     graph.add_conditional_edges(START, start_route, {"tool": "tool", "model": "model"})
-    graph.add_conditional_edges("model", model_route, {"tool": "tool", "ask": "ask", "finish": "finalize"})
+    graph.add_conditional_edges("model", model_route,
+                                {"model": "model", "tool": "tool", "ask": "ask", "finish": "finalize"})
     graph.add_conditional_edges("tool", tool_route, {"tool": "tool", "model": "model", "finish": "finalize"})
     graph.add_edge("ask", "model")
     graph.add_edge("finalize", END)
@@ -710,7 +736,8 @@ async def run_role_graph(
                 seed = (legacy_dialogue(saver, config, run.run_id)
                         if "messages" not in values else [])
                 invocation = compiled.ainvoke({"run": asdict(run), "decision": first,
-                    "pending_calls": [], "messages": seed, "turns": len(run.steps),
+                    "pending_calls": [], "tool_format_repairs": 0,
+                    "messages": seed, "turns": len(run.steps),
                     "effects": sum(bool(s.get("effectful")) for s in run.steps)},
                     config, durability="sync")
             output = await run_for_goal(invocation, run.goal_revision)

@@ -75,9 +75,10 @@ def get_text_model(role: str, model_class=None):
         "api_key": os.getenv("OPENAI_API_KEY"),
         "temperature": _text_temperature.get(),
         **_async_client_options(),
+        "timeout": max(1, _int_env("LLM_TIMEOUT", 90)),
     }
     if role == "steward":
-        common.update(timeout=_int_env("LLM_TIMEOUT", 30), max_retries=_int_env("LLM_MAX_RETRIES", 1))
+        common.update(max_retries=_int_env("LLM_MAX_RETRIES", 1))
         # A small generation cap can be consumed before the provider produces
         # a visible reply or tool call. Match the device roles' provider default
         # unless the deployment explicitly sets a budget.
@@ -89,7 +90,7 @@ def get_text_model(role: str, model_class=None):
     # function name. LangChain's structured-output wrapper otherwise adds that
     # tool_choice automatically. Keep its parser and schema validation while
     # allowing the provider's default automatic tool selection.
-    common.update(timeout=35 if role == "lamp" else 30, max_retries=0,
+    common.update(max_retries=0,
                   disabled_params={"tool_choice": None})
     return model_class(model=model, **common)
 

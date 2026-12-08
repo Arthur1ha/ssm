@@ -550,8 +550,17 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             if not await invoke_blocking(_current, state, fresh_state):
                 return {'done': True, 'waiting': False,
                         'result': {'result': 'cancelled', 'error': 'behavior_context_changed'}}
+            # A choice to do nothing is a completed decision, not an action
+            # awaiting fresh dispatch evidence. Preserve it even when model
+            # latency has aged the trigger; ownership was rechecked above.
+            if decision['choice'] != 'select':
+                _publish_branch(state, decision, event)
+                return {'done': True, 'waiting': False, 'decision': decision,
+                        'result': {'result': 'ok', 'choice': decision['choice'],
+                                   'skipped': True, 'reason': decision.get('reason', '')}}
             if admitted.get('trigger') is not None and not _fresh(event):
-                return {'done': True, 'waiting': False,
+                _publish_branch(state, decision, event)
+                return {'done': True, 'waiting': False, 'decision': decision,
                         'result': {'result': 'blocked', 'error': 'behavior_event_expired'}}
             try:
                 still_available = _matching(state, event, fresh_state,
@@ -563,10 +572,6 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                 return {'done': True, 'waiting': False,
                         'result': {'result': 'blocked', 'error': str(exc)}}
             _publish_branch(state, decision, event)
-            if decision['choice'] != 'select':
-                return {'done': True, 'waiting': False, 'decision': decision,
-                        'result': {'result': 'ok', 'choice': decision['choice'],
-                                   'skipped': True, 'reason': decision.get('reason', '')}}
             edge = next(row for row in matches if row['id'] == decision['teaching_id'])
         else:
             edge = matches[0]

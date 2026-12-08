@@ -100,6 +100,24 @@ def _check_catalog(record, catalog):
         raise TrainingError('invalid_definition', details=str(exc)) from exc
 
 
+def configuration_reasons(record, catalog, *, origin_kind=None):
+    """Describe current configuration limits without granting execution.
+
+    A blocked record still exists. Read projections retain it; dispatch keeps
+    using the authoritative checks on the complete, locked record.
+    """
+    reasons = []
+    if record['desired_status'] != 'enabled':
+        reasons.append({'code': record['desired_status']})
+    if origin_kind is not None and origin_kind not in record['definition']['origins']:
+        reasons.append({'code': 'training_origin_mismatch'})
+    try:
+        _check_catalog(record, catalog)
+    except TrainingError as exc:
+        reasons.append({'code': exc.code})
+    return reasons
+
+
 def _commit(data, record, expected_revision, proposal_id):
     try:
         return store.commit_locked(data, record, expected_revision=expected_revision, proposal_id=proposal_id)
@@ -277,11 +295,7 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
             loaded = record['loaded_revision'] == record['revision'] and data['loaded_epoch'].get(record['teaching_id']) == _BOOT_ID
             if not loaded:
                 record['loaded_revision'] = None
-            reasons = []
-            if record['desired_status'] != 'enabled':
-                reasons.append({'code': record['desired_status']})
-            if not capability_matches(record, catalog):
-                reasons.append({'code': 'capability_changed'})
+            reasons = configuration_reasons(record, catalog)
             if not loaded:
                 reasons.append({'code': 'awaiting_load'})
             if not reasons:
@@ -300,8 +314,8 @@ def snapshot(unit_id: str, viewer: dict) -> dict:
             and proposal['proposal_id'] not in data['teaching_receipts']
             and proposal.get('cancelled_at') is None and not proposal.get('superseded_by')
             and proposal['expires_at'] > _now()]
-        from cloud.agents.common.training.responses.validation import resolve_policy_references
-        policies = [resolve_policy_references(row, data['records'])
+        from cloud.agents.common.training.responses.service import policy_projection
+        policies = [policy_projection(row, data['records'], catalog)
                     for row in data['response_policies'].values() if row['desired_status'] != 'removed']
         return {'unit_id': unit_id, 'space_id': viewer['space_id'], 'catalog': catalog,
                 'cursor': data['cursor'], 'records': projected, 'behaviors': projected,

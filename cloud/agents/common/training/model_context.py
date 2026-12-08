@@ -3,14 +3,18 @@ from copy import deepcopy
 
 
 def behavior_index(record):
-    return {key: deepcopy(record[key]) for key in (
+    result = {key: deepcopy(record[key]) for key in (
         'unit_id', 'teaching_id', 'revision', 'name', 'effect_text', 'desired_status',
-        'saved', 'load_status', 'loaded_revision') if key in record}
+        'saved', 'load_status', 'loaded_revision', 'executable', 'execution_reasons') if key in record}
+    if 'origins' in (record.get('definition') or {}):
+        result['origins'] = deepcopy(record['definition']['origins'])
+    return result
 
 
 def policy_index(record):
     result = {key: deepcopy(record[key]) for key in (
-        'unit_id', 'policy_id', 'revision', 'name', 'desired_status', 'valid') if key in record}
+        'unit_id', 'policy_id', 'revision', 'name', 'desired_status', 'valid',
+        'validation_reasons') if key in record}
     definition = record.get('definition') or {}
     result.update({key: deepcopy(definition[key]) for key in ('trigger', 'mode') if key in definition})
     return result

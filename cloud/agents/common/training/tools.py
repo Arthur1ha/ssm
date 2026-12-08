@@ -56,6 +56,7 @@ class ProposeTraining(BaseModel):
     新任务编排的boards[].behavior必须是完整主图定义：expected_revision=0、name、definition.graph和definition.origins。
     引用已有或同草案新建行为时，把behavior={teaching_id或behavior_key,completion}放在主图graph.transitions[]内。
     boards[].behavior本身不能直接填写behavior_key/completion；origins只放definition顶层。
+    转换引用behavior时，结束方式只写behavior.completion（return/finish），不同时写转换顶层completion；顶层completion仅供原生steps使用。
     有entries事件启动绑定时，主图及调用行为的definition.origins须包含agent_autonomous；也供手动启动时同时保留user_delegated。
     图的动作目标节点使用目录completion_state；dst可能是挥手等执行中的临时状态，不一定是完成状态。
     任务编排转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
@@ -71,6 +72,8 @@ class ProposeTraining(BaseModel):
     effect_text 说明实际流程与结束方式，definition 保存动作细节。
     事件后的选择属于graph.decisions，按source+trigger绑定转换组，模式为fixed/conditions/agent；确定响应使用fixed，只有额外语义判断才用agent。
     图内智能偏好放decision.instructions和转换situation，不复述trigger；fixed/conditions留空。
+    按人的忙闲、互动意愿或自身情况自主选择时使用graph.decisions.mode=agent；即使只有一个动作候选也需智能判断，允许skip。
+    语义偏好写instructions，不虚构忙闲事件或硬条件字段；缺少当次观察时允许信息不足或不打扰。
     后端若需内部policy，启动事件放policy.definition.trigger，选择同一任务编排完整图的确切入口；其instructions和candidate.situation同样只用于agent模式，不另建用户任务编排。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
     非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
@@ -122,6 +125,13 @@ def _retry_baseline(attempt):
             # A model-level validator can reject a whole graph combination;
             # its valid children still carry the user's original constraints.
             if error.get('type') == 'value_error' and isinstance(value, (dict, list)):
+                if (str(error.get('msg', '')).removeprefix('Value error, ') == 'behavior_call_owns_completion'
+                        and isinstance(value, dict) and value.get('completion') == 'finish'
+                        and isinstance(value.get('behavior'), dict)
+                        and value['behavior'].get('completion') == 'finish'):
+                    # Both fields requested the same ending. Only the nested
+                    # behavior call owns it; retain that valid constraint.
+                    value.pop('completion')
                 continue
             if isinstance(parent, dict):
                 parent.pop(key, None)
@@ -346,6 +356,8 @@ def _preserve_behavior_request(arguments, attempts, catalog):
                 if any(key in previous and not _preserves_fragment(previous[key], current.get(key))
                        for key in ('id', 'source', 'target', 'trigger', 'completion')):
                     raise ValueError('training_graph_changed_on_retry: preserve transition events and connections')
+                if previous.get('behavior') and not _preserves_fragment(previous['behavior'], current.get('behavior')):
+                    raise ValueError('training_graph_changed_on_retry: preserve behavior reference and ending')
                 if not _preserves_conditions(previous.get('conditions', []), current.get('conditions', [])):
                     raise ValueError('training_guard_removed_on_retry')
         if not {origin for origin in before.get('origins', []) if isinstance(origin, str)} <= set(definition.get('origins', [])):
@@ -515,9 +527,11 @@ async def _training_snapshot(unit_id, context, api_call):
 
 async def list_training(arguments, context, api_call):
     from cloud.agents.common.training.model_context import training_view
+    from cloud.agents.common.progress_facts import training_query_facts
     args = ListTraining.model_validate(arguments).model_dump()
     snapshot = await _training_snapshot(args.pop('unit_id'), context, api_call)
-    return training_view(snapshot, **args)
+    view = training_view(snapshot, **args)
+    return {**view, 'training_query': training_query_facts(view, snapshot['catalog'])}
 
 
 async def propose_training(arguments, context, api_call):

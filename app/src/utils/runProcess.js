@@ -19,6 +19,17 @@ function processCapability(event, agents = []) {
   return processUserText(publicCapabilityText(event.capability_name || skill?.name || agentCapabilityLabel(id))) || '设备操作';
 }
 function processFactTitle(event, agents = []) {
+  if (event.tool === 'list_training') {
+    const args = event.arguments || {};
+    const kinds = [];
+    if (args.board_id) kinds.push('任务编排');
+    if (args.teaching_id) kinds.push('行为');
+    if (args.policy_id) kinds.push('响应条件');
+    if (args.proposal_id) kinds.push('待确认草案');
+    if (args.event_ids?.length) kinds.push('事件能力');
+    if (args.transition_ids?.length) kinds.push('动作能力');
+    return `查看${kinds.join('与') || '教导目录'}`;
+  }
   if (event.result_kind === 'response_selection') return '响应选择';
   if (event.result_kind === 'training' && event.public_result?.training_run_finished)
     return processUserText(event.name) || '执行结果';
@@ -127,6 +138,7 @@ function processReceiptNeedsAttention(result, depth = 0) {
     || (Array.isArray(result.steps) ? result.steps : []).some(item => processReceiptNeedsAttention(item.result,depth+1));
 }
 function processOutcome(event) {
+  if (event.tool === 'list_training' && ['ok','accepted'].includes(event.status)) return '查询完成';
   if (event.result_kind === 'response_selection') {
     if (event.status === 'cancelled') return '已取消';
     return ({select:'已选择行为',skip:'本次不行动',insufficient_information:'信息不足'})[event.public_result?.choice]
@@ -275,6 +287,25 @@ function processResultNotes(event) {
   if (!summary && Object.prototype.hasOwnProperty.call(observation,'found') && observation.found == null)
     add('这张画面尚不能确认目标。',false,'observation');
   if (event.result_kind === 'query' || event.result_kind === 'search') {
+    const query = result.training_query;
+    if (query && typeof query === 'object') {
+      const kinds = {board:'任务编排',behavior:'行为',policy:'响应条件',proposal:'待确认草案',transition:'动作',event:'事件'};
+      const statuses = {enabled:'已启用',disabled:'已停用',restricted:'当前受限',pending:'待确认',confirmed:'已保存',blocked:'暂不可确认'};
+      (Array.isArray(query.items) ? query.items : []).slice(0,20).forEach(item => {
+        const name = processUserText(item.name);
+        if (!name || !kinds[item.kind]) return;
+        const state = item.available === false ? '暂不可用' : statuses[item.status];
+        const version = Number.isInteger(item.revision) ? `第 ${item.revision} 版` : '';
+        add(`${kinds[item.kind]}「${name}」${version ? ` · ${version}` : ''}${state ? ` · ${state}` : ''}。`,item.available === false || item.status === 'restricted');
+        if (item.summary) add(item.summary);
+      });
+      if (query.count === 0) add('本次查询未返回匹配项目；其他类别未在本次查询范围内。');
+      if (query.missing_count > 0) add(`本次指定的 ${query.missing_count} 个项目未找到，请重新核对当前目录。`,true);
+      if (query.has_more) add('这里显示的是部分结果，目录中还有其他项目。');
+      if (query.detail === 'index' && query.count > 0) add('本次读取的是目录索引，尚未读取完整定义。');
+    } else if (event.tool === 'list_training' && ['ok','accepted'].includes(event.status)) {
+      add('查询已完成；这条记录未保留具体查询内容。');
+    }
     if (typeof result.connected === 'boolean') add(result.connected ? '设备当前已连接。' : '设备当前未连接。');
     const light = {ON:'常亮',OFF:'熄灭',BLINKING:'闪烁'}[result.ism_state];
     if (light) add(`灯光当前为${light}。`);

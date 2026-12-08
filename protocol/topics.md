@@ -105,6 +105,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 - 事实保留 `event_id/source_event_id`、`trace_id/run_id/parent_run_id/step_id/tool_call_id/task_id`、`sequence/model_turn`、原 `ts/as_of`。`agent_id` 为执行/发言角色，`target_unit_id` 为目标；`fact_kind` 区分观察、决策、调用、结果和追问，`result_kind` 区分业务类型。
 - 开始与回执按同调用身份合并；不同调用独立。迟到真实回执可补未知结果，旧阶段不覆盖终态。因果仅由明确身份及引用建立，不从相邻消息或模型文字推断。
 - 可选 `decision_reason/evidence_refs` 解析为 `decision_basis={reason,evidence}`，保留原来源及观测时间；无效则省略，不阻断业务或另调说明模型。既有强制执行证据仍须校验。公开投影不泄露凭据、私有推理、人脸或任意内部上下文。
+- 教导查询的 `public_result.training_query` 投影本次真实返回的配置与能力摘要，结构及上限见 [progress_facts.py](../cloud/agents/common/progress_facts.py) 的 `public_training_query`：区分索引与详情，保留项目类别、名称、版本、配置状态、说明、能力可用性及缺失/分页信息。配置说明不表示当前观察或动作完成；未保留的历史查询内容不能从相邻消息或当前配置补写。
 - 教导事实保留确切 ID/版本、`device_epoch/run_id/step_id/step_index`；图行为增加 `training_graph_run_id/training_transition_id/training_graph_visit`，保留父子执行归属。`behavior_graph_waiting` 表示等待新事件，`behavior_graph_finished` 表示整图终结；转换完成不替代整图完成。整次终结以 `public_result.training_run_finished=true` 及 `step_count/total_steps/result` 表示。策略选择使用 `result_kind=response_selection`，保留策略 ID/版本，不表示物理完成。
 - 可选 `emotion` 为 `neutral/happy/curious/confused/surprised/angry/sad/relaxed`，错误或缺失降为 neutral；只是本轮表达，不是用户情绪或动作证据。物理表达须经过显式行为调用或响应策略及原执行门禁；回复情绪不自动追加动作。
 - 未恢复的失败、未知结果及教导草案状态以真实回执生成最终回复，模型发言不能将其升级为完成、保存或生效。草案确认保存、执行器加载与物理完成分别判定；参数纠错保留原草案的行为、响应策略及其事件和身份条件。最终回复携带原用户目标代次，发布前复核仍属当前目标。

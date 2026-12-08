@@ -179,7 +179,7 @@ async def test_coordinate_execution_rejects_old_session_without_claiming_lease(b
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('action', 'tool', 'params'), [
-    ('NAVIGATE', 'go2_navigate_to', {'name': '桌子'}),
+    ('NAVIGATE', 'go2_navigate', {'target_type': 'location', 'target': '桌子'}),
     ('MOVE', 'go2_move', {'direction': 'forward', 'distance_m': 1}),
 ])
 async def test_finite_skill_unknown_stop_blocks_next_action_at_original_executor(

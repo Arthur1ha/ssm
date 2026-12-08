@@ -5,7 +5,7 @@ import time
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openai.chat_models.base import _convert_dict_to_message
 
 from cloud.agents.common import models
@@ -186,11 +186,15 @@ async def test_invalid_native_training_call_is_diagnosed_without_dispatch_or_pri
         checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
         effect_ledger=FileEffectLedger(tmp_path / "effects"))
 
-    assert len(requests) == 2 and len(executed) == 1
+    # Malformed proposals get one native-call correction in the original Graph.
+    assert len(requests) == 3 and len(executed) == 1
     assert current.status == "error" and current.reply_source == "runtime"
-    assert "工具调用格式无效" in current.response and "没有新增或修改" in current.response
-    failure, = [fields for event, fields in events
+    assert "工具调用格式无效" in current.response
+    assert "没有生成新草案" in current.response and "没有保存修改" in current.response
+    failures = [fields for event, fields in events
                 if event == "model.error" and fields.get("error") == "ModelInvalidToolCalls"]
+    assert len(failures) == 2
+    failure = failures[0]
     diagnostic, = failure["invalid_tool_calls"]
     assert diagnostic["tool"] == "propose_training"
     assert diagnostic["parser_error"] == "Expecting value"
@@ -198,3 +202,53 @@ async def test_invalid_native_training_call_is_diagnosed_without_dispatch_or_pri
     assert diagnostic["arguments_chars"] > diagnostic["position"]
     assert "private argument payload" not in repr(events)
     assert "private provider reasoning" not in repr(events)
+
+
+@pytest.mark.parametrize('mixed', [False, True])
+async def test_proposal_format_correction_discards_batch_and_preserves_receipts(
+        mixed, tmp_path, monkeypatch):
+    events, requests, executed = [], [], []
+    monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event',
+                        lambda event, **fields: events.append((event, fields)))
+
+    class Model:
+        def bind_tools(self, *_a, **_k):
+            return self
+
+        async def ainvoke(self, messages):
+            requests.append(messages)
+            if len(requests) == 1:
+                return AIMessage(content='', tool_calls=[{'name': 'move', 'args': {'final': False},
+                                                         'id': 'completed'}])
+            if len(requests) == 2:
+                response = _convert_dict_to_message({'role': 'assistant', 'content': '',
+                    'tool_calls': [
+                        {'id': 'discarded', 'type': 'function', 'function': {
+                            'name': 'move' if mixed else 'propose_training', 'arguments': '{}'}},
+                        {'id': 'bad-json', 'type': 'function', 'function': {
+                            'name': 'propose_training', 'arguments': '{"unit_id":"go2" "boards":[]}'}}]})
+                response.response_metadata = {'finish_reason': 'tool_calls'}
+                return response
+            assert '原始用户目标' in messages[-1].content
+            assert any(isinstance(message, ToolMessage) and message.tool_call_id == 'completed'
+                       for message in messages)
+            return AIMessage(content='', tool_calls=[{'name': 'propose_training',
+                'args': {'unit_id': 'go2'}, 'id': 'corrected'}])
+
+    current = GraphRun('format-correction', 'session', '先动作，再学会自主回应',
+                       time.time() + 30, agent_id='go2')
+    def execute(name, args, step):
+        executed.append((name, step))
+        return {'result': 'ok', 'result_kind': 'training_proposal' if name == 'propose_training' else 'action'}
+    await run_role_graph(current, model=Model(),
+        tool_schemas={**TRAINING_SCHEMAS, 'move': {'name': 'move', 'description': 'Move once',
+                                                'parameters': {'type': 'object', 'properties': {}}}},
+        build_messages=lambda run: [HumanMessage(content=run.goal)], execute=execute,
+        once_per_run_tools=frozenset({'move'}),
+        checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
+        effect_ledger=FileEffectLedger(tmp_path / 'effects'))
+    assert executed == ([('move', 'completed')] if mixed else
+                        [('move', 'completed'), ('propose_training', 'corrected')])
+    assert len(requests) == (2 if mixed else 3)
+    assert current.status == ('error' if mixed else 'ok')
+    assert all(step['step_id'] not in {'discarded', 'bad-json'} for step in current.steps)

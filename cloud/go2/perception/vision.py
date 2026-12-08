@@ -334,7 +334,7 @@ class VisionLoop:
         return frame, self.get_frame(frame["frame_id"] if frame else None)
 
     def _trim_frames(self) -> None:
-        # Pin exact originals for every lane and the published person result,
+        # Pin exact originals for every lane and fresh published observations,
         # plus one newest raw capture. The bound grows with the fixed lane count,
         # never with the number of camera samples.
         pinned = {lane.processing_frame_id for lane in self._lanes.values()}
@@ -342,6 +342,9 @@ class VisionLoop:
                       if lane.pending is not None)
         if self.latest is not None:
             pinned.add(self.latest['frame_id'])
+        for evidence in (self.latest_motion or {}).get('observation_frames', {}).values():
+            if frame_is_fresh(evidence):
+                pinned.add(evidence.get('frame_id'))
         keep = {key for key in pinned if key in self._frames}
         for key in reversed(self._frames):
             if len(keep) >= max(3, len(pinned - {None}) + 1):
@@ -542,6 +545,8 @@ class VisionLoop:
                 phase='perception', source_frame_id=result.get('source_frame_id'),
                 camera_session_id=result.get('camera_session_id'), frame_id=result.get('frame_id'),
                 observed_at=result.get('ts'), goal_revision=result.get('goal_revision'),
+                image_source=result.get('image_source'), width=result.get('width'),
+                height=result.get('height'), timestamp_source=result.get('timestamp_source'),
                 observations=result.get('observations'), events=result.get('events'),
                 availability=result.get('availability'), timings=result.get('timings'),
                 diagnostics=diagnostics)

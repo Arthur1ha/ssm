@@ -19,6 +19,7 @@ from .logging_config import write_agent_event
 EVENTS = frozenset({
     "task.received", "run.started", "persona.loaded", "persona.changed",
     "model.request", "model.response", "model.decision", "model.error", "model.empty_retry",
+    "model.tool_format_retry",
     "decision.explanation_discarded", "emotion.skipped",
     "tool.dispatch", "tool.result", "tool.validation_failed", "peer.dispatch", "peer.result",
     "device.command", "device.result", "device.receipt_rejected", "reply.draft", "reply.validated",

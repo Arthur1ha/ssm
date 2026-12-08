@@ -135,6 +135,21 @@ async def test_first_person_frame_triggers_and_continuous_presence_is_deduplicat
     assert len(calls) == 2 and calls[0][3] != calls[1][3]
 
 
+def test_person_trigger_diagnostic_keeps_non_action_result(listener, monkeypatch):
+    adapter, _, _, _, _ = listener
+    emitted = []
+    monkeypatch.setattr('cloud.observability.emit_agent_event',
+                        lambda event, **fields: emitted.append((event, fields)))
+    adapter._frame_ts, adapter._frame_id = time.time(), 42
+    decision = {'choice': 'insufficient_information', 'reason': '没有人的忙闲观察'}
+    adapter._trace_trigger('not_selected', decision=decision)
+    assert adapter.last_trigger['decision'] == decision
+    name, fields = emitted[0]
+    assert name == 'vision.gate' and fields['phase'] == 'training'
+    assert fields['observation_id'] == 'vision.person_presence'
+    assert fields['frame_id'] == 42 and fields['decision'] == decision
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['manual', 'free_explore'])
 async def test_vision_registration_and_hello_do_not_require_free_exploration(listener, monkeypatch, mode):

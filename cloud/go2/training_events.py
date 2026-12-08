@@ -72,8 +72,6 @@ class _ObservationTeachingListener:
         self.last_trigger: dict | None = None
 
     def _trace_trigger(self, status, **details):
-        if self._observation_id not in _MOTION_VALUES:
-            return
         from cloud.observability import emit_agent_event
         evidence = getattr(self, '_firing_evidence', {})
         self.last_trigger = {'status': status, 'observed_at': evidence.get('ts', self._frame_ts),
@@ -81,7 +79,8 @@ class _ObservationTeachingListener:
                              'source_frame_id': evidence.get('source_frame_id'),
                              'camera_session_id': evidence.get('camera_session_id'),
                              'values': self._observation_values(), **details}
-        emit_agent_event('vision.motion', agent_id='go2', session_id=self._context.session_id,
+        event_name = 'vision.motion' if self._observation_id in _MOTION_VALUES else 'vision.gate'
+        emit_agent_event(event_name, agent_id='go2', session_id=self._context.session_id,
                          phase='training', observation_id=self._observation_id, **self.last_trigger)
 
     def configure(self, *, connected: bool, owner_session_id: str = 'system') -> None:
