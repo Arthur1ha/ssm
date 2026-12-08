@@ -1447,7 +1447,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const renderDecisionEditor=()=>{
     if(!focusedDecision || !focusedDecisionEdge)return null;
     const decision=focusedDecision,item=focusedDecisionEdge,editable=canEdit && !busy && !submitting;
-    return <div className="behavior-decision-editor" data-behavior-focus-decision={decision.key}>
+    return <div className="behavior-decision-editor" data-decision-mode={decision.mode} data-behavior-focus-decision={decision.key}>
       <div className="behavior-editor-body">
         <div className="behavior-trigger">{renderTriggerFields(item,item.definition)}</div>
         <section className="behavior-response-decision" aria-label="响应决策设置">
@@ -1890,7 +1890,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {decisionGroups.map(group=><button key={group.key} type="button"
             ref={element=>{const id='decision:'+group.key;if(element)cardRefs.current.set(id,element);else cardRefs.current.delete(id);}}
             data-behavior-layout-id={'decision:'+group.key} data-layout-rotated="true"
-            className={`behavior-shared-decision${selectedDecision===group.key?' is-selected':''}`} data-behavior-decision={group.key} data-decision-selected={selectedDecision===group.key?'true':'false'}
+            className={`behavior-shared-decision${selectedDecision===group.key?' is-selected':''}`} data-behavior-decision={group.key} data-decision-mode={group.decision.mode} data-decision-selected={selectedDecision===group.key?'true':'false'}
             style={{left:group.x-24,top:group.y-24}} aria-label={`配置${ResponsePolicies.modes[group.decision.mode]}`}
             onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();selectDecision(group.branches[0]);}}><span><small>{ResponsePolicies.modes[group.decision.mode]}</small></span></button>)}
           {graph.nodes.map(node=><div key={node.id} data-behavior-node={node.id}

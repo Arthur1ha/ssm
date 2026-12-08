@@ -54,6 +54,7 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
       assert(file, 'Set SSM_CHECK_REACT and SSM_CHECK_REACT_DOM');
       await page.addScriptTag({ path: file });
     }
+    await page.addStyleTag({ path: 'app/styles/tokens.css' });
     await page.addStyleTag({ path: 'app/styles/app.css' });
     for (const file of ['utils/inputAttributes.js', 'ApiClient.js', 'utils/qrLibrary.js', 'utils/qrcode.vendor.js',
       'components/Toast.jsx', 'components/QrScanner.jsx', 'components/AdminSpaceDrawer.jsx', 'components/SessionGate.jsx', 'app.jsx']) {

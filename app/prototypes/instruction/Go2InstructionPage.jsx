@@ -561,7 +561,7 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
         <button onClick={onBack} aria-label="返回空间" style={{
           background: 'none', border: 'none',
           color: 'var(--color-text-dim)', cursor: 'pointer',
-          fontSize: 18, padding: '0 4px', lineHeight: 1,
+          fontSize: 'var(--text-section)', padding: '0 var(--space-1)', lineHeight: 'var(--leading-control)',
           fontFamily: 'inherit', WebkitTapHighlightColor: 'transparent',
         }}>←</button>
 
@@ -583,7 +583,7 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
       </div>
 
       <div className="instruction-prototype-note">交互原型 · 本次开放「指令理解与意图识别」，使用示例判断，不连接真机。</div>
-      {!cardLoaded && execution && <div role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
+      {!cardLoaded && execution && <div role="status" aria-live="polite" style={{ padding: 'var(--space-2) var(--space-4)', fontSize: 'var(--text-caption)' }}>{execution}</div>}
       {cardLoaded && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
         current={current} liveState={runtimeState} connected={connected} offline={offline}
         stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
@@ -633,7 +633,7 @@ function Go2InstructionPage({ unitId, device, liveState, onBack, actor, sessionI
       <div className="device-page__chat" style={{
         filter: offline ? 'grayscale(1)' : 'none',
         opacity: offline ? 0.45 : 1,
-        transition: 'filter 0.2s, opacity 0.2s',
+        transition: 'filter var(--motion-normal) var(--ease-standard), opacity var(--motion-normal) var(--ease-standard)',
       }}>
       <ChatPanel
         messageContent={<ChatMessages entries={chatRows} agents={card ? [card] : []} defaultAgent={unitId}

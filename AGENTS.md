@@ -19,6 +19,10 @@
 - `CardRegistry` 消费 retained manifest/card/status；管理员把整机加入固定 `main` 空间后，PWA 经 `/api/devices` 与 SSE 自动显示智能体。传感器只发布 state/event，不生成设备卡；不恢复手动订阅 UI 或文件型能力注册表。
 - `agents/` 定义角色决策；设备服务保留传输、校验与执行适配。新增决策使用 LangChain/LangGraph，不新增自研 Agent 循环、工具解析、记忆编排或第二套运行时。传输辅助 `orchestrator/tools.py` 不承载业务决策。
 - PWA 统一经 `ApiClient` / `CommandBus` 访问同源 API，不直连 MQTT 或轮询设备 REST 状态。新增脚本维护 `app/index.html` 加载顺序；头像仅投影呈现，不定义能力或物理状态。
+- UI 以 PC 工作台优先，视觉规范见 [app/design-system.html](app/design-system.html)，共享字体、颜色语义、表面层级及组件交互定义于 `app/styles/tokens.css` 与基础组件样式。保留绿紫品牌与深色基调；画布、面板、输入区与浮层用明暗和边界建立层次。页面按任务决定区域比例、密度及必要的局部尺寸，不强制同一布局或把每个几何值变成 token；局部设计沿用共享语义，不复制另一套主题。
+- 品牌绿表示主操作与编辑选中，成功/在线使用独立状态绿；紫色仅表示明确的 AI 建议、生成或智能选择。普通状态、事件、动作与固定分支保持中性；编辑选中、流程运行与物理实测标记独立，颜色不能新增或推断业务事实。
+- 常规字体、颜色、圆角及交互复用共享角色；常规间距和层级优先用共享 token，页面布局与特殊几何可局部定义。新增控件覆盖 hover/pressed/focus/disabled/loading，支持键盘、浏览器缩放与减少动态效果。小字对实际表面的对比度至少 4.5:1。设计回归使用 `scripts/check_design_system.cjs`，页面布局与交互继续运行对应 `scripts/check_*.cjs`，全部使用 fixture。
+- 独立预览与原型入口同样加载共享 token；离线单文件由 `scripts/sync_design_previews.cjs` 同步设计值，不维护另一套主题。`scripts/check_design_usage.cjs` 检查所有入口及正式组件的设计接入。SVG/画布几何、二维码、真实 RGB/地图色、色板与角色动作时间属于功能性视觉，按检查器中明确的例外核对，不替换成品牌色。
 - 设备能力与基础状态机定义来自 Card；基础入口支持查看、手动控制及在转换连线上原位编辑用户编排。用户的状态、转换及事件响应编排独立保存，不改写设备定义；基础转换的关联约定见 `protocol/agent-card.md`。
 
 ## 权限、用户目标与真实回执

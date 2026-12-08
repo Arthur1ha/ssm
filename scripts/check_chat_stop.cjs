@@ -27,7 +27,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     });
     await page.goto('http://localhost/');
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) await page.addScriptTag({path:file});
-    for (const style of ['app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
     if (process.env.SSM_CHECK_FONT) {
       await page.evaluate(async data=>{const f=new FontFace('PresentationCJK',`url(data:font/otf;base64,${data})`);await f.load();document.fonts.add(f);},fs.readFileSync(process.env.SSM_CHECK_FONT).toString('base64'));
       await page.addStyleTag({content:':root{--font-sans:PresentationCJK,sans-serif;--font-mono:PresentationCJK,monospace}input,button{font-family:inherit}'});

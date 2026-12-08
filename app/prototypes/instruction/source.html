@@ -4,12 +4,13 @@
   <base href="/">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#0B0B0E">
+  <meta name="theme-color" content="#0C0C15">
   <meta name="referrer" content="same-origin">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>SSM · 机器狗智能编排原型</title>
 
+  <link rel="stylesheet" href="styles/tokens.css">
   <link rel="stylesheet" href="styles/app.css">
   <link rel="stylesheet" href="styles/process.css">
   <link rel="stylesheet" href="styles/avatars.css">
@@ -24,7 +25,7 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body, #root { height: 100%; overflow: hidden; }
-    body { background: #0B0B0E; -webkit-tap-highlight-color: transparent; }
+    body { background: var(--color-bg); -webkit-tap-highlight-color: transparent; }
     ::-webkit-scrollbar { width: 0; height: 0; }
     @keyframes pulse {
       0%, 100% { opacity: 1; transform: scale(1); }

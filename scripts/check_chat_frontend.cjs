@@ -27,7 +27,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     });
     await page.goto('http://localhost/');
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) await page.addScriptTag({path:file});
-    for (const style of ['app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
     if (process.env.SSM_CHECK_FONT) {
       await page.evaluate(async data=>{const f=new FontFace('PresentationCJK',`url(data:font/otf;base64,${data})`);await f.load();document.fonts.add(f);},fs.readFileSync(process.env.SSM_CHECK_FONT).toString('base64'));
       await page.addStyleTag({content:':root{--font-sans:PresentationCJK,sans-serif;--font-mono:PresentationCJK,monospace}input,button{font-family:inherit}'});
@@ -154,6 +154,14 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$$eval('.chat-messages img', nodes => nodes.length), 1);
     assert.equal(await page.$eval('.chat-messages', node => node.textContent.split('已经调好了').length - 1), 1);
     assert.equal(await page.$$eval('details', nodes => nodes.every(node => !node.open)), true);
+    // Review an earlier step as a person would: upward input pauses automatic
+    // following before Puppeteer scrolls the disclosure into view for its click.
+    // Programmatic scrolling alone is deliberately pulled back to the latest row.
+    await page.hover('.chat-panel__scroll');
+    await page.mouse.wheel({deltaY:-240});
+    await page.waitForSelector('.chat-panel__latest');
+    await page.$eval('details summary', node => node.scrollIntoView({block:'nearest'}));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.click('details summary');
     await page.waitForFunction(() => document.querySelector('details')?.open === true);
     await page.evaluate(() => device(false));
@@ -399,10 +407,22 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.evaluate(()=>{followRows.push({type:'ai',text:'恢复跟随后的消息。'.repeat(10)});renderFollow();});
     await atBottom();
     await page.focus('.chat-panel__scroll');
+    await page.$eval('.chat-panel__scroll', node => {
+      window.__chatKeyboardPageUpSettled = false;
+      node.addEventListener('scrollend', () => { window.__chatKeyboardPageUpSettled = true; }, {once:true});
+    });
     await page.keyboard.press('PageUp');
+    await page.waitForFunction(() => window.__chatKeyboardPageUpSettled);
     await page.waitForSelector('.chat-panel__latest');
+    await page.$eval('.chat-panel__scroll', node => {
+      window.__chatKeyboardEndSettled = false;
+      node.addEventListener('scrollend', () => { window.__chatKeyboardEndSettled = true; }, {once:true});
+    });
     await page.keyboard.press('End');
     await atBottom();
+    // Reaching the final offset can precede completion of the browser's native
+    // key-scroll animation. Let End settle before testing the opposite key.
+    await page.waitForFunction(() => window.__chatKeyboardEndSettled);
     await page.waitForSelector('.chat-panel__latest',{hidden:true});
     await page.keyboard.press('Home');
     await page.waitForSelector('.chat-panel__latest');
@@ -447,7 +467,15 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       await page.evaluate(()=>{waitRows[waitRows.length-2].status='unknown';renderWaiting();});
       assert.equal(await page.$('.run-process-summary__status'),null,'A prior attempt status must not label the still-running request');
       assert.equal(await page.$('.run-process__feedback-marker'),null);
-      assert.equal(await page.$eval('.run-process__feedback[data-attention]',node=>getComputedStyle(node).color),'rgb(166, 181, 201)');
+      const feedbackColors = await page.$eval('.run-process__feedback[data-attention]', node => {
+        const reference = document.createElement('span');
+        reference.style.color = 'var(--color-feedback)';
+        node.append(reference);
+        const colors = { actual: getComputedStyle(node).color, semantic: getComputedStyle(reference).color };
+        reference.remove();
+        return colors;
+      });
+      assert.equal(feedbackColors.actual, feedbackColors.semantic, 'Process feedback uses its semantic content color');
       assert.equal(await page.$$('.run-process-summary .run-process__waiting').then(nodes=>nodes.length),1);
     }
     // Compare home/device presentation using the same messages and both real feed paths.
@@ -555,7 +583,9 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.evaluate(()=>goalRequests[4].resolve({trace_id:'goal-fast-new'}));
     await page.evaluate(()=>goalEvent('goal-fast-new','agent_reply',{text:'补充后完成'}));
     await page.waitForFunction(()=>goalReplies.length===2);
-    await page.evaluate(()=>sendGoal('等待另一个追问'));
+    // Dispatch without awaiting the mocked HTTP promise; this test resolves it
+    // below after checking that the request has been queued.
+    await page.evaluate(()=>{sendGoal('等待另一个追问');});
     await page.waitForFunction(()=>goalRequests.length===6);
     await page.evaluate(()=>goalRequests[5].resolve({trace_id:'goal-another-question'}));
     await page.evaluate(()=>goalEvent('goal-another-question','agent_reply',{

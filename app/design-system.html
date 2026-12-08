@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>SSM · 设计规范</title>
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/app.css">
+  <link rel="stylesheet" href="styles/process.css">
+  <link rel="stylesheet" href="styles/behavior.css">
+  <link rel="stylesheet" href="styles/behavior-materials.css">
+  <link rel="stylesheet" href="styles/workspace.css">
+  <link rel="stylesheet" href="styles/design-system.css">
+</head>
+<body class="design-guide">
+  <header class="guide-header"><a href="/" aria-label="返回 SSM">SSM</a><span>设计规范 · 工作台</span><a href="#components">查看组件</a></header>
+  <main>
+    <section class="guide-intro">
+      <p class="guide-kicker">空间 · 设备 · 智能协作</p>
+      <h1>清晰地理解，准确地操作。</h1>
+      <p>深色画布承载主要工作，面板、输入区与浮层逐级建立明暗层次。品牌绿指引操作，紫色标识智能能力，中性色组织内容。</p>
+      <p class="guide-note">本页直接引用正式页面的 token 与组件样式，示例使用模拟内容，不会控制设备。</p>
+    </section>
+
+    <section aria-labelledby="palette-title">
+      <div class="guide-section-heading"><h2 id="palette-title">颜色体系</h2><p>先选择职责，再选择色阶。</p></div>
+      <div class="guide-swatches">
+        <article><div class="guide-swatch" style="--swatch:var(--color-brand-primary)"></div><h3>品牌操作</h3><code>--color-brand-primary</code><p>主要按钮使用荧光绿底和深色文字。</p></article>
+        <article><div class="guide-swatch" style="--swatch:var(--color-ai-accent)"></div><h3>智能能力</h3><code>--color-ai-accent</code><p>用于智能建议、生成草案和 AI 决策。</p></article>
+        <article><div class="guide-swatch" style="--swatch:var(--color-success)"></div><h3>成功与在线</h3><code>--color-success</code><p>表达对应事实，不代表所有设备能力可用。</p></article>
+        <article><div class="guide-swatch" style="--swatch:var(--color-warn)"></div><h3>需要关注</h3><code>--color-warn</code><p>用户需要处理的情况；正常等待保持中性。</p></article>
+        <article><div class="guide-swatch" style="--swatch:var(--color-danger)"></div><h3>失败与危险</h3><code>--color-danger</code><p>错误、失败与危险操作，同时提供明确文字。</p></article>
+        <article><div class="guide-swatch" style="--swatch:var(--color-info)"></div><h3>信息提示</h3><code>--color-info</code><p>帮助、说明与信息反馈。</p></article>
+      </div>
+      <div class="guide-surfaces">
+        <div style="background:var(--color-bg)">画布 <code>--color-bg</code></div>
+        <div style="background:var(--color-surface-1)">表面 <code>--color-surface-1</code></div>
+        <div style="background:var(--color-surface-2)">弱表面 <code>--color-surface-2</code></div>
+        <div style="background:var(--color-surface-3)">交互表面 <code>--color-surface-3</code></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="type-title">
+      <div class="guide-section-heading"><h2 id="type-title">字体与信息层级</h2><p>系统字体优先；数值需要稳定对齐时使用等宽数字。</p></div>
+      <div class="guide-type-table">
+        <div><span>Display · 28 / 36</span><p style="font-size:var(--text-display);line-height:var(--leading-display);font-weight:var(--weight-title)">你的空间，协同工作</p></div>
+        <div><span>页面标题 · 24 / 32</span><p style="font-size:var(--text-page);line-height:var(--leading-page);font-weight:var(--weight-title)">设备与行为</p></div>
+        <div><span>模块标题 · 18 / 26</span><p style="font-size:var(--text-section);line-height:var(--leading-section);font-weight:var(--weight-title)">当前空间</p></div>
+        <div><span>对象标题 · 16 / 24</span><p style="font-size:var(--text-title);line-height:var(--leading-object);font-weight:var(--weight-title)">来访时的问候</p></div>
+        <div><span>正文 · 14 / 22</span><p style="font-size:var(--text-body);line-height:var(--leading-body)">查看设备当前状态，编辑响应方式。</p></div>
+        <div><span>辅助说明 · 13 / 20</span><p style="font-size:var(--text-secondary);line-height:var(--leading-secondary);color:var(--color-text-muted)">修改保存后，下次运行使用最新内容。</p></div>
+        <div><span>标签 · 12 / 18</span><p style="font-size:var(--text-caption);line-height:var(--leading-caption);color:var(--color-text-dim)">最近更新 · 14:32</p></div>
+      </div>
+      <p class="guide-note">桌面编辑器允许紧凑密度，移动端输入保持 16px。层级通过字号、字重、间距共同表达，支持浏览器缩放。</p>
+    </section>
+
+    <section id="components" aria-labelledby="components-title">
+      <div class="guide-section-heading"><h2 id="components-title">操作与输入</h2><p>默认、悬停、按下、焦点、禁用都使用同一套组件规则。</p></div>
+      <div class="guide-panel">
+        <div class="guide-actions"><button class="btn btn--accent">保存更改</button><button class="btn">取消</button><button class="btn btn--danger">移除设备</button><button class="btn" disabled>正在保存…</button></div>
+        <div class="guide-form personality-editor"><label>名称<input type="text" value="来访问候" aria-label="示例名称"></label><label>说明<textarea rows="3" aria-label="示例说明">看到来访朋友时，先观察，再选择合适的问候方式。</textarea></label></div>
+        <p class="guide-note">使用 Tab 查看键盘焦点。示例按钮不会保存内容或发出设备指令。</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="domain-title">
+      <div class="guide-section-heading"><h2 id="domain-title">业务语义</h2><p>编辑选中、运行进度和实测状态分别呈现。</p></div>
+      <div class="guide-domain-grid">
+        <article class="guide-panel"><h3>编排节点</h3>
+          <div class="behavior-workspace guide-nodes">
+            <div class="behavior-state" data-guide-node="idle"><strong>待命</strong></div>
+            <div class="behavior-state is-selected" data-guide-node="selected"><strong>移动</strong></div>
+            <div class="behavior-state is-flow-current is-physical" data-guide-node="running"><strong>站立</strong></div>
+          </div>
+          <p class="guide-note">绿色轮廓表示当前编辑对象。“运行中”表示流程进度，实测标记只来自可信设备观察。</p>
+        </article>
+        <article class="guide-panel"><h3>决策方式</h3>
+          <div class="behavior-workspace guide-decisions"><div><button class="behavior-shared-decision" data-decision-mode="fixed" aria-label="固定条件分支"></button><span>固定条件分支</span></div><div><button class="behavior-shared-decision" data-decision-mode="agent" aria-label="AI 智能选择"></button><span>AI 智能选择</span></div></div>
+          <p class="guide-note">菱形表达分支结构；只有明确的 AI 选择使用紫色。</p>
+        </article>
+        <article class="guide-ai"><h3>AI 建议 · 待确认</h3><p>建议先观察来访者是否愿意互动，再选择挥手问候。</p><p class="guide-note">建议和草案不表示动作已经执行。</p></article>
+        <article class="guide-monitor"><header><h3>设备实况</h3><span>模拟数据</span></header><div class="guide-telemetry"><strong>0.00 <small>m/s</small></strong><span>当前线速度</span></div><p>姿态：站立 · 已观测</p><p>当前动作：等待新指令</p></article>
+      </div>
+    </section>
+
+    <section aria-labelledby="shape-title">
+      <div class="guide-section-heading"><h2 id="shape-title">形状、层级与动效</h2><p>用表面明暗、边界与留白组织内容，用阴影表达浮起关系。</p></div>
+      <div class="guide-shapes"><div style="border-radius:var(--radius-sm)">6px · 标签</div><div style="border-radius:var(--radius-btn)">8px · 控件</div><div style="border-radius:var(--radius-card);box-shadow:var(--shadow-card)">12px · 卡片</div><div style="border-radius:var(--radius-dialog);box-shadow:var(--shadow-modal)">16px · 弹窗</div></div>
+      <div class="guide-panel guide-rules"><p><strong>间距：</strong>4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48px，根据内容关系选择。</p><p><strong>层级：</strong>普通内容无阴影；卡片轻阴影；菜单与 Popover 使用浮层阴影；Modal 使用弹窗阴影。</p><p><strong>动效：</strong>120ms 操作反馈 / 180ms 浮层 / 240ms 页面过渡。支持减少动态效果，停止和取消立即响应。</p><p><strong>规则来源：</strong>tokens.css 定义基础值、语义与组件角色；正式组件样式引用这些角色。新增页面复用现有控件，新增颜色必须有明确职责。</p></div>
+    </section>
+  </main>
+  <footer class="guide-footer">SSM Design System · PC 工作台优先 · 兼顾触屏与键盘</footer>
+</body>
+</html>

@@ -119,7 +119,7 @@ async function checkBrowserStream() {
   };
   const runtime = `const modules=${JSON.stringify(modules)},loaded={};function require(id){if(loaded[id])return loaded[id].exports;const module={exports:{}};loaded[id]=module;new Function('module','exports','require',modules[id])(module,module.exports,require);return module.exports;}window.React=require('react');window.ReactDOM={...require('react-dom'),...require('react-dom/client')};`;
   const compiled = sucrase.transform(source,{transforms:['jsx'],jsxRuntime:'classic',production:true}).code;
-  const styles=fs.readFileSync(path.join(__dirname,'../app/styles/app.css'),'utf8');
+  const styles=['tokens.css','app.css'].map(file=>fs.readFileSync(path.join(__dirname,'../app/styles',file),'utf8')).join('\n');
   const clientSource=fs.readFileSync(path.join(__dirname,'../app/src/ApiClient.js'),'utf8').split('const apiClient = new ApiClient();')[0];
   function installRtcMock(useBackend) {
     window.__useRtc=false;

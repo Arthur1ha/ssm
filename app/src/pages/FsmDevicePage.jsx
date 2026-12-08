@@ -423,8 +423,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       card, state:runtimeState, connected:eventsHealthy, health:stateHealth,
     });
   }, [unitId, card, runtimeState, eventsHealthy, stateHealth]);
-  const meta = getAgentMeta(card || { unit_id: unitId, name: unitId });
-  const ACCENT = meta.color;
   const hasUserMsg = messages.some(m => m.type === 'user');
   const statusLabel = runtimeState.connection_state === 'connecting' ? '连接中'
     : offline ? '未连接' : stateHealth === 'reconnecting' ? '状态同步中' : '在线';
@@ -760,23 +758,20 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 
       {/* ── 头部 ── */}
       <div className="device-page__header" style={{
-        display: 'flex', alignItems: 'center', gap: 8,
+        display: 'flex', alignItems: 'center', gap: 'var(--space-2)',
         borderBottom: '1px solid var(--color-border)',
         background: 'var(--color-surface-1)',
         flexShrink: 0,
       }}>
         {/* 返回按钮 */}
-        <button onClick={()=>responseDirty || workspaceDirty?setPendingResponseExit(true):onBack()} aria-label="返回空间" style={{
-          background: 'none', border: 'none',
-          color: 'var(--color-text-dim)', cursor: 'pointer',
-          fontSize: 18, padding: '0 4px', lineHeight: 1,
-          fontFamily: 'inherit', WebkitTapHighlightColor: 'transparent',
+        <button type="button" className="icon-button" onClick={()=>responseDirty || workspaceDirty?setPendingResponseExit(true):onBack()} aria-label="返回空间" style={{
+          fontSize: 'var(--text-section)', lineHeight: 'var(--leading-control)',
         }}>←</button>
 
         {/* 设备名与右侧实时状态 */}
         <div style={{ minWidth: 0, flex: '0 1 auto' }}>
           <div className="page-header__name" style={{
-            color: runtimeLive ? ACCENT : 'var(--color-text-dim)',
+            color: 'var(--color-text-heading)',
           }}>{getAgentDisplayName(card || unitId)}</div>
         </div>
         <div className="device-header__status page-header__status" title={statusLabel}>
@@ -789,7 +784,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           onClick={() => setSettingsOpen(true)} aria-label="设备设置" title="设备设置"><Icon name="settings" size={16}/></button>
       </div>
 
-      {!cardLoaded && execution && <div className="device-page__notice" role="status" aria-live="polite" style={{ padding: '8px 16px', fontSize: 'var(--text-caption)' }}>{execution}</div>}
+      {!cardLoaded && execution && <div className="device-page__notice" role="status" aria-live="polite" style={{ padding: 'var(--space-2) var(--space-4)', fontSize: 'var(--text-caption)' }}>{execution}</div>}
       {cardLoaded && !isLamp && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
         current={current} liveState={runtimeState} connected={connected} offline={offline}
         stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
@@ -858,12 +853,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         </div>
       )}
 
-      {/* ── 共用聊天面板；离线整体置灰并禁用输入 ── */}
-      <div className="device-page__chat" style={{
-        filter: offline ? 'grayscale(1)' : 'none',
-        opacity: offline ? 0.45 : 1,
-        transition: 'filter 0.2s, opacity 0.2s',
-      }}>
+      {/* 历史记录保持可读；离线状态由状态文字和输入禁用表达。 */}
+      <div className="device-page__chat">
       <ChatPanel
         beforeMessages={<>
           {activityQuestion && <div className="device-activity-question">

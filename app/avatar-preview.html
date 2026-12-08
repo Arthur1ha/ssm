@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SSM · 伙伴的日常</title>
+  <link rel="stylesheet" href="styles/tokens.css">
   <link rel="stylesheet" href="styles/app.css">
   <link rel="stylesheet" href="styles/avatars.css">
   <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
@@ -12,29 +13,29 @@
   <style>
     * { box-sizing:border-box; }
     body { margin:0; background:var(--color-bg); color:var(--color-text); font-family:var(--font-sans); }
-    main { max-width:800px; margin:auto; padding:36px 20px 48px; }
-    h1 { font-size:28px; letter-spacing:-.04em; margin:8px 0 12px; }
-    h2 { margin:0 0 10px; font-size:15px; }
-    p { color:var(--color-text-muted); font-size:13px; line-height:1.8; margin:6px 0; }
-    .preview-kicker { color:var(--color-text-dim); font-size:11px; letter-spacing:.12em; }
-    .preview-stage { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:32px 0 22px; }
-    figure { margin:0; display:flex; align-items:center; flex-direction:column; gap:16px; min-width:0; }
-    figcaption { color:var(--color-text-muted); font-size:12px; }
-    .preview-stage figure::after { content:''; width:45px; height:4px; border-radius:50%; background:var(--color-surface-2); }
-    .preview-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; border-top:1px solid var(--color-border); padding-top:16px; }
-    button, select { font:inherit; color:var(--color-text); background:var(--color-surface-2); border:1px solid var(--color-border); border-radius:9px; padding:9px 12px; cursor:pointer; font-size:12px; }
+    main { max-width:800px; margin:auto; padding:36px var(--space-5) var(--space-12); }
+    h1 { font-size:var(--text-display); letter-spacing:-.04em; margin:var(--space-2) 0 var(--space-3); }
+    h2 { margin:0 0 10px; font-size:var(--text-title); }
+    p { color:var(--color-text-muted); font-size:var(--text-secondary); line-height:var(--leading-relaxed); margin:6px 0; }
+    .preview-kicker { color:var(--color-text-dim); font-size:var(--text-micro); letter-spacing:.12em; }
+    .preview-stage { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:var(--space-8) 0 22px; }
+    figure { margin:0; display:flex; align-items:center; flex-direction:column; gap:var(--space-4); min-width:0; }
+    figcaption { color:var(--color-text-muted); font-size:var(--text-caption); }
+    .preview-stage figure::after { content:''; width:45px; height:4px; border-radius:var(--radius-pill); background:var(--color-surface-2); }
+    .preview-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; border-top:1px solid var(--color-border); padding-top:var(--space-4); }
+    button, select { font:inherit; color:var(--color-text); background:var(--color-surface-2); border:1px solid var(--color-border); border-radius:var(--radius-btn); padding:9px var(--space-3); cursor:pointer; font-size:var(--text-caption); }
     button:focus-visible, select:focus-visible { outline:2px solid var(--color-accent); outline-offset:3px; }
     button[aria-pressed="true"] { border-color:var(--color-accent); background:var(--color-surface-1); }
     .preview-tabs { display:flex; gap:5px; }
-    .preview-controls label { display:flex; align-items:center; gap:6px; font-size:12px; }
+    .preview-controls label { display:flex; align-items:center; gap:6px; font-size:var(--text-caption); }
     .preview-section { margin-top:28px; }
-    .preview-emotions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:16px; }
+    .preview-emotions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:var(--space-4); }
     .preview-emotion { display:flex; flex-direction:column; align-items:center; gap:10px; padding:14px 5px; }
-    .preview-game { margin-top:28px; padding:20px; background:var(--color-surface-1); border:1px solid var(--color-border); border-radius:12px; }
-    .preview-game-actions { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 8px; }
-    .preview-status { min-height:24px; font-size:12px; color:var(--color-text-muted); }
-    .preview-note { margin-top:22px; color:var(--color-text-dim); font-size:11px; }
-    @media(max-width:420px) { main { padding:26px 16px 36px; } .preview-stage .shape-face { width:82px; height:82px; } .preview-emotions { gap:7px; } .preview-game { padding:16px; } }
+    .preview-game { margin-top:28px; padding:var(--space-5); background:var(--color-surface-1); border:1px solid var(--color-border); border-radius:var(--radius-card); }
+    .preview-game-actions { display:flex; flex-wrap:wrap; gap:var(--space-2); margin:14px 0 var(--space-2); }
+    .preview-status { min-height:24px; font-size:var(--text-caption); color:var(--color-text-muted); }
+    .preview-note { margin-top:22px; color:var(--color-text-dim); font-size:var(--text-micro); }
+    @media(max-width:420px) { main { padding:26px var(--space-4) 36px; } .preview-stage .shape-face { width:82px; height:82px; } .preview-emotions { gap:7px; } .preview-game { padding:var(--space-4); } }
   </style>
 </head>
 <body>

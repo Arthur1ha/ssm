@@ -1,5 +1,5 @@
 // Service Worker — network-first for app files, cache for offline fallback
-const CACHE = 'ssm-app-shell-20261203-device-cleanup';
+const CACHE = 'ssm-app-shell-20261208-design-system';
 
 // 只预缓存真正稳定的外壳资源
 const PRECACHE = [

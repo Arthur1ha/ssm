@@ -205,7 +205,7 @@ async function browserChecks() {
       await streamPage.addScriptTag({path:file});
     for(const file of ['ApiClient.js',...files,'hooks/useActivityTimeline.js'])
       await streamPage.addScriptTag({content:compile('app/src/'+file)});
-    for (const style of ['app','process','avatars']) await streamPage.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars']) await streamPage.addStyleTag({path:`app/styles/${style}.css`});
     await streamPage.evaluate(({go2,lamp,states,expected})=>{
       window.__received=[];
       apiClient.addEventListener('server-event',message=>{
@@ -282,7 +282,7 @@ async function browserChecks() {
     });
     await page.goto('http://ssm.test/');
     console.log('Browser: loading real activity components.');
-    for (const style of ['app','process','avatars']) await page.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars']) await page.addStyleTag({path:`app/styles/${style}.css`});
     await page.addStyleTag({content:'html,body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:var(--font-sans)} .test-shell{max-width:560px;margin:auto;padding:18px 12px}.test-shell>h1{font-size:16px;margin:0 4px 16px}'});
     for(const file of [process.env.SSM_CHECK_REACT,process.env.SSM_CHECK_REACT_DOM]) {
       assert(file,'Set SSM_CHECK_REACT and SSM_CHECK_REACT_DOM');await page.addScriptTag({path:file});
@@ -487,7 +487,7 @@ async function browserChecks() {
       else {errors.push('Unexpected home network: '+request.url());request.abort();}
     });
     await home.setViewport({width:390,height:844});await home.goto('http://ssm.test/');
-    for (const style of ['app','process','avatars']) await home.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars']) await home.addStyleTag({path:`app/styles/${style}.css`});
     await home.addStyleTag({content:'html,body,#root{height:100%;overflow:hidden}'});
     for(const file of [process.env.SSM_CHECK_REACT,process.env.SSM_CHECK_REACT_DOM])await home.addScriptTag({path:file});
     const scripts=[...fs.readFileSync('app/index.html','utf8').matchAll(/<script[^>]+src="(src\/[^\"]+)"/g)]

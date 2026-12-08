@@ -1,5 +1,6 @@
 // 设备类别：tags 优先（来自 manifest），name 仅兜底。决定图标/状态文案/活跃判定。
-const LIME = '#C8FF3E';
+// Device identity and ordinary speech stay neutral; color never grants a capability.
+const DEVICE_INK = 'var(--color-text-muted)';
 
 function agentKind(agent) {
   const tags = agent.tags || [];
@@ -19,23 +20,19 @@ function agentKind(agent) {
 
 function getAgentMeta(agent) {
   switch (agentKind(agent)) {
-    case 'robot':  return { icon: 'zap',      color: LIME,      label: '机器人' };
-    case 'led':    return { icon: 'bulb',     color: '#FF9A5A', label: 'LED 灯' };
-    case 'buzzer': return { icon: 'volume',   color: '#E26BFF', label: '蜂鸣器' };
-    case 'ir':     return { icon: 'zap',      color: '#6B6CFF', label: 'IR 传感器' };
-    case 'sound':  return { icon: 'mic',      color: '#E26BFF', label: '声音传感器' };
-    case 'light':  return { icon: 'sun',      color: LIME,      label: '光线传感器' };
-    case 'actuator': return { icon: 'settings', color: '#FF9A5A', label: '执行器' };
-    default:       return { icon: 'wifi',     color: '#7EE8A2', label: agent.agent_type === 'sensor' ? '传感器' : '设备' };
+    case 'robot': return { icon: 'zap', color: DEVICE_INK, label: '机器人' };
+    case 'led': return { icon: 'bulb', color: DEVICE_INK, label: 'LED 灯' };
+    case 'buzzer': return { icon: 'volume', color: DEVICE_INK, label: '蜂鸣器' };
+    case 'ir': return { icon: 'zap', color: DEVICE_INK, label: 'IR 传感器' };
+    case 'sound': return { icon: 'mic', color: DEVICE_INK, label: '声音传感器' };
+    case 'light': return { icon: 'sun', color: DEVICE_INK, label: '光线传感器' };
+    case 'actuator': return { icon: 'settings', color: DEVICE_INK, label: '执行器' };
+    default: return { icon: 'wifi', color: DEVICE_INK, label: agent.agent_type === 'sensor' ? '传感器' : '设备' };
   }
 }
 
-function getAgentBubbleColor(agent) {
-  const id = typeof agent === 'string' ? agent : (agent?.agent_id || agent?.unit_id || '');
-  if (id === 'orchestrator' || id === 'cloud_orchestrator') return LIME;
-  if (id === 'go2' || id.startsWith('go2_')) return '#4BD4FF';
-  if (id.startsWith('esp32_')) return '#FF9A5A';
-  return '#7EE8A2';
+function getAgentBubbleColor() {
+  return DEVICE_INK;
 }
 
 const defaultAgentNames = {
@@ -152,22 +149,22 @@ function getSensorReading(agent, unitData) {
   const s   = d.state || d.event || {};
   switch (agentKind(agent)) {
     case 'light': {
-      const map = { DARK: ['暗', '#6B6CFF'], DIM: ['微亮', '#7EE8A2'], NORMAL: ['明亮', '#C8FF3E'], BRIGHT: ['强光', '#FFD060'] };
-      const [label, color] = map[s.level] || ['...', 'rgba(255,255,255,0.25)'];
+      const map = { DARK: ['暗', DEVICE_INK], DIM: ['微亮', DEVICE_INK], NORMAL: ['明亮', DEVICE_INK], BRIGHT: ['强光', DEVICE_INK] };
+      const [label, color] = map[s.level] || ['...', 'var(--color-text-dim)'];
       return { value: label, color };
     }
     case 'ir':
-      if (s.presence === undefined) return { value: '...', color: 'rgba(255,255,255,0.25)' };
-      return s.presence ? { value: '有人', color: '#C8FF3E' } : { value: '无人', color: 'rgba(255,255,255,0.35)' };
+      if (s.presence === undefined) return { value: '...', color: 'var(--color-text-dim)' };
+      return s.presence ? { value: '有人', color: 'var(--color-text)' } : { value: '无人', color: 'var(--color-text-dim)' };
     case 'sound': {
       const ev = d.event || {};
       const recentDetect = ev.detected && (Date.now() / 1000 - (ev.ts || 0) < 5);
       return recentDetect
-        ? { value: '检测到声音', color: '#E26BFF' }
-        : { value: '暂无声音',     color: 'rgba(226,107,255,0.55)' };
+        ? { value: '检测到声音', color: 'var(--color-text)' }
+        : { value: '暂无声音',     color: 'var(--color-text-dim)' };
     }
     default:
-      return { value: '...', color: 'rgba(255,255,255,0.25)' };
+      return { value: '...', color: 'var(--color-text-dim)' };
   }
 }
 

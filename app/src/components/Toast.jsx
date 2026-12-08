@@ -41,7 +41,7 @@ function Toast({ notice, anchorRef }) {
   React.useLayoutEffect(() => {
     const anchor = anchorRef?.current;
     if (!anchor) { setBottom(null); return; }
-    const position = () => setBottom(Math.max(12, window.innerHeight - anchor.getBoundingClientRect().top + 12));
+    const position = () => setBottom(Math.max(0, window.innerHeight - anchor.getBoundingClientRect().top));
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(position) : null;
     observer?.observe(anchor);
     window.addEventListener('resize', position);
@@ -56,7 +56,7 @@ function Toast({ notice, anchorRef }) {
     };
   }, [anchorRef]);
   return ReactDOM.createPortal(
-    <div className="toast-region" style={bottom === null ? undefined : { bottom }}>
+    <div className="toast-region" style={bottom === null ? undefined : { bottom: `calc(${bottom}px + var(--space-3))` }}>
       <div className="toast" role="status" aria-live="polite" aria-atomic="true">
         <span className="toast__message">{notice.message}</span>
         {notice.action && <button type="button" className="toast__action" disabled={notice.busy} onClick={notice.action.onClick}>

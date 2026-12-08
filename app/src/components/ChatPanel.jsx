@@ -62,7 +62,7 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
       {beforeMessages}
       {messageContent || <ChatMessages entries={messages} agents={agents} defaultAgent={defaultAgent}
         training={training} onLocate={onLocate} busy={busy && !disabled} busyProgress={busyProgress}/>}
-      <div style={{ height: 16 }}/>
+      <div style={{ height: 'var(--space-4)' }}/>
       </div>
     </div>
     <div className="chat-panel__footer" ref={footerRef}>
@@ -109,17 +109,17 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, clarification, bu
       </div>
     </div>}
     <div className={`chat-input${avatar ? ' chat-input--companion' : ''}`} style={{
-      flexShrink: 0, padding: '8px var(--page-gutter, 16px)',
-      paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
+      flexShrink: 0, padding: 'var(--space-2) var(--page-gutter)',
+      paddingBottom: 'calc(var(--space-2) + env(safe-area-inset-bottom, 0px))',
       background: 'transparent',
     }}>
       {avatar && <span className="chat-input__avatar">{avatar}</span>}
       <div className="chat-input__field" style={{
-        display: 'flex', alignItems: 'center', gap: 8,
-        padding: 'var(--chat-field-padding, 6px 6px 6px 16px)',
-        background: 'rgba(30,29,38,0.95)',
+        display: 'flex', alignItems: 'center', gap: 'var(--space-2)',
+        padding: 'var(--chat-field-padding, var(--space-2) var(--space-2) var(--space-2) var(--space-4))',
+        background: 'var(--color-surface-1)',
         border: '1px solid var(--color-border)',
-        borderRadius: 'var(--chat-field-radius, 999px)',
+        borderRadius: 'var(--chat-field-radius, var(--radius-card))',
       }}>
         <textarea
           {...ssmInputAttributes.chat}
@@ -140,9 +140,9 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, clarification, bu
           disabled={unavailable}
           style={{
             flex: 1, minWidth: 0, background: 'transparent', border: 'none',
-            height: 24, padding: 0, resize: 'none', overflowY: 'hidden', lineHeight: '24px',
+            height: 'calc(var(--text-input) * var(--leading-caption))', padding: 0, resize: 'none', overflowY: 'hidden', lineHeight: 'var(--leading-caption)',
             color: unavailable ? 'var(--color-text-dim)' : 'var(--color-text)',
-            fontSize: 'var(--text-input)', fontFamily: 'inherit', outline: 'none',
+            fontSize: 'var(--text-input)', fontFamily: 'var(--font-sans)', outline: 'none',
             WebkitTapHighlightColor: 'transparent',
           }}
         />
@@ -151,18 +151,19 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, clarification, bu
           onClick={onStop}><Icon name="x" size={16}/></button>}
         <button
           type="button"
+          className="chat-input__send"
           aria-label={canStop ? stopping ? '正在停止' : '停止当前任务' : answering ? '发送回答' : '发送消息'}
           title={canStop ? stopping ? '正在停止…' : '停止当前任务' : answering ? '发送回答' : '发送消息'}
           onClick={canStop ? onStop : handleSend}
           disabled={!actionable}
           style={{
-            width: 'var(--chat-send-size, 38px)', height: 'var(--chat-send-size, 38px)', borderRadius: 999, flexShrink: 0,
-            background: actionable ? 'var(--color-accent)' : 'var(--color-surface-2)',
-            color: actionable ? 'var(--color-bg)' : 'var(--color-text-dim)',
+            width: 'var(--chat-send-size, var(--button-height))', height: 'var(--chat-send-size, var(--button-height))', borderRadius: 'var(--radius-btn)', flexShrink: 0,
+            '--chat-send-bg': actionable ? (canStop ? 'var(--color-danger-dim)' : 'var(--color-brand-primary)') : 'var(--color-surface-2)',
+            '--chat-send-color': actionable ? (canStop ? 'var(--color-danger)' : 'var(--color-brand-foreground)') : 'var(--color-text-dim)',
             border: 'none',
             cursor: actionable ? 'pointer' : 'default',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            boxShadow: actionable ? '0 0 18px var(--color-accent-glow)' : 'none',
+            transition: 'background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard)',
             WebkitTapHighlightColor: 'transparent',
           }}
         >

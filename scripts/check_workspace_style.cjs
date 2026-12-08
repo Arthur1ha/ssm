@@ -247,7 +247,7 @@ print(json.dumps({'card': card, 'catalog': catalog_for(card)}))
           ['board','plain',30],['board','branch',30],['board','call',30],['board','terminal',30],['board','mixed',30]]){
           await page.evaluate(({mode,variant})=>__renderCompact(mode,variant),{mode,variant});
           await page.waitForSelector('[data-behavior-edge]');
-          await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理白板"]').disabled);
+          await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理画布"]').disabled);
           const id=mode==='base'?await page.evaluate(()=>BehaviorDraft.baseGraph(__modalFixture.card,__modalFixture.catalog).edges.find(edge=>edge.alternatives?.some(choice=>choice.controlTransition.action==='Hello')).id):'greet';
           await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
           await page.waitForSelector('.behavior-board__focus-content');
@@ -345,7 +345,7 @@ print(json.dumps({'card': card, 'catalog': catalog_for(card)}))
         await page.setViewport(viewport);
         await page.evaluate(()=>__renderDecisionEditor());
         await page.waitForSelector('[data-behavior-decision]');
-        await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理白板"]').disabled);
+        await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理画布"]').disabled);
         assert.equal(await page.$('.behavior-notice--error'),null,'Decision screenshots use the real layout engine without layout errors');
         await page.$eval('[data-behavior-decision]',node=>node.click());
         await page.waitForSelector('[data-behavior-focus-decision]');
@@ -391,7 +391,7 @@ print(json.dumps({'card': card, 'catalog': catalog_for(card)}))
         await page.setViewport(viewport);
         await page.evaluate(()=>__renderDecisionEditor(true));
         await page.waitForSelector('[data-behavior-decision]');
-        await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理白板"]').disabled);
+        await page.waitForFunction(()=>!document.querySelector('[aria-label="自动整理画布"]').disabled);
         await page.$eval('[data-behavior-decision]',node=>node.click());
         await page.waitForSelector('.behavior-trigger-inline [data-field="minutes"]');
         const compact=await page.$eval('.behavior-trigger-inline',row=>{

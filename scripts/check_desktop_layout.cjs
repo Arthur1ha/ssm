@@ -1,7 +1,8 @@
 /* Real-component responsive layout checks, with simulated API/SSE only.
  * Run from the repository root. NODE_PATH must expose puppeteer and sucrase;
  * SSM_CHECK_REACT / SSM_CHECK_REACT_DOM point to local React 18 UMD scripts.
- * Optional: PUPPETEER_EXECUTABLE_PATH, SCREENSHOT_DIR, SSM_CHECK_METRICS (JSON).
+ * Optional: PUPPETEER_EXECUTABLE_PATH, SCREENSHOT_DIR, SSM_CHECK_METRICS (JSON),
+ * SSM_CHECK_FONT (local CJK font for readable screenshots).
  * To compare exact mobile geometry across an edit, first run with
  * SSM_CHECK_CAPTURE_MOBILE=/tmp/mobile-before.json, then run normally with
  * SSM_CHECK_MOBILE_BASELINE=/tmp/mobile-before.json. No baseline is required
@@ -44,7 +45,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => { errors.push(error.message); console.error('Layout page error:', error.message); });
     await page.setRequestInterception(true);
     page.on('request', request => {
       if (request.url().startsWith('data:')) return request.continue();
@@ -63,6 +64,13 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
       await page.addStyleTag({path:before && fs.existsSync(before) ? before : 'app/' + match[1]});
     }
     await page.addStyleTag({content:'html,body,#root{height:100%;overflow:hidden}'});
+    if (process.env.SSM_CHECK_FONT) {
+      await page.evaluate(async data => {
+        const font = new FontFace('DesktopCheckCJK', `url(data:font/otf;base64,${data})`);
+        await font.load(); document.fonts.add(font);
+      }, fs.readFileSync(process.env.SSM_CHECK_FONT).toString('base64'));
+      await page.addStyleTag({content:':root{--font-sans:DesktopCheckCJK,system-ui,sans-serif}'});
+    }
     await page.evaluate(() => {
       window.__sources = [];
       window.EventSource = class {
@@ -229,7 +237,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
             closeEnough(chat.y,kind==='go2'?m['.device-overview'].bottom:header.bottom,
               name+' chat starts below '+(kind==='go2'?'live media':'the banner'));
             closeEnough(chat.bottom,frame.bottom,name+' chat reaches the frame bottom');
-            closeEnough(chat.w,frame.w*.28,name+' chat occupies 28 percent of the frame');
+            closeEnough(chat.w,Math.min(440,Math.max(320,frame.w*.28)),name+' auxiliary column stays readable without growing beyond 440px');
             closeEnough(board.x,header.x,name+' workspace starts at the header left');
             closeEnough(board.right,chat.x,name+' workspace and chat columns join');
             closeEnough(board.bottom,frame.bottom,name+' workspace reaches the frame bottom');

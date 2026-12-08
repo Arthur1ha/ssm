@@ -24,12 +24,12 @@
 
   .space-drawer__header,
   .training-drawer header {
-    padding: 16px 24px;
+    padding: var(--space-4) var(--space-6);
     min-height: 72px;
   }
 
   .space-drawer__body,
-  .training-drawer__body { padding: 24px 32px; }
+  .training-drawer__body { padding: var(--space-6) var(--space-8); }
 
   .management-dialog.device-settings-panel {
     top: calc(var(--app-viewport-top, 0px) + 24px);
@@ -42,14 +42,14 @@
     transform: none;
   }
 
-  .device-settings-body { padding: 8px 24px 24px; }
+  .device-settings-body { padding: var(--space-2) var(--space-6) var(--space-6); }
 
   .desktop-settings-nav {
     min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 24px 16px;
+    padding: var(--space-6) var(--space-4);
     border-right: 1px solid var(--color-border);
     background: var(--color-surface-0);
     overflow-y: auto;
@@ -105,7 +105,7 @@
     position: sticky;
     bottom: -24px;
     z-index: 1;
-    padding: 16px 0 24px;
+    padding: var(--space-4) 0 var(--space-6);
     border-top: 1px solid var(--color-border);
     background: var(--color-surface-1);
   }
@@ -114,12 +114,12 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
     align-items: start;
-    gap: 32px;
+    gap: var(--space-8);
   }
 
   .space-people-drawer .space-drawer__body > .asset-section + .asset-section {
     padding-top: 0;
-    padding-left: 24px;
+    padding-left: var(--space-6);
     border-top: 0;
     border-left: 1px solid var(--color-border);
   }

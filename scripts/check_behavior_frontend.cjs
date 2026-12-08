@@ -1402,7 +1402,14 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
       await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-behavior-edge]').length===9 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
-      assert.equal(await page.$('.behavior-shelf'),null,'Native lamp definitions are protected from authoring');
+      assert(await page.$('.behavior-shelf'),'Native lamp controls retain the Card-derived capability shelf');
+      assert.equal(await page.$('.behavior-state__menu'),null,'Native lamp state definitions stay protected from editing');
+      const lampMaterials=await page.evaluate(()=>{
+        const capabilities=BehaviorDraft.capabilities(__fixtures.lamp.card,__fixtures.lamp.catalog);
+        return {expected:[...capabilities.actions,...capabilities.skills].map(item=>item.id),
+          actual:[...document.querySelectorAll('.behavior-shelf__items--actions [data-behavior-capability]')].map(node=>node.dataset.behaviorCapability)};
+      });
+      assert.deepEqual(lampMaterials.actual,lampMaterials.expected,'Lamp action materials come from the current Card capabilities');
       assert.deepEqual(await page.evaluate(()=>{
         const graph=BehaviorDraft.baseGraph(__fixtures.lamp.card,__fixtures.lamp.catalog);
         return [...new Set(graph.edges.flatMap(edge=>edge.alternatives.map(choice=>choice.label)))].sort();
@@ -1425,33 +1432,52 @@ const html = fs.readFileSync('app/index.html','utf8');
         setter.call(node,'180');node.dispatchEvent(new Event('input',{bubbles:true}));node.dispatchEvent(new Event('change',{bubbles:true}));
       });
       assert.equal(await page.$eval('[data-behavior-color-panel] output',node=>node.textContent),'71%');
-      assert.equal(await page.$eval(`${steady} .behavior-execute`,node=>node.disabled),false);
+      assert.equal(await page.$eval('.behavior-board__focus-content .behavior-execute',node=>node.disabled),false);
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'lamp-color-picker.png')});}
       await page.keyboard.press('Escape');
       assert.equal(await page.$('[data-behavior-color-panel]'),null,'Escape closes the picker without closing the transition.');
       assert.equal(await page.$eval(swatch,node=>document.activeElement===node),true);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Color editing cannot emit a command');
-      await page.click(`${steady} .behavior-execute`);
+      await page.click('.behavior-board__focus-content .behavior-execute');
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
       const chosen=await page.evaluate(()=>__writes.at(-1).body);
-      assert.equal(chosen.action,'SET_STEADY');assert.equal(chosen.params.brightness,180);
-      assert.deepEqual(Object.keys(chosen.params).sort(),['b','brightness','g','r']);
-      assert(chosen.params.b>chosen.params.r && chosen.params.b>chosen.params.g,'The chosen blue hue reaches the canonical RGB payload.');
+      assert.equal(chosen.action,'run_behavior','An edited base transition uses the complete behavior execution boundary');
+      assert.equal(chosen.params.capability_hash,fixture.lamp.catalog.hash);
+      assert.equal(chosen.params.definition.graph,null);
+      assert.equal(chosen.params.definition.steps.length,1,'Testing the edited transition adds no implicit steps');
+      const chosenStep=chosen.params.definition.steps[0];
+      const steadyTransition=fixture.lamp.catalog.transitions.find(edge=>edge.action==='SET_STEADY' && edge.src==='OFF');
+      assert.deepEqual(chosenStep.transition_ids,[steadyTransition.id],'The exact Card transition remains SET_STEADY from OFF');
+      assert.deepEqual(chosenStep.conditions,[]);assert.equal(chosenStep.goal_state,null);
+      assert.equal(chosenStep.defaults.brightness,180);
+      assert.deepEqual(Object.keys(chosenStep.defaults).sort(),['b','brightness','g','r']);
+      assert(chosenStep.defaults.b>chosenStep.defaults.r && chosenStep.defaults.b>chosenStep.defaults.g,
+        'The chosen blue hue reaches the exact behavior step defaults.');
       await page.click(swatch);
       await page.click('.behavior-color-panel__inherit');
       await page.click('.behavior-color-panel__brightness .behavior-color-panel__inherit');
       await page.click('[aria-label="关闭调色板"]');
       assert.equal(await page.$eval(swatch,node=>node.classList.contains('is-inherited')),true);
+      // Remount to discard the unsaved edited transition before testing native controls.
+      await page.evaluate(()=>__render('go2'));
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===8);
+      await page.evaluate(()=>__render('lamp'));
+      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-edge]').length===9 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
       for(const value of ['OFF','ON','BLINKING']) {
         await page.evaluate(value=>{window.__lampState={ism:value,ts:Date.now()/1000};__render('lamp');},value);
         await page.waitForFunction(value=>{const graph=BehaviorDraft.baseGraph(__fixtures.lamp.card,__fixtures.lamp.catalog),id=graph.nodes.find(node=>node.value===value).id;return document.querySelector(`[data-behavior-node="${id}"]`)?.classList.contains('is-live');},{},value);
         for(const action of ['SET_STEADY','TURN_OFF','BLINK']) {
           const selector=await openBaseAction('lamp',action,value);
           const before=await page.evaluate(()=>__writes.length);
-          await page.waitForSelector(`${selector} .behavior-execute:not([disabled])`);
-          await page.click(`${selector} .behavior-execute`);
+          await page.waitForSelector('.behavior-board__focus-content .behavior-execute:not([disabled])');
+          await page.click('.behavior-board__focus-content .behavior-execute');
           await page.waitForFunction(before=>__writes.length>before,{},before);
           assert.deepEqual(await page.evaluate(()=>__writes.at(-1).body),{action,params:action==='BLINK'?{count:0}:{}},'The UI sends only the three canonical physical actions');
-          assert.equal(await page.$eval(selector,node=>node.dataset.controlSource),value,'An accepted command cannot invent the measured state');
+          const measured=await page.evaluate(value=>({
+            expected:BehaviorDraft.baseGraph(__fixtures.lamp.card,__fixtures.lamp.catalog).nodes.find(node=>node.value===value).id,
+            actual:[...document.querySelectorAll('.behavior-state.is-live')].map(node=>node.dataset.behaviorNode),
+          }),value);
+          assert.deepEqual(measured.actual,[measured.expected],'An accepted command cannot invent the measured state');
         }
       }
       await page.setViewport({width:390,height:844});
@@ -1466,7 +1492,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[aria-label="关闭调色板"]');
       if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'lamp-three-actions.png')});}
       assert.deepEqual(errors,[]);
-      console.log('PASS: three canonical lamp actions across nine ordered state pairs, inherited steady values, schema validation and canonical physical dispatch.');
+      console.log('PASS: three canonical lamp actions across nine ordered state pairs, inherited values, exact edited behavior steps and unchanged native dispatch.');
       return;
     }
     if(process.argv.includes('--library') || process.argv.includes('--library-chat-context')) {
@@ -1766,7 +1792,8 @@ const html = fs.readFileSync('app/index.html','utf8');
         const {catalog}=__fixtures.go2;
         const step=action=>BehaviorDraft.stepFor(catalog.transitions.find(edge=>edge.action===action && edge.src==='standing'));
         __records=[{unit_id:'go2',teaching_id:'existing',revision:3,name:'已有行为',capability_hash:catalog.hash,
-          desired_status:'enabled',loaded_revision:3,load_status:'loaded',definition:BehaviorDraft.definitionFor([step('Hello')])}];
+          desired_status:'enabled',loaded_revision:3,load_status:'loaded',
+          definition:BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([step('Stretch'),step('Hello')]))}];
         __render('lamp');
       });
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===3);
@@ -1778,7 +1805,9 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.$eval('[data-behavior-edge="behavior_main"]',node=>node.click());
       const dance=await page.$$eval('[data-behavior-focus-edge="behavior_main"] [data-field="action"] option',nodes=>nodes.find(node=>node.textContent==='舞蹈1').value);
       await page.select('[data-behavior-focus-edge="behavior_main"] [data-field="action"]',dance);
+      await page.waitForSelector('[aria-label="保存状态机"]:not([disabled])');
       await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__writes.some(write=>write.url==='/api/training/board/save'));
       const update=await page.evaluate(()=>__writes.find(write=>write.url==='/api/training/board/save').body);
       assert.equal(update.operation,'update');assert.equal(update.teaching_id,'existing');assert.equal(update.expected_revision,3);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.url.startsWith('/api/commands/'))),false);

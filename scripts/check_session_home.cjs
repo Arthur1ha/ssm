@@ -139,6 +139,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
 
     // Exercise the actual App scan result, reusable toast and undo together.
     if (process.env.SSM_CHECK_VERBOSE) console.log('Checking App scan toast and undo');
+    await page.addStyleTag({path:'app/styles/tokens.css'});
     await page.addStyleTag({path:'app/styles/app.css'});
     await page.evaluate(() => {
       for (const name of ['SpaceMenu','AdminInviteDrawer','AdminSpaceDrawer','OrchestratorSettingsDrawer','SpacePeopleDrawer'])
@@ -304,17 +305,21 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         const header=document.querySelector('.space-header');
         const input=document.querySelector('.space-page [aria-label="聊天消息"]');
         return {left:panel.left,right:panel.right,width:panel.width,bottom:input.getBoundingClientRect().bottom,
-          contentWidth:content.width,composerWidth:composer.getBoundingClientRect().width,
+          contentWidth:content.width,contentLeft:content.left,
+          composerWidth:composer.getBoundingClientRect().width,composerLeft:composer.getBoundingClientRect().left,
           gutter:parseFloat(getComputedStyle(composer).paddingLeft),headerPadding:parseFloat(getComputedStyle(header).paddingLeft),
           documentWidth:document.documentElement.scrollWidth,same:input===responsiveInput,draft:input.value};
       });
       assert(layout.left>=0 && layout.right<=width && layout.documentWidth<=width, `Home overflow at ${width}×${height}`);
-      assert.equal(layout.width,Math.min(width,1600),'Home must use the device workspace width');
+      assert.equal(layout.width,width,'Home workspace uses the available viewport width');
       assert(Math.abs(layout.left-(width-layout.width)/2)<1,'Home workspace must be centered');
-      assert.equal(layout.contentWidth,layout.width,'Home conversation must fill the workspace');
-      assert.equal(layout.composerWidth,layout.width,'Home composer must fill the workspace');
+      const readingWidth=width;
+      assert.equal(layout.contentWidth,readingWidth,'Home content uses the shared full page frame');
+      assert.equal(layout.composerWidth,readingWidth,'Home composer uses the shared full page frame');
+      assert.equal(layout.contentLeft,layout.composerLeft,'Conversation and composer share their centered frame');
+      assert(Math.abs(layout.contentLeft-(width-readingWidth)/2)<1,'Home reading frame is centered');
       assert.equal(layout.gutter,width>=1024?24:16,'Home must use the shared responsive gutter');
-      assert(Math.abs(layout.headerPadding-layout.left-layout.gutter)<1,'Home header must align with the composer');
+      assert.equal(layout.headerPadding,layout.gutter,'Global header keeps the responsive navigation gutter');
       assert(layout.bottom<=height && layout.same && layout.draft==='保留这段草稿', 'Resizing must keep the visible composer and its draft');
     }
     // Simulate the visual viewport shrinking/panning independently of the layout

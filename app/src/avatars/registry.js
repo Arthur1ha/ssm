@@ -1,8 +1,8 @@
 /* Presentation only. These definitions never add device capabilities or states. */
 const AVATAR_PROFILES = Object.freeze({
-  lamp: {color:'#C8F36A', ink:'#24351A', silhouette:'round'},
-  robot: {color:'#64D9EE', ink:'#163642', silhouette:'angular'},
-  neutral: {color:'#B8B9D1', ink:'#292A40', silhouette:'round'},
+  lamp: {color:'var(--color-avatar-lamp)', ink:'var(--color-avatar-lamp-ink)', silhouette:'round'},
+  robot: {color:'var(--color-avatar-robot)', ink:'var(--color-avatar-robot-ink)', silhouette:'angular'},
+  neutral: {color:'var(--color-avatar-neutral)', ink:'var(--color-avatar-neutral-ink)', silhouette:'round'},
 });
 
 const AVATAR_SHAPES = Object.freeze({

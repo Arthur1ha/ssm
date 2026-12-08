@@ -75,13 +75,13 @@ function ConnectionWidget({ widget, unitId, actor, liveState, stateField, connec
 
   return (
     <div style={{
-      marginTop: 12,
-      padding: '10px 12px',
+      marginTop: 'var(--space-3)',
+      padding: 'var(--space-3)',
       border: '1px solid var(--color-border)',
       borderRadius: 'var(--radius-card)',
       background: 'var(--color-surface-1)',
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
         <span style={{
           width: 7, height: 7, borderRadius: '50%',
           background: connected ? 'var(--color-online)' : 'var(--color-offline)',
@@ -98,16 +98,9 @@ function ConnectionWidget({ widget, unitId, actor, liveState, stateField, connec
             || (connected ? '已连接' : '未连接')}
         </div>
         <div className="feedback-button"><button
-          className="btn"
+          className={`btn${connected ? '' : ' btn--accent'}`}
           onClick={connected ? disconnect : connect}
           disabled={connecting || (connected && actor !== 'admin')}
-          style={{
-            padding: '7px 12px',
-            background: connected ? 'var(--color-surface-2)' : 'var(--color-accent)',
-            color: connected ? 'var(--color-text-muted)' : 'var(--color-bg)',
-            borderColor: connected ? 'var(--color-border)' : 'var(--color-accent-border)',
-            cursor: connecting || (connected && actor !== 'admin') ? 'default' : 'pointer',
-          }}
         >
           {connecting ? '连接中...' : (connected ? (actor === 'admin' ? '断开' : '已连接') : '连接')}
         </button>

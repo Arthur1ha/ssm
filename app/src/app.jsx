@@ -324,11 +324,11 @@ function App({ session, logout, refreshSession }) {
         {/* 头部 */}
         <div className="space-header" style={{
           display: 'flex',
-          alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0,
+          alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)', flexShrink: 0,
           borderBottom: '1px solid var(--color-border)',
         }}>
           <div className="space-header__identity">
-            <div className="page-header__name" style={{ color: connected ? 'var(--color-accent)' : 'var(--color-text-dim)' }}>
+            <div className="page-header__name" style={{ color: 'var(--color-text-heading)' }}>
               {session.space_name || '当前空间'}
             </div>
             <div className="page-header__status">
@@ -336,7 +336,7 @@ function App({ session, logout, refreshSession }) {
               <span>{connected ? '空间已连接' : '连接中断'}</span>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexShrink: 0 }}>
             {session.actor === 'visitor' && <SessionBadge session={session}/>}
             {session.actor === 'admin' && <button type="button" className="icon-button device-scan-trigger"
               disabled={deviceBinding.current}
@@ -364,7 +364,7 @@ function App({ session, logout, refreshSession }) {
           suggestions={activityLog.every(e => e.type !== 'user') && !thinking && !currentActivity ? suggestions : []}
           beforeMessages={<>
           {agentsError && (
-            <div style={{ padding: '14px var(--page-gutter, 16px) 0' }}>
+            <div style={{ padding: 'var(--space-4) var(--page-gutter) 0' }}>
               <div className="inline-notice inline-notice--error" role="alert">
                 <span>{agentsError}</span>
                 <button className="btn" onClick={refreshAgents} disabled={loadingAgents}>
@@ -415,8 +415,8 @@ function App({ session, logout, refreshSession }) {
           className="device-page-route"
           style={{
             animation: isExiting
-              ? 'page-slide-out 0.22s cubic-bezier(0.55,0,1,0.45) forwards'
-              : 'page-slide-in  0.25s cubic-bezier(0.25,0.46,0.45,0.94)',
+              ? 'page-slide-out var(--motion-slow) var(--ease-standard) forwards'
+              : 'page-slide-in var(--motion-slow) var(--ease-standard)',
           }}
         >
           <FsmDevicePage

@@ -17,9 +17,9 @@ function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator
   const pendingGroup = busy && latestRequest?.requestId != null
     ? rows.find(row => row.entry.type === 'process_group' && row.entry.requestId === latestRequest.requestId)?.entry : null;
 
-  return <div className="chat-messages" style={{ padding: '0 var(--page-gutter, 16px)' }}>
+  return <div className="chat-messages" style={{ padding: '0 var(--page-gutter)' }}>
       {rows.map(({ entry: e, index: i }) => {
-        if (e.type === 'rule') return <div key={e.id} className="chat-rule-message" style={{maxWidth:340,marginBottom:10}}>
+        if (e.type === 'rule') return <div key={e.id} className="chat-rule-message" style={{maxWidth:340,marginBottom:'var(--space-3)'}}>
           <TrainingPreview proposal={e.proposal} error={training?.proposalErrors?.[e.proposal.proposal_id]}
             catalog={training?.catalogs?.[e.proposal.unit_id] || training?.catalog}
             records={[...(training?.records || []),...(training?.allRecords || [])].filter(record=>record.unit_id===e.proposal.unit_id)}
@@ -32,14 +32,14 @@ function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator
         }
         if (e.type === 'user') {
           return (
-            <div key={e.id || e.eventId || `${e.type}-${i}`} style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
-              <div style={{ maxWidth: '78%', display: 'flex', flexDirection: 'column',
-                alignItems: 'flex-end', gap: 4 }}>
-                <div style={{ fontSize: 'var(--text-caption)', paddingRight: 4, color: 'var(--color-text-muted)' }}>你</div>
+            <div key={e.id || e.eventId || `${e.type}-${i}`} style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 'var(--space-2)' }}>
+              <div style={{ maxWidth: 'min(78%, 960px)', display: 'flex', flexDirection: 'column',
+                alignItems: 'flex-end', gap: 'var(--space-1)' }}>
+                <div style={{ fontSize: 'var(--text-caption)', paddingRight: 'var(--space-1)', color: 'var(--color-text-muted)' }}>你</div>
                 <div style={{
-                  padding: '10px 14px', fontSize: 'var(--text-body)', lineHeight: 1.6, overflowWrap: 'anywhere',
+                  padding: 'var(--space-3) var(--space-4)', fontSize: 'var(--text-body)', lineHeight: 'var(--leading-body)', overflowWrap: 'anywhere',
                   borderRadius: 'var(--radius-card)',
-                  background: 'var(--color-accent)', color: 'var(--color-bg)',
+                  background: 'var(--color-accent-dim)', color: 'var(--color-text)',
                 }}>{e.text}</div>
               </div>
             </div>

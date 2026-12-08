@@ -1,17 +1,17 @@
 /* Expressions, entrance gestures and ambient motion use separate SVG groups. */
-.shape-face { display:block; flex:none; overflow:visible; transform-origin:center; transition:filter 300ms ease, opacity 300ms ease; }
+.shape-face { display:block; flex:none; overflow:visible; transform-origin:center; transition:filter var(--motion-slow) var(--ease-standard), opacity var(--motion-slow) var(--ease-standard); }
 .shape-face[data-online="false"] { filter:grayscale(1); opacity:.55; }
 .shape-face__body { fill:var(--avatar-color); }
 .shape-face__light { fill:var(--avatar-light-color); opacity:var(--avatar-light-opacity,.22); transform-origin:50px 85px; }
 .shape-face[data-animated="true"][data-lighting="BLINKING"] .shape-face__light { animation:avatar-light 1.2s ease-in-out infinite; animation-delay:var(--avatar-light-delay,0ms); }
 .shape-face__features { fill:none; stroke:var(--avatar-ink); stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; }
-.shape-face__eye { fill:var(--avatar-ink); stroke:none; transition:ry 200ms ease, cy 200ms ease; }
-.shape-face__expression { opacity:0; transition:opacity 200ms ease; }
+.shape-face__eye { fill:var(--avatar-ink); stroke:none; transition:ry var(--motion-normal) var(--ease-standard), cy var(--motion-normal) var(--ease-standard); }
+.shape-face__expression { opacity:0; transition:opacity var(--motion-normal) var(--ease-standard); }
 .shape-face__expression[data-current="true"] { opacity:1; }
 .shape-face__brows { stroke-width:3; }
 .shape-face__cheeks { opacity:.4; stroke-width:3; }
 .shape-face__ambient, .shape-face__form, .shape-face__behavior, .shape-face__pose { transform-origin:50px 82px; }
-.shape-face__pose, .shape-face__gaze { transition:transform 200ms ease; }
+.shape-face__pose, .shape-face__gaze { transition:transform var(--motion-normal) var(--ease-standard); }
 .shape-face__eyes { transform-origin:50px -2px; }
 .shape-face[data-emotion="curious"] .shape-face__pose { transform:rotate(-4deg); }
 .shape-face[data-emotion="curious"] .shape-face__gaze { transform:translateX(3px); }

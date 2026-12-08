@@ -21,7 +21,7 @@ async function main() {
       ? request.continue() : request.abort());
     await page.setViewport({width:390, height:1000, deviceScaleFactor:1});
     await page.setContent('<div id="root"></div>');
-    for (const file of ['app/styles/app.css', 'app/styles/avatars.css']) await page.addStyleTag({path:file});
+    for (const file of ['app/styles/tokens.css', 'app/styles/app.css', 'app/styles/avatars.css']) await page.addStyleTag({path:file});
     await page.addScriptTag({path:process.env.SSM_CHECK_REACT});
     await page.addScriptTag({path:process.env.SSM_CHECK_REACT_DOM});
     for (const file of ['utils/stateSnapshot.js', 'utils/agentMeta.js', 'avatars/registry.js', 'avatars/presentation.js', 'avatars/Avatar.jsx', 'avatars/CompanionAvatar.jsx']) {

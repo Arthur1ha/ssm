@@ -31,6 +31,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
     });
     await page.goto('http://ssm.test/');
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.addStyleTag({ path: 'app/styles/tokens.css' });
     await page.addStyleTag({ path: 'app/styles/app.css' });
     await page.addStyleTag({ path: 'app/styles/desktop-settings.css' });
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) {
@@ -153,7 +154,12 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
         return { left: rect.left, right: rect.right, width: innerWidth,
           scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
           documentWidth: document.documentElement.scrollWidth,
-          shadow: getComputedStyle(element).boxShadow, panelWidth: rect.width,
+          shadow: getComputedStyle(element).boxShadow,
+          expectedShadow: (() => {
+            const probe = document.createElement('div');
+            probe.style.boxShadow = 'var(--shadow-modal)'; element.appendChild(probe);
+            const value = getComputedStyle(probe).boxShadow; probe.remove(); return value;
+          })(), panelWidth: rect.width,
           height: rect.height, top: rect.top, bottom: rect.bottom, viewportHeight: innerHeight };
       });
       assert(layout.left >= -1 && layout.right <= layout.width + 1, `${selector} leaves viewport: ${JSON.stringify(layout)}`);
@@ -169,7 +175,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
           `${selector} should be centered vertically on desktop`);
       }
       assert(layout.top > 0 && layout.height > 0, `${selector} should fit within the viewport`);
-      assert.equal(layout.shadow, 'none', `${selector} has a decorative shadow`);
+      assert.equal(layout.shadow, layout.expectedShadow, `${selector} must use the shared modal elevation`);
     };
     const screenshot = async name => {
       if (!process.env.SCREENSHOT_DIR) return;
@@ -299,14 +305,21 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), { trans
           assert.equal(await page.$eval('.person-enrol button[type="submit"]',node=>node.disabled),true);
           const hierarchy=await page.$eval(selector,panel=>{
             const style=selector=>getComputedStyle(panel.querySelector(selector));
+            const role=token=>{
+              const reference=document.createElement('span');reference.style.color=`var(${token})`;panel.append(reference);
+              const value=getComputedStyle(reference).color;reference.remove();return value;
+            };
             const heading=style('header h2'),section=style('.asset-section__heading h3'),name=style('.person-row strong'),meta=style('.person-row__photos'),label=style('label[for="person-name"]'),input=style('#person-name'),select=style('#person-relationship');
             return {sizes:[heading.fontSize,section.fontSize,name.fontSize,label.fontSize,meta.fontSize,input.fontSize,select.fontSize],
               families:[heading.fontFamily,name.fontFamily,label.fontFamily,input.fontFamily,select.fontFamily],
-              colors:[heading.color,name.color,label.color,meta.color]};
+              colors:[heading.color,name.color,label.color,meta.color],
+              expectedColors:['--color-text-heading','--color-text','--color-text-muted','--color-text-dim'].map(role)};
           });
-          assert.deepEqual(hierarchy.sizes,['18px','16px','15px','14px','12px','16px','16px']);
+          assert.deepEqual(hierarchy.sizes,['24px','18px','16px','14px','12px','16px','16px']);
           assert.equal(new Set(hierarchy.families).size,1,'Management text and controls must share the system font stack');
-          assert.equal(new Set(hierarchy.colors).size,4,'Heading, primary text, labels and metadata must have distinct emphasis');
+          assert.deepEqual(hierarchy.colors,hierarchy.expectedColors,'Management text follows the shared content roles in the current theme');
+          assert.notEqual(hierarchy.colors[1], hierarchy.colors[2], 'Field labels remain secondary to primary content');
+          assert.notEqual(hierarchy.colors[1], hierarchy.colors[3], 'Metadata remains secondary to primary content');
           const rows=await page.$$eval('.person-row',nodes=>nodes.map(node=>({scroll:node.scrollWidth,width:node.clientWidth})));
           for(const row of rows) assert(row.scroll<=row.width,'A long person name overflowed its row');
           page.once('dialog',dialog=>dialog.dismiss());

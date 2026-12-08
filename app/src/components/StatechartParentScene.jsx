@@ -58,7 +58,7 @@ function StatechartParentScene({layout,catalog,records,path,onBack}) {
     </svg>
     {layout.nodes.map(node=><div key={node.id} className="behavior-state statechart-parent-state" data-parent-state={node.id}
       style={{left:node.x-60,top:node.y-28}}><span>{label(node)}</span></div>)}
-    {groups.map(group=><div key={group.key} className="behavior-shared-decision statechart-parent-decision" style={{left:group.x-24,top:group.y-24}}><span><small>{ResponsePolicies.modes[group.mode]}</small></span></div>)}
+    {groups.map(group=><div key={group.key} className="behavior-shared-decision statechart-parent-decision" data-decision-mode={group.mode} style={{left:group.x-24,top:group.y-24}}><span><small>{ResponsePolicies.modes[group.mode]}</small></span></div>)}
     <section className="statechart-composite-frame" data-statechart-composite={path[path.length-1]?.teaching_id} style={{left:frame.x,top:frame.y,width:frame.width,height:frame.height}}>
       <header><div><nav aria-label="行为层级路径">{path.map((record,index)=><React.Fragment key={index}>{index>0?' / ':''}{index<path.length-1?<button type="button" onClick={()=>onBack(index)}>{record.name}</button>:record.name}</React.Fragment>)}</nav></div>
         <div><button type="button" onClick={()=>onBack(-1)}>收起 ↑</button></div>

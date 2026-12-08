@@ -22,6 +22,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'),
     await page.goto('http://localhost/');
     for(const file of [process.env.SSM_CHECK_REACT,process.env.SSM_CHECK_REACT_DOM])
       await page.addScriptTag({path:file});
+    await page.addStyleTag({path:'app/styles/tokens.css'});
     await page.addStyleTag({path:'app/styles/app.css'});
     await page.evaluate(()=>{
       window.apiClient=new EventTarget();
