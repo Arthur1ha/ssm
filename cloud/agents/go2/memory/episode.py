@@ -1,6 +1,7 @@
 """情节记忆：事件流的读写与持久化（按天 JSONL 文件）。"""
 import json
 import logging
+import math
 import time
 import fcntl
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import NotRequired, Optional, TypedDict
 
 from cloud.go2.paths import MEMORY_DIR
-from cloud.space.execution import ExecutionContext, can_persist
+from cloud.space.execution import ExecutionContext, current_context
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,14 @@ def read_day(date_str: str, episodes_dir: Optional[Path] = None) -> list[MemoryE
     for line in f.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line:
-            out.append(json.loads(line))
+            entry = json.loads(line)
+            if (not isinstance(entry, dict)
+                    or type(entry.get('ts')) not in (int, float)
+                    or not math.isfinite(entry['ts'])
+                    or not isinstance(entry.get('event_type'), str)
+                    or not isinstance(entry.get('content'), str)):
+                raise ValueError('invalid episode entry')
+            out.append(entry)
     return out
 
 
@@ -110,34 +118,33 @@ class EpisodeMemory:
         entries: list[MemoryEntry] = []
         for offset in (1, 0):  # 先昨天再今天，保证时间升序
             date_str = (today - timedelta(days=offset)).strftime("%Y-%m-%d")
-            entries.extend(read_day(date_str, self._dir))
+            try:
+                entries.extend(read_day(date_str, self._dir))
+            except (OSError, ValueError):
+                logger.warning("[EpisodeMemory] 近期事件不可读，保留原文件 date=%s", date_str)
         for e in entries[-_BUFFER_SIZE:]:
             self._buffer.append(e)
         logger.info("[EpisodeMemory] 加载历史记录 %d 条", len(self._buffer))
 
     def add(self, event_type: EventType, content: str) -> bool:
         """写入一条事件，同时追加到当天 JSONL 文件。"""
-        # Visitor dialogue is held by agent.py's per-session memory.  Do not
-        # even mix it into this process-global buffer, otherwise sessions leak.
-        if not can_persist():
+        # Recording a user-delegated experience is independent of device/write
+        # permissions. Background autonomous callbacks do not become user facts.
+        if current_context().origin_kind not in {"user_delegated", "system"}:
             return False
         entry: MemoryEntry = {
             "ts":         time.time(),
             "event_type": event_type.value,
             "content":    content,
         }
-        self._buffer.append(entry)
-        today = datetime.now().strftime("%Y-%m-%d")
-        with _day_file(today, self._dir).open("a", encoding="utf-8") as fp:
-            fp.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._append_entry(entry)
         logger.debug("[EpisodeMemory] +%s %s", event_type.value, content)
         return True
 
     def add_dialogue(self, run_id: str, user_text: str, response: str,
                      context: ExecutionContext) -> bool:
-        """Save one completed administrator dialogue, keyed by its durable run ID."""
-        if (context.actor != "admin" or not context.persist
-                or context.origin_kind != "user_delegated" or not run_id
+        """Save one completed user dialogue, keyed by its durable run ID."""
+        if (context.origin_kind != "user_delegated" or not run_id
                 or not user_text.strip() or not response.strip()):
             return False
         entry: MemoryEntry = {
@@ -145,15 +152,19 @@ class EpisodeMemory:
             "content": f"用户：{user_text.strip()[:700]}\nGo2：{response.strip()[:700]}",
             "run_id": run_id,
         }
+        return self._append_entry(entry, deduplicate=True)
+
+    def _append_entry(self, entry: MemoryEntry, *, deduplicate: bool = False) -> bool:
         day = datetime.fromtimestamp(entry["ts"]).strftime("%Y-%m-%d")
         path = _day_file(day, self._dir)
         with self._write_lock:
             with (self._dir / f"{day}.lock").open("a+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 try:
-                    if path.exists():
+                    if deduplicate and path.exists():
                         for row in read_day(day, self._dir):
-                            if row.get("run_id") == run_id and row.get("event_type") == EventType.DIALOGUE.value:
+                            if (row.get("run_id") == entry.get("run_id")
+                                    and row.get("event_type") == entry["event_type"]):
                                 return False
                     with path.open("a", encoding="utf-8") as stream:
                         stream.write(json.dumps(entry, ensure_ascii=False) + "\n")

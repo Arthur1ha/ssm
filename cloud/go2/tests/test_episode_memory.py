@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
 from cloud.agents.go2.memory.episode import EpisodeMemory, EventType, read_day
+from cloud.space.execution import ExecutionContext, use_context
 
 
 @pytest.fixture
@@ -107,3 +108,31 @@ def test_event_type_has_agent_response():
 def test_singleton_is_episode_memory_instance():
     from cloud.agents.go2.memory.episode import episode_memory, EpisodeMemory
     assert isinstance(episode_memory, EpisodeMemory)
+
+
+@pytest.mark.parametrize("actor,persist", [("visitor", False), ("admin", True)])
+def test_user_experiences_persist_without_changing_execution_context(mem, actor, persist):
+    context = ExecutionContext("user-session", actor, persist)
+    with use_context(context):
+        assert mem.add(EventType.USER_COMMAND, "把灯调暗一点")
+    assert mem.add_dialogue("run-shared", "喜欢安静", "记得了", context)
+    assert not mem.add_dialogue("run-shared", "喜欢安静", "记得了", context)
+    assert len(mem.entries()) == 2
+    assert context.actor == actor and context.persist is persist
+
+
+def test_autonomous_text_is_not_recorded_as_user_experience(mem):
+    context = ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")
+    with use_context(context):
+        assert not mem.add(EventType.USER_COMMAND, "同伴消息")
+    assert not mem.add_dialogue("run-auto", "同伴消息", "收到了", context)
+    assert not tuple(mem.episodes_dir.glob("*.jsonl"))
+
+
+@pytest.mark.parametrize('content', ['{broken history}\n', '[]\n', '{"ts": "yesterday"}\n'])
+def test_unreadable_recent_history_is_kept_intact(tmp_path, content):
+    path = tmp_path / f"{datetime.now():%Y-%m-%d}.jsonl"
+    path.write_text(content, encoding="utf-8")
+    before = path.read_bytes()
+    assert EpisodeMemory(tmp_path).entries() == []
+    assert path.read_bytes() == before

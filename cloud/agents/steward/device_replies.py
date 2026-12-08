@@ -109,13 +109,19 @@ async def publish_device_replies(run: GraphRun, *, context: dict, transport, mod
             device_run.emotion = saved.get("emotion", "neutral")
             device_run.reply_source = saved.get("reply_source", "runtime")
         else:
+            from cloud.agents.common.agent_context import build_agent_context, role_profile
+            from cloud.agents.common.runner import invoke_blocking
+            profile = await invoke_blocking(role_profile, role)
+            reply_context = await invoke_blocking(build_agent_context, role, profile=profile,
+                query=run.goal, execution_context=context)
             await finalize_reply(
                 device_run, model=lambda: model_factory(role),
-                instructions=lambda value: persona_reply_prompt(value) +
+                instructions=lambda value: persona_reply_prompt(value, profile) +
                     "\n只回应这轮请求中属于自己的目标和最终真实结果，通常一句即可。"
                     "中间步骤和内部状态查询合并表达；最后物理状态优先于先前目标参数。"
                     "动作已观测开始但未确认结束时，只说完成尚未确认，不说从未执行。"
                     "不要替同伴总结，不追加追问、建议或自动补做的承诺。",
+                context={"agent_context": reply_context},
             )
             ledger.mark_result(*identity, {"text": device_run.response,
                 "emotion": device_run.emotion, "reply_source": device_run.reply_source})

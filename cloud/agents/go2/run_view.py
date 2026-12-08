@@ -69,6 +69,12 @@ class Go2RunView:
                     return None
                 continue
             current = GraphRun(**data)
+            if current.status in {"executing", "needs_clarification"} and current.goal_revision:
+                from cloud.space.user_goals import get_goal_registry
+                if not get_goal_registry().is_current(current.goal_revision):
+                    current.status, current.question, current.response = "cancelled", "", ""
+                    current.reply_ready = False
+                    return current
             if (position == 0 and current.status == "executing"
                     and state.get("decision", {}).get("kind") == "ask"
                     and any(channel == "__interrupt__" for _, channel, _ in snapshot.pending_writes)):
@@ -113,7 +119,10 @@ class Go2RunView:
                     return current
                 return None
             decision = state.get("decision") or {}
-            if cancelled is None and decision.get("kind") == "ask" and current.deadline > time.time():
+            from cloud.space.user_goals import get_goal_registry
+            superseded = bool(current.goal_revision and not get_goal_registry().is_current(current.goal_revision))
+            if (cancelled is None and not superseded and decision.get("kind") == "ask"
+                    and current.deadline > time.time()):
                 return None
             # A completed node's pending write can contain newer receipts than
             # the checkpoint head when the process died between supersteps.
@@ -154,7 +163,7 @@ class Go2RunView:
                 if not step.get("result"):
                     step.update(dispatch_status="unknown", result={
                         "result": "unknown", "error": "execution_interrupted"})
-            current.status = ("cancelled" if cancelled is not None else
+            current.status = ("cancelled" if cancelled is not None or superseded else
                               "timeout" if decision.get("kind") == "ask" else "unknown")
             current.response = ("任务已取消；未确认的动作结果保留为未知，后续步骤未执行。"
                                 if cancelled is not None else
@@ -163,6 +172,9 @@ class Go2RunView:
             current.reply_event_id = ""
             current.reply_source = "runtime"
             current.emotion = "neutral"
+            if superseded:
+                current.response = ""
+                current.reply_ready = False
             # Use LangGraph's state update API to create a terminal checkpoint;
             # never resume the crashed graph or execute any recovery callback.
             graph = StateGraph(_RecoveryState)
@@ -188,6 +200,9 @@ class Go2RunView:
         if not isinstance(current, dict):
             return True
         if current.get("run_id") == run_id:
+            return False
+        from cloud.space.user_goals import get_goal_registry
+        if current.get("goal_revision") and not get_goal_registry().is_current(current["goal_revision"]):
             return False
         return (current.get("status") == "executing" or
                 state.get("decision", {}).get("kind") == "ask")

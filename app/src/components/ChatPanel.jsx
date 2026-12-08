@@ -1,7 +1,7 @@
 /* Shared panel shell. Pages supply context and domain-specific feed cards;
  * ChatMessages and ChatInput own all conversation presentation. */
 function ChatPanel({ messages = [], agents, defaultAgent, training,
-  onSend, onStop, stopping, canStop, onLocate, busy, busyProgress, disabled, placeholder, focusKey, suggestions = [],
+  onSend, onStop, stopping, canStop, clarification, onLocate, busy, busyProgress, disabled, placeholder, focusKey, suggestions = [],
   beforeMessages, messageContent, inputAvatar, footerRef, children }) {
   const scrollRef = React.useRef(null);
   const contentRef = React.useRef(null);
@@ -73,17 +73,20 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
       </div>}
       {children}
       <ChatInput onSend={onSend} onStop={onStop} stopping={stopping} canStopWaiting={canStop} busy={busy} disabled={disabled}
-        placeholder={placeholder} focusKey={focusKey} avatar={inputAvatar}/>
+        clarification={clarification} placeholder={placeholder} focusKey={focusKey} avatar={inputAvatar}/>
     </div>
   </div>;
 }
 window.ChatPanel = ChatPanel;
 
-function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, placeholder, focusKey, avatar }) {
+function ChatInput({ onSend, onStop, stopping, canStopWaiting, clarification, busy, disabled, placeholder, focusKey, avatar }) {
   const inputRef = React.useRef(null);
   React.useEffect(() => { if (focusKey) inputRef.current?.focus(); }, [focusKey]);
   const unavailable = disabled;
   const [input, setInput] = React.useState('');
+  const [replyToQuestion,setReplyToQuestion] = React.useState(true);
+  React.useEffect(() => {setReplyToQuestion(true);}, [clarification?.runId,clarification?.text]);
+  const answering = Boolean(clarification?.runId) && replyToQuestion;
   const canStop = busy && typeof onStop === 'function';
   const actionable = canStop ? !stopping : Boolean(input.trim()) && !unavailable && !stopping;
 
@@ -91,10 +94,20 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, p
     const t = input.trim();
     if (!t || unavailable || stopping) return;
     setInput('');
-    onSend(t);
+    onSend(t,{resume:answering});
   };
 
   return (
+    <>
+    {clarification?.runId && !busy && <div className="chat-clarification">
+      <span className="chat-clarification__question">{answering ? '正在回答' : '暂不回答'}：{clarification.text || '上一条追问'}</span>
+      <div className="chat-clarification__choices" aria-label="发送方式">
+        <button type="button" aria-pressed={replyToQuestion} disabled={stopping || unavailable}
+          onClick={()=>setReplyToQuestion(true)}>回答追问</button>
+        <button type="button" aria-pressed={!replyToQuestion} disabled={stopping || unavailable}
+          onClick={()=>setReplyToQuestion(false)}>发起新要求</button>
+      </div>
+    </div>}
     <div className={`chat-input${avatar ? ' chat-input--companion' : ''}`} style={{
       flexShrink: 0, padding: '8px var(--page-gutter, 16px)',
       paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
@@ -122,7 +135,8 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, p
             e.preventDefault();
             handleSend();
           }}
-          placeholder={busy && !disabled ? '输入新的要求…' : (placeholder || '告诉我想要什么…')}
+          placeholder={busy && !disabled ? '输入新的要求…' : answering ? '回答上面的追问…'
+            : clarification?.runId ? '输入新的要求…' : (placeholder || '告诉我想要什么…')}
           disabled={unavailable}
           style={{
             flex: 1, minWidth: 0, background: 'transparent', border: 'none',
@@ -137,8 +151,8 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, p
           onClick={onStop}><Icon name="x" size={16}/></button>}
         <button
           type="button"
-          aria-label={canStop ? stopping ? '正在停止' : '停止当前任务' : '发送消息'}
-          title={canStop ? stopping ? '正在停止…' : '停止当前任务' : '发送消息'}
+          aria-label={canStop ? stopping ? '正在停止' : '停止当前任务' : answering ? '发送回答' : '发送消息'}
+          title={canStop ? stopping ? '正在停止…' : '停止当前任务' : answering ? '发送回答' : '发送消息'}
           onClick={canStop ? onStop : handleSend}
           disabled={!actionable}
           style={{
@@ -157,5 +171,6 @@ function ChatInput({ onSend, onStop, stopping, canStopWaiting, busy, disabled, p
         </button>
       </div>
     </div>
+    </>
   );
 }

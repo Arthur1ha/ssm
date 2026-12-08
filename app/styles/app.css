@@ -129,6 +129,11 @@ input::placeholder, textarea::placeholder { color: var(--color-text-dim); opacit
 .chat-panel__footer { flex-shrink: 0; background: var(--color-bar); border-top: 1px solid var(--color-border); }
 .chat-input { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .chat-input__field { flex: 1; min-width: 0; }
+.chat-clarification { padding: 10px var(--page-gutter, 16px) 0; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.chat-clarification__question { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; color: var(--color-text-dim); font-size: var(--text-small, 12px); }
+.chat-clarification__choices { display: flex; gap: 6px; }
+.chat-clarification__choices button { border: 1px solid var(--color-border); border-radius: 999px; padding: 5px 10px; color: var(--color-text-dim); background: var(--color-surface-2); cursor: pointer; }
+.chat-clarification__choices button[aria-pressed="true"] { border-color: var(--color-accent); color: var(--color-text); }
 .chat-input__avatar { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 48px; transition: width .2s, flex-basis .2s; }
 .chat-input__avatar .shape-face { display: block; width: 100%; height: auto; }
 @media (max-width: 640px) {

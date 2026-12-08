@@ -13,7 +13,9 @@ from pydantic import Field
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.emotions import EmotionModel, EMOTION_INSTRUCTIONS
 from cloud.agents.common.messages import EXPRESSION_GUIDANCE
-from cloud.personality.store import render_identity
+from cloud.agents.common.agent_context import build_agent_context, CONTEXT_GUIDANCE
+from cloud.agents.common.messages import context_message
+from cloud.agents.common.runner import invoke_blocking
 from cloud.personality.names import agent_names
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
 
@@ -75,7 +77,7 @@ def build_social_graph(
         return {"status": "deciding"}
 
     async def decide(state: SocialState) -> SocialState:
-        profile = profile_loader()
+        profile = await invoke_blocking(profile_loader)
         names = agent_names()
         targets = [{"unit_id": peer.get("unit_id"), "name": names.get(peer.get("unit_id"), peer.get("name")),
                     "skills": (peer.get("skills") or [])[:5]} for peer in state["peers"]]
@@ -109,9 +111,13 @@ def build_social_graph(
             f"空间：{state.get('space_summary', '')}"
         )
         try:
+            core = await invoke_blocking(build_agent_context, 'go2', profile=profile,
+                query=json.dumps(state.get('activity') or {}, ensure_ascii=False, default=str),
+                space=state.get('space_summary'))
             raw = await structured_model.ainvoke([
-                SystemMessage(content=render_identity(profile) + "\n" + EXPRESSION_GUIDANCE
-                              + "\n" + EMOTION_INSTRUCTIONS), HumanMessage(content=prompt)])
+                SystemMessage(content=EXPRESSION_GUIDANCE + "\n" + EMOTION_INSTRUCTIONS
+                              + CONTEXT_GUIDANCE),
+                context_message({'agent_context': core}), HumanMessage(content=prompt)])
             decision = SocialDecision.model_validate(raw)
         except Exception as exc:
             return {"status": "error", "decision": {"error": type(exc).__name__}}

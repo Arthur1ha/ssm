@@ -5,6 +5,7 @@ function useSendIntent() {
   const [stopping,setStopping] = useState(false);
   const stoppingRef = useRef(false);
   const [waiting,setWaiting] = useState(false);
+  const [clarification,setClarification] = useState(null);
   const activeRef = useRef(null);
   const latestRef = useRef(null);
   const completedRef = useRef(new Map());
@@ -56,9 +57,15 @@ function useSendIntent() {
       }
       const current=latestRef.current === request;
       const awaiting=payload.status === 'needs_clarification' || payload.stage === 'question';
-      if (current && awaiting) {pendingRunRef.current=payload.run_id || null;setWaiting(true);}
+      const rootReply=['cloud_orchestrator','orchestrator'].includes(payload.agent_id);
+      if (current && awaiting && rootReply) {
+        pendingRunRef.current=payload.run_id || null;setWaiting(Boolean(payload.run_id));
+        setClarification(previous=>({runId:payload.run_id,
+          text:payload.question || (payload.type==='agent_reply' ? payload.text : '')
+            || (previous?.runId===payload.run_id ? previous.text : '')}));
+      }
       if (payload.type === 'agent_reply') {
-        if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);}
+        if (current && !awaiting && rootReply) {pendingRunRef.current=null;setWaiting(false);setClarification(null);}
         if (payload.text) request.callbacks.onMessage?.(payload.text,payload.agent_id,payload);
         if (['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) finish(request);
         return;
@@ -67,7 +74,7 @@ function useSendIntent() {
         request.callbacks.onProgress?.(payload);
         const terminal=['finished','done','partial','failed','denied','question'].includes(payload.stage);
         if (terminal && !request.stopRequested && ['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) {
-          if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);}
+          if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);setClarification(null);}
           finish(request);
         } else resetTimeout(request);
         return;
@@ -88,20 +95,27 @@ function useSendIntent() {
 
   const send=useCallback(async (text,callbacks={}) => {
     if (!text.trim() || stoppingRef.current) return;
+    const resumeRunId=callbacks.resume===true ? pendingRunRef.current : null;
+    if (callbacks.resume===true && !resumeRunId) {
+      callbacks.onStatus?.('这条追问已结束，请作为新要求发送');
+      return;
+    }
     const previous=activeRef.current;
     if (previous) {
-      previous.superseded=true;
-      previous.callbacks.onSuperseded?.();
+      if (!resumeRunId) {previous.superseded=true;previous.callbacks.onSuperseded?.();}
       finish(previous);
-      pendingRunRef.current=null;
     }
+    if (!resumeRunId && latestRef.current && latestRef.current!==previous && pendingRunRef.current) {
+      latestRef.current.superseded=true;latestRef.current.callbacks.onSuperseded?.();
+    }
+    pendingRunRef.current=null;
     const request={callbacks,timeoutId:null,traceId:null,pendingEvents:[],
       requestId:`intent_${crypto.randomUUID().replaceAll('-','')}`,controller:new AbortController()};
     activeRef.current=request;latestRef.current=request;setThinking(true);
     resetTimeout(request);
-    setWaiting(false);
+    setWaiting(false);setClarification(null);
     const body={text:text.trim(),request_id:request.requestId};
-    if (pendingRunRef.current) body.resume_run_id=pendingRunRef.current;
+    if (resumeRunId) body.resume_run_id=resumeRunId;
     if (callbacks.selection) body.selection=callbacks.selection;
     if (callbacks.deviceHint) body.device_hint=callbacks.deviceHint;
     if (callbacks.intentHint) body.intent_hint=callbacks.intentHint;
@@ -137,7 +151,7 @@ function useSendIntent() {
         request_id:request.requestId,...(request.goalRevision ? {goal_revision:request.goalRevision} : {})}});
       request.superseded=true;
       request.controller.abort();
-      pendingRunRef.current=null;setWaiting(false);
+      pendingRunRef.current=null;setWaiting(false);setClarification(null);
       finish(request);
       request.callbacks.onStatus?.(result.result==='superseded' ? '原任务已结束或被新任务替代' : result.physical_stop==='unknown'
         ? '流程已取消，设备停止尚未确认' : '已停止');
@@ -145,6 +159,6 @@ function useSendIntent() {
       request.callbacks.onStatus?.(apiErrorText(error,'停止未确认，请再次点击停止'));
     } finally {stoppingRef.current=false;setStopping(false);}
   },[finish]);
-  return {thinking,stopping,waiting,send,stop};
+  return {thinking,stopping,waiting,clarification,send,stop};
 }
 window.useSendIntent=useSendIntent;

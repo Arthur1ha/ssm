@@ -50,7 +50,8 @@ _RESULT_FIELDS = {
               "battery_soc", "found", "count", "as_of", "frame_id"},
     "message": {"message_id", "request_id", "delivery_status", "conversation_id", "reply_to"},
     "activity": {"activity_id", "revision", "status", "stop_confirmed"},
-    "configuration": {"constraint_id", "expires_at", "saved", "loaded"},
+    "configuration": {"constraint_id", "expires_at", "saved", "loaded", "configuration_type",
+                      "key", "revision", "changed", "operation"},
     "training": {"teaching_id", "training_ref", "revision", "training_revision", "name",
                  "step_index", "step_number", "step_count", "total_steps", "training_run_finished",
                  "training_graph_run_id", "training_transition_id", "training_graph_visit",
@@ -363,6 +364,9 @@ def public_process_facts(value: dict) -> dict:
             target=result.get("target_unit_id") or "", skill_id=result.get("skill_id") or "")
     ability = result.get("skill_id") or result.get("tool") or result.get("action")
     canonical = canonical_capability(ability or "")
+    from cloud.agents.common.memory_tools import DISPLAY_NAMES as memory_names
+    if canonical in memory_names:
+        result["capability_name"] = memory_names[canonical]
     for skill in LAMP_SKILLS.values():
         if canonical == skill["tool"]:
             result["capability_name"] = skill["name"]

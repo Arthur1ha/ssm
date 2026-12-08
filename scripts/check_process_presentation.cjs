@@ -229,7 +229,7 @@ assert.equal(context.activityProcessRows([game])[0].kind,'result');
     status:'needs_clarification',run_id:'resume-same-run',text:'要找什么？'});
   emit({type:'run_stage',trace_id:'trace-3',agent_id:'cloud_orchestrator',event_id:'control-question-3',
     stage:'question',status:'needs_clarification',run_id:'resume-same-run'});
-  await hook.send('纸箱',{onMessage:text=>secondQuestion.push(text)});
+  await hook.send('纸箱',{resume:true,onMessage:text=>secondQuestion.push(text)});
   assert.equal(bodies.at(-1).resume_run_id,'resume-same-run');
   // The API reuses the trace and run on every resume. Replayed old questions
   // must not attach themselves to the new user answer.
@@ -239,12 +239,25 @@ assert.equal(context.activityProcessRows([game])[0].kind,'result');
   emit({type:'agent_reply',trace_id:'trace-3',agent_id:'cloud_orchestrator',event_id:'question-4',
     status:'needs_clarification',run_id:'resume-same-run',text:'在哪找？'});
   assert.deepEqual(firstQuestion,['要找什么？']);assert.deepEqual(secondQuestion,['在哪找？']);
-  await hook.send('客厅',{onMessage:text=>finalReply.push(text)});
+  await hook.send('客厅',{resume:true,onMessage:text=>finalReply.push(text)});
   assert.equal(bodies.at(-1).resume_run_id,'resume-same-run');
   emit({type:'run_stage',trace_id:'trace-3',agent_id:'cloud_orchestrator',event_id:'finish-5',stage:'done'});
   emit({type:'agent_reply',trace_id:'trace-3',agent_id:'cloud_orchestrator',event_id:'final-5',text:'已经找到纸箱。'});
   assert.deepEqual(finalReply,['已经找到纸箱。']);
   assert.deepEqual(secondQuestion,['在哪找？']);
   assert.equal(states[0],false);
+  await hook.send('另一个请求');
+  const beforeChild=bodies.length;
+  emit({type:'run_stage',trace_id:'trace-4',agent_id:'go2',event_id:'child-question',
+    stage:'question',status:'needs_clarification',run_id:'child-run'});
+  const expiredAnswer=[];
+  await hook.send('这不是根追问的回答',{resume:true,onStatus:text=>expiredAnswer.push(text)});
+  assert.equal(bodies.length,beforeChild,'A child question became a root resume request');
+  assert.equal(expiredAnswer.length,1);
+  emit({type:'agent_reply',trace_id:'trace-4',agent_id:'cloud_orchestrator',event_id:'question-6',
+    status:'needs_clarification',run_id:'paused-root',text:'去哪个房间？'});
+  await hook.send('先别去了，把灯关掉');
+  assert.equal(bodies.at(-1).resume_run_id,undefined,'A new request implicitly resumed the pending question');
+  emit({type:'agent_reply',trace_id:'trace-5',agent_id:'cloud_orchestrator',event_id:'replacement-final',text:'新要求已接收'});
   console.log('PASS: seven public-fact fixtures, actor/target, partial membership, serial calls, late receipts, observation identity, training and empty lifecycle control.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

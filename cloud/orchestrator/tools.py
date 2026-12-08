@@ -246,6 +246,7 @@ def do_http_task_status(endpoint: str, task_id: str, context: dict, timeout: flo
         "X-SSM-Space-Id": str(context.get("space_id", "main")),
         "X-SSM-Origin-Kind": str(context.get("origin_kind") or "user_delegated"),
         "X-SSM-Expires-At": str(int(context.get("expires_at") or 0)),
+        "X-SSM-Goal-Revision": str(context.get("goal_revision", 0)),
     }
     try:
         response = requests.get(f"{GO2_API_BASE}{path}", headers=headers,
@@ -261,6 +262,54 @@ def do_http_task_status(endpoint: str, task_id: str, context: dict, timeout: flo
         return {"result": "error", "task_id": task_id, "error": "task_status_failed"}
     return data if isinstance(data, dict) and isinstance(data.get("result"), str) else {
         "result": "error", "task_id": task_id, "error": "invalid_response"}
+
+
+def do_http_resume_task(endpoint: str, task_id: str, context: dict, answer: str,
+                        clarification_id: str, timeout: float = 25.0) -> dict:
+    """Answer the original child interrupt once; a lost receipt is only queried."""
+    from cloud.space.user_goals import get_goal_registry
+    get_goal_registry().check(context.get("goal_revision", 0))
+    if endpoint == "/api/go2/chat":
+        path = "/api/go2/tasks/" + quote(task_id, safe="") + "/resume"
+    elif endpoint.startswith("/api/internal/esp32/") and endpoint.endswith("/agent/tasks"):
+        path = endpoint + "/" + quote(task_id, safe="") + "/resume"
+    else:
+        return {"result": "rejected", "error": "task_resume_unavailable"}
+    token = os.getenv("SSM_INTERNAL_SERVICE_TOKEN", "")
+    if len(token) < 16:
+        return {"result": "error", "error": "service_token_unavailable"}
+    headers = {"X-SSM-Service-Token": token,
+        "X-SSM-Session-Id": str(context.get("session_id", "")),
+        "X-SSM-Actor": str(context.get("actor", "")),
+        "X-SSM-Persist": "true" if context.get("persist") is True else "false",
+        "X-SSM-Space-Id": str(context.get("space_id", "main")),
+        "X-SSM-Origin-Kind": str(context.get("origin_kind") or "user_delegated"),
+        "X-SSM-Expires-At": str(int(context.get("expires_at") or 0)),
+        "X-SSM-Goal-Revision": str(context.get("goal_revision", 0))}
+    deadline = _time.monotonic() + timeout
+    try:
+        response = requests.post(f"{GO2_API_BASE}{path}", headers=headers,
+            json={"message": answer, "clarification_id": clarification_id},
+            timeout=min(25, timeout), allow_redirects=False,
+            proxies={"http": None, "https": None})
+        if response.is_redirect:
+            return {"result": "rejected", "error": "redirect_denied"}
+        response.raise_for_status()
+        result = response.json()
+    except requests.exceptions.Timeout:
+        # No second POST. The server's original run remains the authority.
+        return {"result": "unknown", "task_id": task_id, "error": "resume_result_unconfirmed"}
+    except Exception:
+        return {"result": "unknown", "task_id": task_id, "error": "resume_result_unconfirmed"}
+    if not isinstance(result, dict):
+        return {"result": "unknown", "task_id": task_id, "error": "invalid_resume_result"}
+    while result.get("result") == "executing" and _time.monotonic() < deadline:
+        get_goal_registry().check(context.get("goal_revision", 0))
+        result = do_http_task_status(endpoint, task_id, context,
+                                    min(5, max(0.1, deadline - _time.monotonic())))
+        if result.get("result") == "executing":
+            _time.sleep(min(0.1, max(0, deadline - _time.monotonic())))
+    return result
 
 
 def do_cleanup_go2_session(session_id: str, actor: str = "visitor") -> dict:

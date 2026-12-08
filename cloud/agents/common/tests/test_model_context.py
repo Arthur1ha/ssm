@@ -1,4 +1,4 @@
-"""Model inputs retain complete capability queries and execution receipts."""
+"""Complete source records support progressively disclosed inputs."""
 import json
 import time
 from copy import deepcopy
@@ -12,6 +12,7 @@ from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.messages import observed_tool_messages, reply_messages, role_messages
 from cloud.agents.common.runner import GraphRun, run_role_graph
+from cloud.agents.common.context_disclosure import read_run_context
 from cloud.agents.common.training.model_context import training_view
 from cloud.agents.common.training.tools import ListTraining
 from cloud.agents.common.training.tools import list_training
@@ -121,7 +122,7 @@ def test_unscoped_details_only_returns_index_and_exact_capabilities_report_missi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('agent_id', ['cloud_orchestrator', 'esp32_desk_led', 'go2'])
-async def test_all_capability_queries_reach_each_roles_model_intact(agent_id, tmp_path, monkeypatch):
+async def test_large_capability_queries_are_retrievable_without_replaying_every_copy(agent_id, tmp_path, monkeypatch):
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
     view = training_view(snapshot(count=0), details=True, transition_ids=['sit'])
     view['catalog']['events'] = [
@@ -151,10 +152,15 @@ async def test_all_capability_queries_reach_each_roles_model_intact(agent_id, tm
     assert current.status == 'ok' and len(executed) == len(current.steps) == 11
     for turn, messages in enumerate(inputs):
         receipts = [message for message in messages if isinstance(message, ToolMessage)]
-        assert len(receipts) == turn
-        for index, receipt in enumerate(receipts, 1):
-            assert receipt.tool_call_id == 'query_' + str(index)
-            assert json.loads(receipt.content)['catalog'] == view['catalog']
+        assert len(receipts) == (1 if turn else 0)
+        if turn:
+            assert receipts[0].tool_call_id == 'query_' + str(turn)
+            assert json.loads(receipts[0].content)['catalog'] == view['catalog']
+        if turn > 1:
+            assert any('run_context' in str(message.content) for message in messages)
+    assert all(step['result']['catalog'] == view['catalog'] for step in current.steps)
+    page = read_run_context(current.steps, {'step_id': 'query_1', 'pointer': '/catalog/events'})
+    assert not page['has_more'] and json.loads(page['chunk']) == view['catalog']['events']
 
 
 def test_large_receipts_and_arguments_keep_every_native_pair_and_original_data():
@@ -180,23 +186,25 @@ def test_large_receipts_and_arguments_keep_every_native_pair_and_original_data()
     assert steps == original
 
 
-def test_closing_retains_complete_capability_catalog_and_original_request():
+def test_closing_keeps_fresh_complete_receipt_and_indexes_every_earlier_step():
     catalog = training_view(snapshot(count=0), details=True, transition_ids=['sit'])['catalog']
     steps = [{'step_id': str(i), 'tool': 'list_training', 'effectful': False,
-              'params': {'unit_id': 'go2', 'details': True},
+              'params': {'unit_id': 'go2', 'details': True}, 'model_turn': i,
               'result': {'result': 'ok', 'result_kind': 'query', 'catalog': catalog}}
              for i in range(12)]
     current = GraphRun('closing', 'session', '看到人蹲下，你也坐下，站起时你也站起', time.time() + 60,
-        steps=steps, agent_id='go2')
+        steps=steps, agent_id='go2', model_turn=11)
     messages = reply_messages('依据本次事实回应', current)
     assert any(message.content == current.goal for message in messages)
     receipts = [message for message in messages if isinstance(message, ToolMessage)]
-    assert len(receipts) == len(steps)
-    assert all(json.loads(receipt.content)['catalog'] == catalog for receipt in receipts)
+    assert len(receipts) == 1 and receipts[0].tool_call_id == '11'
+    assert json.loads(receipts[0].content)['catalog'] == catalog
+    assert any('run_context' in str(message.content) for message in messages)
+    assert all(step['result']['catalog'] == catalog for step in current.steps)
 
 
 @pytest.mark.asyncio
-async def test_large_instructions_and_tool_schema_reach_model_without_local_rejection(tmp_path, monkeypatch):
+async def test_large_required_instructions_and_schema_reach_model_without_local_limit(tmp_path, monkeypatch):
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *a, **k: None)
     description = '必需业务约束' * 30000
     instructions = '必要的当前事实' * 30000

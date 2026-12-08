@@ -7,7 +7,7 @@ import time
 from copy import deepcopy
 
 from cloud.agents.lamp.personality.profile import get_profile
-from cloud.personality.store import render_identity
+from cloud.agents.common.agent_context import build_agent_context
 from cloud.personality.names import agent_names
 from cloud.agents.common.messages import role_messages
 from cloud.agents.common.training.context import DECISION_GUIDANCE, decision_context
@@ -59,7 +59,8 @@ def planning_prompt(*, include_social: bool = True) -> str:
 
 
 def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
-                      space_id: str = "main", lighting_only: bool = False):
+                      space_id: str = "main", lighting_only: bool = False,
+                      execution_context=None):
     """Build the current Graph runner's per-turn, freshly loaded context."""
     from cloud.peers.games import game_catalog
 
@@ -76,7 +77,10 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
     instructions = (planning_prompt(include_social=include_social) + "\n" + DECISION_GUIDANCE
                     + "\n" + persona_reply_prompt(run, profile))
     return role_messages(instructions, run.goal, supplement=supplement,
-                         context={"lamp": {unit_id: {
+                         context={"agent_context": build_agent_context("lamp", profile=profile,
+                                      query=run.goal, execution_context=execution_context,
+                                      space=space, lamp_agent=agent),
+                                  "lamp": {unit_id: {
                                       "state": current.get("values", {}),
                                       **{key: current[key] for key in ("status", "as_of") if key in current}}},
                                   "lamp_before": run.initial_context["lamp_before"], "space": space,
@@ -87,10 +91,10 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
 
 
 def persona_reply_prompt(run, profile: dict | None = None) -> str:
-    """Let the lamp's saved identity judge its own observed light and actions."""
-    profile = profile or get_profile()
+    """Speaking guidance; identity and traits arrive in common agent context."""
+    profile = get_profile() if profile is None else profile
     return (
-        f"{render_identity(profile)}\n当前特质：{json.dumps(profile['traits'], ensure_ascii=False)}。"
+        f"当前特质：{json.dumps(profile['traits'], ensure_ascii=False)}。"
         "你就是智能灯，以第一人称接话，按人格自然表达看法，不写执行报告或机械重复口头禅。"
         "审美、俏皮和轻微傲娇可以融在回应里；教导核对时也可表达对约定的喜欢，"
         "不把普通请求或保存步骤说成用户敷衍、不懂规矩。"

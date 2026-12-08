@@ -3,11 +3,33 @@
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, trim_messages
 
 
-def trim_dialogue(messages, *, include_pending=False):
-    """Keep complete recent exchanges without truncating their contents."""
+def _recent_dialogue(messages, *, include_pending=False, limit=16):
+    if limit <= 0:
+        return []
     end_on = ("human", "ai") if include_pending else "ai"
-    return trim_messages(messages, max_tokens=16, token_counter=len,
+    return trim_messages(messages, max_tokens=limit, token_counter=len,
                          strategy="last", start_on="human", end_on=end_on)
+
+
+def trim_dialogue(messages, *, include_pending=False):
+    """Bound completed dialogue, retaining the current clarification in full.
+
+    Clarifications are part of an unfinished goal, rather than independent
+    historical turns. Dropping an early answer can discard an execution
+    constraint even when the original goal is still available on GraphRun.
+    This function never silently removes an unfinished goal's answers to fit
+    an input size target.
+    """
+    messages = list(messages)
+    if messages:
+        identity = messages[-1].id or ""
+        run_id, separator, kind = identity.rpartition(":clarification:")
+        if separator and kind.startswith(("question:", "answer:")):
+            active = [message for message in messages
+                      if (message.id or "").startswith(run_id + ":")]
+            history = [message for message in messages if message not in active]
+            return [*_recent_dialogue(history, limit=16 - len(active)), *active]
+    return _recent_dialogue(messages, include_pending=include_pending)
 
 
 def with_dialogue(messages, history, run_id):
@@ -18,9 +40,28 @@ def with_dialogue(messages, history, run_id):
               if (message.id or "").startswith(run_id + ":")]
     if active:
         history = [message for message in history if message not in active]
+        current_input = [message for message in messages
+                         if isinstance(message, HumanMessage) and message.name is None]
+        # The checkpointed original also supports callers which build their
+        # resume prompt from the latest answer. An older/cropped checkpoint
+        # may lack it; then retain the original supplied by the role builder.
+        goal = next((message for message in active if message.id == run_id + ":user"),
+                    current_input[0] if current_input else None)
         messages = [message for message in messages
                     if not (isinstance(message, HumanMessage) and message.name is None)]
+        if goal is not None:
+            messages.append(goal.model_copy(update={"id": run_id + ":user"}))
+            active = [message for message in active if message.id != run_id + ":user"]
         messages.extend(active)
+        # Role builders may provide a new supplement before an old checkpoint
+        # has a matching message. Keep it once without duplicating the goal or
+        # answers already stored by the native interrupt/resume node.
+        known_inputs = [message.content for message in messages
+                        if isinstance(message, HumanMessage) and message.name is None]
+        for message in current_input[1:]:
+            if message.content not in known_inputs:
+                messages.append(message)
+                known_inputs.append(message.content)
     if history:
         prefix = 0
         while prefix < len(messages) and isinstance(messages[prefix], SystemMessage):

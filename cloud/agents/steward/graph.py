@@ -9,11 +9,13 @@ import time
 import uuid
 from pathlib import Path
 
-from cloud.agents.common.runner import GraphRun as Run, run_role_graph
+from cloud.agents.common.runner import GraphRun as Run, run_role_graph, invoke_blocking
 from cloud.agents.steward.state import build_intent_run_context
 from cloud.agents.steward.prompts import build_messages, reply_prompt
-from cloud.agents.steward.tools import ONCE_PER_RUN_TOOLS, STEWARD_TOOL_SCHEMAS, make_executor
+from cloud.agents.steward.tools import (ONCE_PER_RUN_TOOLS, STEWARD_TOOL_SCHEMAS,
+                                      make_executor, make_delegated_resumer)
 from cloud.agents.common.checkpoint import FileCheckpointSaver
+from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.context import thread_id_for
 from cloud.agents.common.run_index import FileRunIndex
 from cloud.agents.common.views import load_run, pin_completed_run
@@ -23,6 +25,7 @@ from cloud.agents.common.messages import context_message
 from cloud.agents.common.progress_facts import progress_event_facts
 from cloud.observability import bind_context, emit_agent_event
 from cloud.agents.steward.personality.profile import get_profile
+from cloud.agents.common.agent_context import build_agent_context
 
 from cloud.orchestrator import tools as transport
 
@@ -78,8 +81,65 @@ async def run_intent_loop_async(context: dict, *, llm=None, resume: bool = False
                                         goal_revision=context.get("goal_revision", 0)):
         from cloud.space.user_goals import get_goal_registry
         get_goal_registry().check(context.get("goal_revision", 0))
-        return await _run_intent_loop(context, llm=llm, resume=resume,
-                                      supplemental=supplemental, index=index)
+        if not resume:
+            return await _run_intent_loop(context, llm=llm, resume=False,
+                                          supplemental=supplemental, index=index)
+        # API retries get a fresh MQTT signing nonce, but retain event_id. Bind
+        # the answer to that trusted submission before consuming an interrupt.
+        event_id, run_id = context.get("event_id"), context.get("resume_run_id")
+        if not event_id or not run_id:
+            return {"result": "rejected", "error": "resume_submission_required", "run_id": run_id}
+        if context.get("expires_at") and context["expires_at"] <= time.time():
+            return {"result": "timeout", "error": "session_expired", "run_id": run_id}
+        ledger = FileEffectLedger()
+        identity = ("cloud_orchestrator", thread_id_for("cloud_orchestrator", context["session_id"]),
+                    run_id, "resume-intent:" + event_id)
+        try:
+            submission = ledger.reserve(*identity, "resume_intent", {
+                "answer": supplemental, "goal_revision": context.get("goal_revision", 0),
+                "actor": context.get("actor"), "persist": context.get("persist"),
+                "space_id": context.get("space_id", "main")})
+        except ValueError:
+            return {"result": "rejected", "error": "resume_submission_conflict", "run_id": run_id}
+        saved = submission.get("result")
+        if saved is not None:
+            get_goal_registry().check(context.get("goal_revision", 0))
+            if not saved.get("checkpoint_id"):
+                return saved
+            snapshot = FileCheckpointSaver().get_tuple({"configurable": {
+                "thread_id": identity[1], "checkpoint_id": saved["checkpoint_id"]}})
+            values = snapshot.checkpoint.get("channel_values", {}) if snapshot else {}
+            data = values.get("run") or {}
+            if (data.get("run_id") != run_id or data.get("session_id") != context["session_id"]):
+                return {"result": "unknown", "error": "resume_receipt_unavailable", "run_id": run_id}
+            current = Run(**data)
+            pending = values.get("decision") or {}
+            if current.status == "executing" and pending.get("kind") == "ask":
+                current.status, current.response = "needs_clarification", pending.get("question", "")
+                current.question = current.response
+            if current.deadline <= time.time() and current.status == "needs_clarification":
+                return {"result": "timeout", "error": "run_expired", "run_id": run_id}
+            return {"run_id": run_id, "trace_id": current.trace_id or run_id,
+                    "result": current.status, "response": current.response,
+                    "emotion": current.emotion, "reply_source": current.reply_source,
+                    "steps": current.steps, "question": current.question or None}
+        if submission["reservation"] == "existing":
+            # A crash can occur on either side of Command(resume). Reading the
+            # original run is safe; applying the answer to its next ask is not.
+            current = load_run(run_id, context["session_id"], "cloud_orchestrator", index=index)
+            return {"run_id": run_id, "result": "unknown", "error": "resume_submission_unconfirmed",
+                    "steps": current.steps if current else []}
+        outcome = await _run_intent_loop(context, llm=llm, resume=True,
+                                        supplemental=supplemental, index=index)
+        head = FileCheckpointSaver().get_tuple({"configurable": {"thread_id": identity[1]}})
+        head_run = (head.checkpoint.get("channel_values", {}).get("run") or {}) if head else {}
+        if head and head_run.get("run_id") == run_id and outcome.get("result") != "rejected":
+            receipt = {"result": outcome["result"], "run_id": run_id,
+                       "checkpoint_id": head.config["configurable"]["checkpoint_id"]}
+        else:
+            receipt = outcome
+        ledger.mark_result(*identity, receipt)
+        return outcome
 
 
 async def _run_intent_loop(context: dict, *, llm, resume: bool,
@@ -119,7 +179,9 @@ async def _run_intent_loop(context: dict, *, llm, resume: bool,
             values = latest.checkpoint.get("channel_values", {})
             other_run = values.get("run") or {}
             awaiting_answer = (values.get("decision") or {}).get("kind") == "ask"
-            still_running = (other_run.get("status") == "executing" and
+            from cloud.space.user_goals import get_goal_registry
+            still_current = get_goal_registry().is_current(other_run.get("goal_revision", 0))
+            still_running = (still_current and other_run.get("status") == "executing" and
                              (awaiting_answer or float(other_run.get("deadline") or 0) > time.time()))
             if other_run.get("run_id") != run_id and still_running:
                 return {"run_id": run_id, "result": "rejected", "error": "session_busy"}
@@ -146,11 +208,15 @@ async def _run_intent_loop(context: dict, *, llm, resume: bool,
         from cloud.agents.steward.device_replies import publish_device_replies
         await publish_device_replies(current, context=context, transport=transport,
                                      model_factory=get_text_model)
+        profile = await invoke_blocking(get_profile)
+        reply_context = await invoke_blocking(build_agent_context, "steward", profile=profile,
+            query=current.goal, execution_context=context, space=current.decision_space)
         return await finalize_steward_reply(
-            current, model=model, instructions=lambda value: reply_prompt(value, get_profile()))
+            current, model=model, instructions=lambda value: reply_prompt(value, profile),
+            context={"agent_context": reply_context})
 
-    def messages_for(current: Run):
-        messages = build_messages(current, supplemental)
+    async def messages_for(current: Run):
+        messages = await invoke_blocking(build_messages, current, supplemental, execution_context=context)
         if context.get("selection"):
             messages.insert(1, context_message({"training_selection": context["selection"]}))
         return messages
@@ -162,11 +228,12 @@ async def _run_intent_loop(context: dict, *, llm, resume: bool,
         return await run_role_graph(
             run, model=model, tool_schemas=STEWARD_TOOL_SCHEMAS,
             build_messages=messages_for, execute=execute,
+            resume_tool=make_delegated_resumer(context),
             on_progress=on_progress, checkpointer=saver,
             finalize=finalize,
             once_per_run_tools=ONCE_PER_RUN_TOOLS,
             effectful=lambda name: name in {"invoke_skill", "apply_training", "propose_training", "send_message", "start_activity",
-                                              "set_space_constraint", "clear_space_constraints"},
+                                              "set_space_constraint", "clear_space_constraints", "remember_fact", "forget_fact"},
             resume=resume, resume_value=supplemental)
 
     with bind_context(trace_id=run.trace_id or run.run_id, run_id=run.run_id,

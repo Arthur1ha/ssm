@@ -134,7 +134,7 @@ mpremote connect <端口> reset
 | `cloud/.env`、`edge/local_config.py`、`infra/broker/passwd`、本机 ACL | 凭据及部署配置 |
 | `logs/broker/mosquitto.db` | 当前 Broker 持久化库，**不能按普通日志清理** |
 
-共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；教导在覆盖根目录下使用 `v3/{space_id}/{unit_id}.json`，原版本文件保留但不读取。设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
+共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；教导在覆盖根目录下使用 `v3/{space_id}/{unit_id}.json`，原版本文件保留但不读取。长期事实与偏好默认保存在 `cloud/agents/data/memory/{space_id}/{role}.json`，由 `SSM_MEMORY_DIR` 覆盖；须随其他运行资产一起备份。它们跨会话供同一角色使用，原生记忆工具保存、更正或撤回并保留来源和修订；当前记忆读取不区分管理员和访客，设备执行权限仍使用原认证上下文。短期互动使用 LangGraph 会话检查点，历史经历保留各角色原事件与摘要存储，已确认教导仍是行为知识的唯一来源。设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
 
 迁移前正常结束设备活动、停服并备份，Broker 应正常退出后再复制数据库；不要依赖强制结束进程保存内存状态。保留凭据、目录权限和稳定会话密钥，核对新服务器 IP、设备 Broker 地址、代理与 Tunnel。新旧服务避免同时控制设备；验证完成后再释放旧机。仓库外的 nginx、Tunnel、Codex 用户目录等也要单独迁移。历史任务、旧教导不得当作新动作重放。
 

@@ -86,7 +86,9 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
       window.__agents = Object.values(fixture).map(row => ({...row.card, _online:true, online:true}));
       apiClient.eventsConnected=true; apiClient.devicesSynced=true;
       apiClient.request = async (url, options={}) => {
-        if (options.method && options.method !== 'GET') __writes.push({url, method:options.method});
+        // Viewer negotiation/cleanup is expected while displaying live video.
+        const viewerRequest=/^\/api\/go2\/video\/(?:offer|viewers\/[^/]+)$/.test(url);
+        if (options.method && options.method !== 'GET' && !viewerRequest) __writes.push({url, method:options.method});
         if (url.endsWith('/training')) {
           const current=Object.values(__fixtures).find(row=>url.includes('/'+row.card.unit_id+'/'));
           return {records:[],catalog:current?.catalog};
@@ -224,7 +226,8 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
             closeEnough(header.x,frame.x,name+' header starts at the frame left');
             closeEnough(header.right,frame.right,name+' banner spans the full frame');
             closeEnough(chat.right,frame.right,name+' chat reaches the frame right');
-            closeEnough(chat.y,header.bottom,name+' chat starts below the banner');
+            closeEnough(chat.y,kind==='go2'?m['.device-overview'].bottom:header.bottom,
+              name+' chat starts below '+(kind==='go2'?'live media':'the banner'));
             closeEnough(chat.bottom,frame.bottom,name+' chat reaches the frame bottom');
             closeEnough(chat.w,frame.w*.28,name+' chat occupies 28 percent of the frame');
             closeEnough(board.x,header.x,name+' workspace starts at the header left');
@@ -233,9 +236,29 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
             assert(canvas.h>0 && canvas.y>=board.y-1 && canvas.bottom<=board.bottom+1,name+' canvas is clipped');
             assert(m['.chat-panel__scroll'].h>0,name+' chat history is clipped');
             if (m['.device-overview']) {
-              closeEnough(m['.device-overview'].x,header.x,name+' overview left');
-              closeEnough(m['.device-overview'].right,chat.x,name+' overview stays in the left column');
+              closeEnough(m['.device-overview'].x,kind==='go2'?chat.x:header.x,name+' overview left');
+              closeEnough(m['.device-overview'].right,kind==='go2'?chat.right:chat.x,
+                name+' overview stays in the '+(kind==='go2'?'chat':'left')+' column');
               closeEnough(m['.device-overview'].y,header.bottom,name+' overview starts below the banner');
+            }
+            if (kind==='go2') {
+              closeEnough(board.y,header.bottom,name+' workspace uses the space below the banner');
+              const media=await page.evaluate(()=>{
+                const boxes=[...document.querySelectorAll('.device-overview__media-viewport > [role="region"]')]
+                  .map(node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,
+                    hidden:node.hidden,label:node.getAttribute('aria-label')};});
+                return {boxes,tabs:!!document.querySelector('.device-overview__media-tabs'),
+                  modes:!!document.querySelector('.device-overview__operation')};
+              });
+              assert.equal(media.tabs,false,name+' desktop media do not require tab switching');
+              assert.equal(media.modes,false,name+' desktop running mode block is removed');
+              assert.deepEqual(media.boxes.map(box=>box.label),['视频','地图'],name+' both media are present');
+              const [video,map]=media.boxes;
+              closeEnough(video.y,map.y,name+' media align horizontally');
+              closeEnough(video.w,map.w,name+' media share the chat width equally');
+              assert(video.w>0 && video.right<=map.x && map.right<=chat.right
+                && media.boxes.every(box=>!box.hidden && box.h>=120 && box.h<=150),
+                name+' both media remain visible and compact');
             }
           } else assert(board.bottom<=chat.y+1,name+' keeps mobile stacked board/chat');
         }

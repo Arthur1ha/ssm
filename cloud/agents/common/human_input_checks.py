@@ -41,6 +41,57 @@ def response(kind, text):
     return AIMessage(content=json.dumps({"kind": kind, "text": text}, ensure_ascii=False))
 
 
+@pytest.mark.parametrize("agent_id", ["cloud_orchestrator", "esp32_desk_led", "go2"])
+async def test_long_clarification_keeps_original_and_early_answers_without_repeating_action(
+        agent_id, tmp_path, monkeypatch):
+    monkeypatch.setenv("SSM_USER_GOALS_DIR", str(tmp_path / "goals"))
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
+    original = "先开灯再移动，不能进入厨房，必须沿原路线返回；已经完成的动作不要重做。"
+    deadline = time.time() + 60
+    performed = []
+    ledger = FileEffectLedger(tmp_path / "effects")
+
+    def fresh_run():
+        return GraphRun("long-clarification", "session", original, deadline, agent_id=agent_id)
+
+    async def execute(name, arguments, step_id):
+        performed.append(step_id)
+        return {"result": "ok", "receipt": "physical-confirmed"}
+
+    async def invoke(model, *, answer=None):
+        return await run_role_graph(fresh_run(), model=model,
+            tool_schemas={"adjust_device": adjust_device}, execute=execute,
+            build_messages=lambda current: role_messages("当前角色", current.goal,
+                                                        supplement=current.supplement),
+            max_turns=30, checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
+            effect_ledger=ledger, resume=answer is not None, resume_value=answer)
+
+    run = await invoke(Model([
+        AIMessage(content="", tool_calls=[{"name": "adjust_device", "id": "already-done",
+                                            "args": {"final": False}}]),
+        response("question", "问题 0？"),
+    ]))
+    assert run.status == "needs_clarification"
+    answers = ["早期限制：只沿墙边走，不能穿过房间中间。"]
+    for number in range(1, 11):
+        model = Model([response("question", f"问题 {number}？")])
+        run = await invoke(model, answer=answers[-1])
+        assert run.status == "needs_clarification"
+        contents = [message.content for message in model.inputs[0]]
+        assert contents.count(original) == 1
+        assert all(answer in contents for answer in answers)
+        answers.append(f"回答 {number}：保留前面的要求。")
+
+    final_model = Model([response("final", "按全部约束完成。")])
+    run = await invoke(final_model, answer=answers[-1])
+    contents = [message.content for message in final_model.inputs[0]]
+    assert contents.count(original) == 1
+    assert all(answer in contents for answer in answers)
+    assert run.status == "ok" and run.goal == original
+    assert run.steps[0]["result"]["receipt"] == "physical-confirmed"
+    assert performed == ["already-done"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_id", ["cloud_orchestrator", "esp32_desk_led", "go2"])
 async def test_repeated_clarifications_survive_reopen_and_next_turn(agent_id, tmp_path, monkeypatch):

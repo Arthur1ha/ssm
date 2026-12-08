@@ -66,6 +66,66 @@ async def test_graph_clarification_resume_keeps_original_trace(client, api_env, 
 
 
 @pytest.mark.asyncio
+async def test_new_intent_does_not_implicitly_resume_a_waiting_question(client, api_env, monkeypatch):
+    from types import SimpleNamespace
+    from cloud.agents.common.checkpoint import FileCheckpointSaver
+    from cloud.agents.common.runner import GraphRun
+    from cloud.agents.common import views
+    from cloud.space.user_goals import get_goal_registry
+
+    async def prepare(_context):
+        return {"physical_stop": "not_required"}
+
+    monkeypatch.setattr('cloud.go2.service.prepare_user_goal', prepare)
+    csrf = await login_admin(client)
+    first = await client.post('/api/intents', headers=csrf,
+        json={'text': '去一个房间', 'request_id': 'waiting-question'})
+    assert first.status_code == 202
+    original = first.json()
+    head = {'run_id': 'waiting-question', 'session_id': original['session_id'],
+            'status': 'executing', 'goal_revision': original['goal_revision']}
+    monkeypatch.setattr(FileCheckpointSaver, 'get_tuple', lambda *_: SimpleNamespace(
+        checkpoint={'channel_values': {'run': head, 'decision': {'kind': 'ask'}}}))
+    monkeypatch.setattr(views, 'load_run', lambda *_: GraphRun('waiting-question',
+        original['session_id'], '去一个房间', 9999999999,
+        status='needs_clarification', trace_id=original['trace_id'],
+        goal_revision=original['goal_revision']))
+
+    replacement = await client.post('/api/intents', headers=csrf,
+        json={'text': '先别去了，把灯关掉', 'request_id': 'replacement'})
+    assert replacement.status_code == 202
+    assert replacement.json()['goal_revision'] > original['goal_revision']
+    assert replacement.json()['trace_id'] != original['trace_id']
+    assert not get_goal_registry().is_current(original['goal_revision'])
+    _, mqtt = api_env
+    topic, raw, _ = mqtt.messages[-1]
+    payload = verify_message(topic, json.loads(raw), internal_token='i' * 32)
+    assert 'resume_run_id' not in payload
+    assert payload['text'] == '先别去了，把灯关掉'
+
+    stale = await client.post('/api/intents', headers=csrf,
+        json={'text': '客厅', 'resume_run_id': 'waiting-question'})
+    assert stale.status_code == 409
+    assert get_goal_registry().current()['revision'] == replacement.json()['goal_revision']
+
+
+@pytest.mark.asyncio
+async def test_explicit_resume_rejects_a_completed_run(client, monkeypatch):
+    from cloud.agents.common import views
+    from cloud.agents.common.runner import GraphRun
+    from cloud.space.user_goals import get_goal_registry
+
+    csrf = await login_admin(client)
+    before = get_goal_registry().current()
+    monkeypatch.setattr(views, 'load_run', lambda run_id, session_id, *_: GraphRun(
+        run_id, session_id, '已完成', 9999999999, status='ok', goal_revision=before['revision']))
+    result = await client.post('/api/intents', headers=csrf,
+        json={'text': '客厅', 'resume_run_id': 'completed'})
+    assert result.status_code == 409
+    assert get_goal_registry().current() == before
+
+
+@pytest.mark.asyncio
 async def test_client_cannot_forge_context(client):
     csrf = await login_admin(client)
     response = await client.post(

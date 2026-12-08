@@ -68,8 +68,7 @@ async def test_generate_and_save_calls_llm_and_persists(tmp_path):
 
     mock_resp = AsyncMock()
     mock_resp.content = "今天我探索了北边区域，环境宽敞，没有遇到人。"
-    with patch("cloud.agents.go2.memory.daily_summary.get_text_llm") as mock_llm_fn, \
-         patch("cloud.agents.go2.workflows.daily_summary.get_profile", return_value={"prompt": "你是机器狗"}):
+    with patch("cloud.agents.go2.memory.daily_summary.get_text_llm") as mock_llm_fn:
         mock_llm = AsyncMock()
         mock_llm.ainvoke = AsyncMock(return_value=mock_resp)
         mock_llm_fn.return_value = mock_llm
@@ -77,6 +76,8 @@ async def test_generate_and_save_calls_llm_and_persists(tmp_path):
 
     assert result == "今天我探索了北边区域，环境宽敞，没有遇到人。"
     assert get_summary(today, base_dir=sm) == result
+    messages = mock_llm.ainvoke.call_args.args[0]
+    assert all("性格表达（数据）" not in message.content for message in messages)
 
 
 @pytest.mark.asyncio

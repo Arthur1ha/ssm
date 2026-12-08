@@ -4,6 +4,7 @@
 from copy import deepcopy
 import hashlib
 from cloud.agents.common.messages import role_messages
+from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.common.runner import GraphRun as Run
 from cloud.observability import emit_agent_event
 from cloud.agents.steward.personality.profile import get_profile
@@ -31,19 +32,20 @@ def reply_prompt(run: Run, profile: dict) -> str:
     )
 
 
-def build_messages(current: Run, supplemental: str = ""):
+def build_messages(current: Run, supplemental: str = "", *, execution_context=None):
     profile = get_profile()
-    persona = current_persona(profile)
     clarification = clarification_guidance(profile["traits"]["clarification_tendency"])
     emit_agent_event("persona.loaded", trace_id=current.trace_id or current.run_id,
                      run_id=current.run_id, agent_id="cloud_orchestrator",
                      source="profile", role="orchestrator",
                      profile_revision=profile["revision"],
-                     content_hash=hashlib.sha256(persona.encode()).hexdigest(),
+                     content_hash=hashlib.sha256(profile["prompt"].encode()).hexdigest(),
                      prompt_trimmed=False)
     data = {"agent_names_by_id": agent_names(),
             "space": get_space_context(state=transport._state, registry=transport._registry)}
     current.decision_space = deepcopy(data["space"])
+    data["agent_context"] = build_agent_context("steward", profile=profile,
+        query=current.goal, execution_context=execution_context, space=data["space"])
     prompt = (
         f"澄清偏好：{clarification}\n"
         "你负责理解用户目标并协调当前空间的智能体；只用设备卡公开的技能，"

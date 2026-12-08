@@ -32,7 +32,10 @@ from cloud.agents.common.context import thread_id_for
 from cloud.agents.common.effects import FileEffectLedger, use_effect
 from cloud.agents.common.emotions import EmotionModel, EMOTION_INSTRUCTIONS
 from cloud.agents.common.conversation import dialogue_turn, legacy_dialogue, trim_dialogue, with_dialogue
-from cloud.agents.common.messages import context_message, observed_tool_messages
+from cloud.agents.common.messages import progressive_tool_messages, context_message
+from cloud.agents.common.context_disclosure import (
+    READ_CONTEXT_TOOL, ReadRunContext, read_run_context,
+)
 from cloud.agents.common.outcomes import completed_status, outcome_summary
 from cloud.agents.common.tool_results import SUCCESS, UNCERTAIN, prior_tool_step, task_result
 from cloud.observability import emit_agent_event
@@ -181,6 +184,7 @@ async def run_role_graph(
     checkpointer: FileCheckpointSaver | None = None,
     effect_ledger: FileEffectLedger | None = None,
     reconcile_effect: Callable[[str, dict, str], Any] | None = None,
+    resume_tool: Callable[[GraphRun, dict, str, bool], Any] | None = None,
     finalize: Callable[[GraphRun], Any] | None = None,
     prepare_emotion: Callable[[GraphRun], Any] | None = None,
     resume: bool = False,
@@ -200,9 +204,17 @@ async def run_role_graph(
     """
     if not run.agent_id:
         raise ValueError("GraphRun.agent_id is required")
+    if READ_CONTEXT_TOOL in tool_schemas:
+        raise ValueError("read_run_context is reserved for the shared Graph")
     tools = [_schema(name, value) for name, value in tool_schemas.items()]
+    tool_schemas = {**tool_schemas, READ_CONTEXT_TOOL: ReadRunContext}
+    context_schema = _schema(READ_CONTEXT_TOOL, ReadRunContext)
+
+    def is_effectful(name):
+        return name != READ_CONTEXT_TOOL and effectful(name)
+
     if not once_per_run_tools <= tool_schemas.keys() or any(
-            not effectful(name) for name in once_per_run_tools):
+            not is_effectful(name) for name in once_per_run_tools):
         raise ValueError("once_per_run_tools must name declared effectful tools")
     # Request JSON mode and let LangChain validate structured decisions.
     # OpenAI-compatible providers may still return ordinary final prose.
@@ -253,6 +265,23 @@ async def run_role_graph(
         """Keep legacy event and journal callbacks in sync with graph state."""
         run.__dict__.update(asdict(current))
 
+    def delegated_question(current, step, remaining):
+        receipt = step.get("result") or {}
+        question = receipt.get("question")
+        if (resume_tool is None or receipt.get("result") != "needs_clarification"
+                or not isinstance(question, str) or not question.strip()):
+            return None
+        index = len(step.get("clarification_receipts", []))
+        current.initial_context["delegated_clarification"] = {"step_id": step["step_id"]}
+        current.status, current.response, current.question = "executing", "", ""
+        current.reply_source = "tool_receipt"
+        key = f"{current.run_id}:clarification:question:tool:{step['step_id']}:{index}"
+        return {"run": asdict(current), "pending_calls": remaining,
+                "decision": {"kind": "ask", "question": question,
+                             "delegated_step_id": step["step_id"], "question_key": key},
+                "messages": [HumanMessage(content=current.goal, id=f"{current.run_id}:user"),
+                             AIMessage(content=question, id=key)]}
+
     async def model_node(state: _State) -> dict:
         check_goal()
         current = GraphRun(**state["run"])
@@ -277,10 +306,14 @@ async def run_role_graph(
         if outcomes["recovered_attempts"]:
             messages.append(context_message({"outcomes": outcomes}))
         used = {name for name in once_per_run_tools if prior_tool_step(current.steps, name)}
-        messages.extend(observed_tool_messages(step for step in current.steps
-            if step.get("dispatch_status") == "observed"))
-        planner = (bind_model([tool for tool in tools if tool["function"]["name"] not in used])
-                   if used else bound_model)
+        replay, disclosed = progressive_tool_messages(
+            (step for step in current.steps if step.get("dispatch_status") == "observed"),
+            execution_turn=turns - 1)
+        messages.extend(replay)
+        available_tools = [tool for tool in tools if tool["function"]["name"] not in used]
+        if disclosed:
+            available_tools.append(context_schema)
+        planner = bind_model(available_tools) if used or disclosed else bound_model
         if used:
             messages.append(context_message({"unavailable_tools": sorted(used),
                 "reason": "本次运行已执行过这些一次性操作；沿用原回执，不重复执行。"}))
@@ -460,7 +493,7 @@ async def run_role_graph(
             return stop("rejected", "模型请求了未授权工具，未执行新动作。")
         declaration = tool_schemas[name]
         args = dict(call["args"])
-        final = args.pop("final", not remaining and effectful(name))
+        final = args.pop("final", not remaining and is_effectful(name))
         if type(final) is not bool:
             return stop("rejected", "任务终结标记必须为布尔值，未执行新动作。")
         # Display metadata never changes the business effect fingerprint. Existing
@@ -507,7 +540,7 @@ async def run_role_graph(
                           "validation_errors": exc.errors(include_input=False, include_url=False,
                                                           include_context=False)}
                 step = {"step_id": call["id"], "tool_call_id": call["id"], "tool": name,
-                        "params": args, "effectful": effectful(name), "final": final,
+                        "params": args, "effectful": is_effectful(name), "final": final,
                         "dispatch_status": "observed", "result": result,
                         "model_turn": current.model_turn, "ts": time.time()}
                 current.steps.append(step)
@@ -548,11 +581,23 @@ async def run_role_graph(
                 return {"run": asdict(current), "decision": {"kind": "tool"},
                         "pending_calls": remaining}
             return stop(completed_status(current.steps), receipt.get("message") or "已沿用原操作结果。")
-        if effectful(name) and max_effects is not None and state["effects"] >= max_effects:
+        if is_effectful(name) and max_effects is not None and state["effects"] >= max_effects:
             return stop("blocked", "任务动作次数已达上限；其余步骤未执行。")
         step_id = call["id"]
+        resumed_step = next((row for row in current.steps
+                             if row.get("step_id") == step_id and row.get("clarification_receipts")), None)
+        if resumed_step is not None:
+            if resumed_step.get("params", {}) != params or resumed_step.get("tool") != name:
+                return stop("rejected", "原任务标识不能用于另一项操作。")
+            receipt = resumed_step.get("result") or {}
+            if receipt.get("result") in SUCCESS:
+                if remaining and not final:
+                    return {"run": asdict(current), "decision": {"kind": "tool"},
+                            "pending_calls": remaining}
+                return stop(completed_status(current.steps), receipt.get("message") or "已沿用原任务结果。")
+            return stop(receipt.get("result", "unknown"), "原任务结果已保留，未重复执行。")
         emit("graph.node", node="tool", phase="entered", step_id=step_id, tool=name)
-        is_effect = effectful(name)
+        is_effect = is_effectful(name)
         step = {"step_id": step_id, "tool_call_id": step_id, "tool": name,
                 "params": params, "effectful": is_effect, "final": final,
                 "dispatch_status": "pending", "result": None,
@@ -598,8 +643,11 @@ async def run_role_graph(
                     ledger.mark_result(current.agent_id, thread_id,
                                        current.run_id, step_id, result)
             else:
-                result = await asyncio.wait_for(_invoke(execute, name, execute_params, step_id),
-                                                timeout=max(0.1, current.deadline - time.time()))
+                if name == READ_CONTEXT_TOOL:
+                    result = read_run_context(current.steps, execute_params)
+                else:
+                    result = await asyncio.wait_for(_invoke(execute, name, execute_params, step_id),
+                                                    timeout=max(0.1, current.deadline - time.time()))
         except asyncio.TimeoutError:
             result = {"result": "timeout", "error": "run_deadline_exceeded"}
         except asyncio.CancelledError:
@@ -633,6 +681,10 @@ async def run_role_graph(
         emit("tool.result", step_id=step_id, tool=name, status=result["result"], result=result,
              duration_ms=round((time.monotonic() - started) * 1000))
         check_goal()
+        paused = delegated_question(current, step, remaining)
+        if paused is not None:
+            paused["effects"] = state["effects"] + int(is_effect)
+            return paused
         if result["result"] in UNCERTAIN:
             current.status, current.response = result["result"], "请求已发送，但实际完成情况尚未确认；后续步骤已暂停。"
         elif result["result"] == "cancelled":
@@ -655,6 +707,75 @@ async def run_role_graph(
 
     async def tool_route(state: _State) -> str:
         return state["decision"]["kind"]
+
+    async def resume_tool_node(state: _State) -> dict:
+        """Resume a paused delegated run, never dispatch its original action again."""
+        check_goal()
+        current = GraphRun(**state["run"])
+        binding = state["decision"]
+        step = next((row for row in current.steps if row["step_id"] == binding["step_id"]), None)
+        if step is None or resume_tool is None:
+            current.status, current.response = "rejected", "原任务无法恢复；未执行新动作。"
+            return {"run": asdict(current), "decision": {"kind": "finish"}, "pending_calls": []}
+        if current.deadline <= time.time():
+            current.status, current.response = "timeout", "原任务已到期，未恢复动作。"
+            return {"run": asdict(current), "decision": {"kind": "finish"}, "pending_calls": []}
+        answer = binding["answer"]
+        attempt_id = binding["resume_id"]
+        old = deepcopy(step.get("result") or {})
+        sync_outer(current)
+        try:
+            reservation = ledger.reserve(current.agent_id, thread_id, current.run_id,
+                attempt_id, "resume_delegated_task", {"step_id": step["step_id"],
+                    "clarification_id": old.get("clarification_id"), "answer": answer})
+            result = reservation.get("result")
+            if result is None:
+                result = await asyncio.wait_for(_invoke(resume_tool, current, deepcopy(step), answer,
+                    reservation["reservation"] == "existing"),
+                    timeout=max(0.1, current.deadline - time.time()))
+            if isinstance(result, dict) and result.get("result") not in UNCERTAIN:
+                ledger.mark_result(current.agent_id, thread_id, current.run_id, attempt_id, result)
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            result = {"result": "timeout", "error": "delegated_resume_unconfirmed"}
+        except Exception as exc:
+            result = {"result": "unknown", "error": type(exc).__name__}
+        result = task_result(result, final=step.get("final", True))
+        if step.get("effectful"):
+            ledger.resolve_clarification(current.agent_id, thread_id, current.run_id, step["step_id"],
+                question_id=old.get("clarification_id"), resume_id=attempt_id, result=result)
+        step.setdefault("clarification_receipts", []).append({"receipt": old,
+            "resume_id": attempt_id, "answer": answer})
+        step.update(result=result, dispatch_status="observed")
+        sync_outer(current)
+        if record:
+            record(current, step)
+        if on_step:
+            on_step(step)
+        if on_progress:
+            on_progress("observed", step)
+        emit("tool.result", step_id=step["step_id"], tool=step["tool"],
+             status=result["result"], result=result)
+        check_goal()
+        remaining = state.get("pending_calls") or []
+        paused = delegated_question(current, step, remaining)
+        if paused is not None:
+            return paused
+        current.initial_context.pop("delegated_clarification", None)
+        if result["result"] in UNCERTAIN:
+            current.status, current.response = result["result"], "原任务的恢复结果尚未确认；后续步骤已暂停。"
+            route = "finish"
+        elif result.get("final"):
+            current.status = completed_status(current.steps) if result["result"] == "ok" else result["result"]
+            current.response = result.get("message") or result.get("error") or result["result"]
+            route = "finish"
+        elif result["result"] == "ok" and remaining:
+            route = "tool"
+        else:
+            route = "model"
+        return {"run": asdict(current), "decision": {"kind": route},
+                "pending_calls": remaining if route == "tool" else []}
 
     async def start_route(state: _State) -> str:
         return "tool" if state.get("decision", {}).get("kind") == "tool" else "model"
@@ -695,23 +816,36 @@ async def run_role_graph(
                 HumanMessage(content=current.goal, id=f"{current.run_id}:user"),
                 AIMessage(content=question,
                           id=f"{current.run_id}:clarification:question:{state['turns']}")])
+        answer_key = (state["decision"].get("question_key", "") + ":answer"
+                      if state["decision"].get("delegated_step_id") else
+                      f"{current.run_id}:clarification:answer:{state['turns']}")
         history = trim_dialogue([*transcript,
             HumanMessage(content=str(answer),
-                         id=f"{current.run_id}:clarification:answer:{state['turns']}")],
+                         id=answer_key)],
             include_pending=True)
-        return {"run": asdict(current),
-                "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]}
+        update = {"run": asdict(current),
+                  "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]}
+        if state["decision"].get("delegated_step_id"):
+            key = state["decision"]["question_key"]
+            update["decision"] = {"kind": "resume_tool", "step_id": state["decision"]["delegated_step_id"],
+                                  "answer": str(answer), "resume_id": key + ":resume"}
+        else:
+            update["decision"] = {"kind": "model"}
+        return update
 
     graph = StateGraph(_State)
     graph.add_node("model", model_node)
     graph.add_node("tool", tool_node)
     graph.add_node("ask", ask_node)
+    graph.add_node("resume_tool", resume_tool_node)
     graph.add_node("finalize", finalize_node)
     graph.add_conditional_edges(START, start_route, {"tool": "tool", "model": "model"})
     graph.add_conditional_edges("model", model_route,
                                 {"model": "model", "tool": "tool", "ask": "ask", "finish": "finalize"})
-    graph.add_conditional_edges("tool", tool_route, {"tool": "tool", "model": "model", "finish": "finalize"})
-    graph.add_edge("ask", "model")
+    graph.add_conditional_edges("tool", tool_route, {"tool": "tool", "model": "model", "ask": "ask", "finish": "finalize"})
+    graph.add_conditional_edges("ask", tool_route, {"model": "model", "resume_tool": "resume_tool"})
+    graph.add_conditional_edges("resume_tool", tool_route,
+                                {"tool": "tool", "model": "model", "ask": "ask", "finish": "finalize"})
     graph.add_edge("finalize", END)
     compiled = graph.compile(checkpointer=saver)
     emit("run.resumed" if resume else "run.started", goal=run.goal)
@@ -763,7 +897,8 @@ async def run_role_graph(
         run.__dict__.update(output["run"])
         payload = output["__interrupt__"][0].value
         run.status, run.question, run.response = "needs_clarification", payload["question"], payload["question"]
-        run.reply_source = "decision_model"
+        run.reply_source = ("tool_receipt" if run.initial_context.get("delegated_clarification")
+                            else "decision_model")
         emit("run.paused", reason="human_input", question=run.question)
     else:
         updated = GraphRun(**output["run"])

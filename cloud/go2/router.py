@@ -645,6 +645,7 @@ async def go2_velocity(req: VelocityRequest, context: ExecutionContext = Depends
 
 class ChatRequest(BaseModel):
     message: str
+    clarification_id: str | None = Field(default=None, max_length=256)
     selection: dict | None = None
     skill_id: str | None = None
     params: dict | None = None
@@ -777,19 +778,35 @@ async def go2_task_status(task_id: str, context: ExecutionContext = Depends(requ
             raise HTTPException(status_code=404, detail="task not found")
         return _result(run)
     result = record.snapshot()
+    if result.get("result") == "executing" and record.task is not None and record.task.done():
+        run = get_store().get(task_id, context.session_id)
+        if run is not None:
+            return _result(run)
     return JSONResponse(result, status_code=202) if result.get("result") == "executing" else result
 
 
 @router.post("/tasks/{task_id}/resume")
 async def go2_task_resume(task_id: str, req: ChatRequest,
                           context: ExecutionContext = Depends(require_service_context)):
-    from cloud.agents.go2.graph import run_go2_loop
+    from cloud.agents.go2.graph import run_go2_loop, _result
+    from cloud.agents.common.delegated_resume import resume_existing_run
+    from cloud.go2.tasks import chat_tasks
     context = _training_context(req, _normalize_context(context))
     from dataclasses import asdict
     from cloud.api.intents import validate_training_selection
     selection = validate_training_selection(req.selection, asdict(context), unit_id="go2")
-    return await run_go2_loop(context.session_id, req.message, context=context,
-                              run_id=task_id, resume=True, selection=selection)
+    async def resume(original):
+        record = chat_tasks.get(task_id, context.session_id)
+        if record is not None:
+            record.result = {"result": "executing"}
+        result = await run_go2_loop(context.session_id, req.message, context=context,
+            run_id=task_id, resume=True, selection=selection, trace_id=original.trace_id,
+            parent_run_id=original.parent_run_id)
+        if record is not None:
+            record.result = result
+        return result
+    return await resume_existing_run("go2", task_id, context, req.message,
+        req.clarification_id, resume=resume, snapshot=_result)
 
 
 @router.post("/tasks/{task_id}/cancel")

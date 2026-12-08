@@ -74,6 +74,11 @@ class SemanticTaskRequest(BaseModel):
     training: ApplyTraining | None = None
 
 
+class SemanticResumeRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    clarification_id: str = Field(min_length=1, max_length=256)
+
+
 @router.get("/autonomy")
 async def esp32_autonomy_get(_session: dict = Depends(require_session)):
     """返回灯智能体当前自主模式（manual / reactive）。"""
@@ -120,10 +125,8 @@ async def esp32_memory(unit_id: str, _session: dict = Depends(require_admin)):
     from cloud.agents.lamp.memory.daily_summary import summarize_day
     agent = _esp32_agent.get_agent()
     belief = getattr(agent, "_belief_summary", "") if agent else ""
-    context = ExecutionContext(_session["session_id"], "admin", True, "main",
-                               "user_delegated", int(_session["expires_at"]))
     return {"belief_summary": belief,
-            "episodes": recent(context), "daily_summary": summarize_day()}
+            "episodes": recent(), "daily_summary": summarize_day()}
 
 
 @internal_router.post("/{unit_id}/agent/tasks", include_in_schema=False)
@@ -192,6 +195,48 @@ def invoke_lamp_semantic_task(unit_id: str, req: SemanticTaskRequest,
                     trace_id=trace_id)
 
 
+@internal_router.post("/{unit_id}/agent/tasks/{task_id}/resume", include_in_schema=False)
+async def resume_lamp_semantic_task(unit_id: str, task_id: str, req: SemanticResumeRequest,
+                                     context: ExecutionContext = Depends(require_service_context)):
+    """Answer the original delegated lamp Graph without submitting another task."""
+    _require_led_unit(unit_id)
+    from cloud.agents.common.delegated_resume import resume_existing_run
+    from cloud.agents.common.runner import invoke_blocking
+    from cloud.agents.lamp.graph import _response
+    from cloud.esp32.tasks import get, record_resumed_result, update_progress
+    if context.origin_kind != "user_delegated" or context.expires_at <= time.time():
+        raise HTTPException(status_code=403, detail="a live delegated session is required")
+    if get(task_id, context.session_id) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    agent = _esp32_agent.get_agent()
+    if agent is None:
+        raise HTTPException(status_code=503, detail="lamp brain unavailable")
+
+    async def resume(original):
+        from cloud.api.intents import _dispatch_mqtt_task
+        session = {"session_id": context.session_id, "actor": context.actor,
+                   "expires_at": context.expires_at, "persist": False,
+                   "goal_revision": original.goal_revision}
+        record_resumed_result(task_id, context.session_id,
+                              {"result": "executing", "trace_id": original.trace_id})
+        def dispatch(uid, action, params, _context, source, *, task_id=None):
+            physical_id = task_id or "task_" + uuid.uuid4().hex
+            update_progress(original.run_id, physical_id)
+            _dispatch_mqtt_task(uid, action, params, session, source=source, task_id=physical_id)
+            return physical_id
+        result = await invoke_blocking(agent.run_user_loop, req.message, unit_id,
+            replace(context, persist=False), dispatch, lighting_only=True,
+            run_id=original.run_id, resume=True, trace_id=original.trace_id,
+            parent_run_id=original.parent_run_id, deadline=original.deadline)
+        return {**result, "physical_task_id": result.get("task_id")}
+
+    result = await resume_existing_run(unit_id, task_id, context, req.message,
+        req.clarification_id, resume=resume, snapshot=_response)
+    if result.get("result") not in {"unknown", "rejected"}:
+        result = record_resumed_result(task_id, context.session_id, result)
+    return result
+
+
 @internal_router.get("/{unit_id}/agent/tasks/{task_id}", include_in_schema=False)
 async def get_lamp_semantic_task(unit_id: str, task_id: str,
                                  context: ExecutionContext = Depends(require_service_context)):
@@ -200,7 +245,8 @@ async def get_lamp_semantic_task(unit_id: str, task_id: str,
     result = get(task_id, context.session_id)
     if result is None:
         raise HTTPException(status_code=404, detail="task not found")
-    if result.get("result") == "timeout" and result.get("physical_task_id"):
+    if (result.get("result") == "timeout" and result.get("physical_task_id")
+            and result.get("resumed") is not True):
         agent = _esp32_agent.get_agent()
         if agent:
             physical = agent._state.get_task_result(result["physical_task_id"])

@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from cloud.agents.common.check_fixtures import JsonReplyModel
 from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.context import thread_id_for
-from cloud.agents.common.conversation import legacy_dialogue, trim_dialogue
+from cloud.agents.common.conversation import legacy_dialogue, trim_dialogue, with_dialogue
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.runner import GraphRun, run_role_graph
 
@@ -103,6 +103,32 @@ def test_pending_clarification_keeps_latest_answer():
 def test_recent_dialogue_keeps_long_user_request_and_answer_in_full():
     messages = [HumanMessage(content='完整要求' * 10000), AIMessage(content='完整回复' * 10000)]
     assert trim_dialogue(messages) == messages
+
+
+def test_unfinished_goal_retains_every_clarification_beyond_history_window():
+    original = "先观察再移动，不能进入厨房；完成后停止，不要重复开灯。"
+    active = [HumanMessage(content=original, id="active:user")]
+    for number in range(12):
+        active.extend([
+            AIMessage(content=f"问题 {number}", id=f"active:clarification:question:{number}"),
+            HumanMessage(content=f"限制 {number}", id=f"active:clarification:answer:{number}"),
+        ])
+    old = [HumanMessage(content="旧目标", id="old:user"),
+           AIMessage(content="旧回复", id="old:assistant")]
+    assert trim_dialogue([*old, *active], include_pending=True) == active
+    messages = with_dialogue([HumanMessage(content=original)], [*old, *active], "active")
+    assert messages == active
+    assert sum(message.content == original for message in messages) == 1
+
+
+def test_cropped_legacy_clarification_keeps_rebuilt_original_goal():
+    original = "先观察，禁止重复上一次已经完成的动作。"
+    history = [AIMessage(content="去哪里？", id="active:clarification:question:9"),
+               HumanMessage(content="客厅", id="active:clarification:answer:9")]
+    messages = with_dialogue([HumanMessage(content=original), HumanMessage(content="客厅")],
+                             history, "active")
+    assert [message.content for message in messages] == [original, "去哪里？", "客厅"]
+    assert messages[0].id == "active:user"
 
 
 @pytest.mark.asyncio

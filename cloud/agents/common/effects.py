@@ -170,6 +170,48 @@ class FileEffectLedger:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    def resolve_clarification(self, agent_id, thread_id, run_id, step_id, *,
+                              question_id: str, resume_id: str, result: dict) -> dict:
+        """Advance a delegated conversation receipt, retaining every prior fact.
+
+        Physical dispatch receipts remain immutable. A delegated Graph question
+        is an intermediate lifecycle receipt, bound to an exact resumed answer.
+        """
+        identity = self._identity(agent_id, thread_id, run_id, step_id)
+        path, lock_path = self._paths(identity)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            row = self._read(path, identity)
+            if row is None or row.get("tool") not in {"invoke_skill", "apply_training"}:
+                raise ValueError("delegated_effect_required")
+            history = row.setdefault("clarification_history", [])
+            previous = next((item for item in history if item["resume_id"] == resume_id), None)
+            if previous is not None:
+                if previous["result"] != result:
+                    if (previous["question_id"] != question_id
+                            or previous["result"].get("result") not in {"unknown", "timeout", "executing"}):
+                        raise ValueError("effect_result_conflict")
+                    previous.setdefault("observations", []).append(deepcopy(previous["result"]))
+                    previous["result"] = deepcopy(result)
+                    previous["ts"] = time.time()
+                    row["result"] = deepcopy(result)
+                    row["observed_at"] = time.time()
+                    self._write(path, row)
+                return self._view(row)
+            prior = row.get("result") or {}
+            if prior.get("result") != "needs_clarification" or prior.get("clarification_id") != question_id:
+                raise ValueError("clarification_receipt_mismatch")
+            history.append({"question_id": question_id, "resume_id": resume_id,
+                            "receipt": deepcopy(prior), "result": deepcopy(result), "ts": time.time()})
+            row["result"] = deepcopy(result)
+            row["observed_at"] = time.time()
+            self._write(path, row)
+            return self._view(row)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
 
     def annotate_execution(self, identity, metadata, *, delegated=False):
         """Reserve the device boundary in the already-authoritative effect row."""

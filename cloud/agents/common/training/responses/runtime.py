@@ -183,8 +183,9 @@ def space_snapshot(space) -> dict:
 
 
 def selection_messages(role: str, policy: dict, candidates: list[dict], event: dict,
-                       space, device_state: dict) -> list:
+                       space, device_state: dict, *, agent_context: dict) -> list:
     import json
+    from cloud.agents.common.agent_context import CONTEXT_GUIDANCE
     return [SystemMessage(content=(
         f'你是{role}，正在原角色 Graph 内选择本次事件的响应。'
         '仅从已校验的 candidates 中选择一个完整行为，返回 select 和确切 teaching_id；'
@@ -193,11 +194,12 @@ def selection_messages(role: str, policy: dict, candidates: list[dict], event: d
         '不是已经发生的观察。事件只说明发生了什么，不证明其他情境或人物身份。'
         '结合本轮真实事件、当前设备状态和可信空间事实理解用户偏好。历史不证明当前事实。'
         '不生成动作、参数、权限，不声称行为已执行。不把reason当发言。'
-        'reason可提供简短公开依据，evidence_refs只引用space中本轮存在的decision_evidence。')),
+        'reason可提供简短公开依据，evidence_refs只引用space中本轮存在的decision_evidence。'
+        + CONTEXT_GUIDANCE)),
         HumanMessage(content=json.dumps({'policy': {'name': policy.get('name'),
             'instructions': policy['definition'].get('instructions', '')},
             'candidates': candidates, 'event': event, 'space': space,
-            'device': device_state}, ensure_ascii=False, default=str))]
+            'device': device_state, 'agent_context': agent_context}, ensure_ascii=False, default=str))]
 
 
 def validate_decision(value, candidates: list[dict], space=None) -> dict:

@@ -81,6 +81,25 @@ def update_progress(task_id: str, physical_task_id: str) -> None:
             _write(task_id, task.fingerprint, task.result)
 
 
+def record_resumed_result(task_id: str, session_id: str, result: dict) -> dict:
+    """Update the original semantic task after its Graph interrupt resumes."""
+    with _lock:
+        stored = _read(task_id)
+        if stored is None or stored[0][0] != session_id:
+            raise ValueError("task_not_found")
+        previous = stored[1]
+        projected = {**result, "task_id": task_id, "resumed": True,
+                     "trace_id": result.get("trace_id") or previous.get("trace_id", "")}
+        if previous.get("physical_task_id") and not projected.get("physical_task_id"):
+            projected["physical_task_id"] = previous["physical_task_id"]
+        _write(task_id, stored[0], projected)
+        task = _tasks.get(task_id)
+        if task is not None:
+            task.result = projected
+            task.ready.set()
+        return projected
+
+
 def update_late_result(task_id: str, session_id: str, physical: dict) -> dict | None:
     with _lock:
         current = get(task_id, session_id)

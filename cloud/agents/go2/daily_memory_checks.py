@@ -14,44 +14,42 @@ from cloud.agents.go2.workflows import daily_maintenance, daily_summary, evoluti
 from cloud.space.execution import ExecutionContext, use_context
 
 
-def test_completed_admin_dialogue_is_private_and_idempotent(tmp_path):
+def test_completed_user_dialogues_share_history_and_are_idempotent(tmp_path):
     store = EpisodeMemory(tmp_path / "episodes")
     admin = ExecutionContext("owner", "admin", True)
     visitor = ExecutionContext("guest", "visitor", False)
     assert store.add_dialogue("run-1", "昨天聊过的颜色", "我记得那盏灯", admin)
     assert not store.add_dialogue("run-1", "昨天聊过的颜色", "我记得那盏灯", admin)
-    assert not store.add_dialogue("run-2", "访客的秘密", "不会保存", visitor)
+    assert store.add_dialogue("run-2", "窗边的花", "下次还记得", visitor)
     rows = read_day(date.today().isoformat(), store.episodes_dir)
-    assert len(rows) == 1
+    assert len(rows) == 2
     assert rows[0]["event_type"] == EventType.DIALOGUE.value
     assert "昨天聊过的颜色" in rows[0]["content"]
-    assert "访客的秘密" not in rows[0]["content"]
+    assert "窗边的花" in rows[1]["content"]
 
 
-def test_prior_dialogue_can_be_recalled_without_guest_access(tmp_path):
+def test_prior_dialogue_is_recalled_equally_for_every_user(tmp_path):
     store = EpisodeMemory(tmp_path / "episodes")
     assert store.add_dialogue("run-1", "上次聊过窗边的花", "我想再看看花", ExecutionContext("owner", "admin", True))
-    admin = recall_memory("上次聊过什么", actor="admin", persist=True,
-                          session_id="owner", episode_store=store, summaries_dir=tmp_path / 'summaries')
-    guest = recall_memory("上次聊过什么", actor="visitor", persist=False,
-                          session_id="guest", episode_store=store, summaries_dir=tmp_path / 'summaries')
+    admin = recall_memory("上次聊过什么", session_id="owner", episode_store=store, summaries_dir=tmp_path / 'summaries')
+    guest = recall_memory("上次聊过什么", session_id="guest", episode_store=store, summaries_dir=tmp_path / 'summaries')
     assert "窗边的花" in admin.text
-    assert "窗边的花" not in guest.text
+    assert guest == admin
 
 
 def test_irrelevant_persistent_memory_does_not_enter_an_unrelated_chat(tmp_path):
     store = EpisodeMemory(tmp_path / 'episodes')
     assert store.add_dialogue('past', '紫色灯光', '过去的私人谈话', ExecutionContext('owner', 'admin', True))
-    result = recall_memory('你好呀', actor='admin', persist=True, session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
+    result = recall_memory('你好呀', session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
     assert not result.fragments
-    relevant = recall_memory('紫色灯光怎么样', actor='admin', persist=True, session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
+    relevant = recall_memory('紫色灯光怎么样', session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
     assert '紫色灯光' in relevant.text
 
 
 def test_damaged_optional_memory_does_not_break_current_conversation(tmp_path):
     store = EpisodeMemory(tmp_path / 'episodes')
     (store.episodes_dir / (date.today().isoformat() + '.jsonl')).write_text('{broken json}\n')
-    result = recall_memory('上次聊过什么', actor='admin', persist=True, session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
+    result = recall_memory('上次聊过什么', session_id='owner', episode_store=store, summaries_dir=tmp_path / 'summaries')
     assert result.unknown and not result.fragments
 
 
@@ -152,7 +150,6 @@ async def test_yesterday_dialogue_reaches_trait_decision(tmp_path, monkeypatch):
         state["last_evolved"] = day
         return {"traits": dict(state["traits"])}
 
-    monkeypatch.setattr(daily_summary, "get_profile", lambda: {"prompt": "Go2", "name": "呆呆狗"})
     monkeypatch.setattr(daily_summary, "emit_agent_event", lambda *_a, **_k: None)
     monkeypatch.setattr(evolution, "emit_agent_event", lambda *_a, **_k: None)
     with use_context(ExecutionContext("owner", "admin", True, expires_at=int(time.time()) + 60)):

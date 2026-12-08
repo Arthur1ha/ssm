@@ -67,9 +67,15 @@ async def test_receipt_reply_emotion_never_changes_status_or_receipt(status, mon
     model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps(
         {"text": "我看到了这次结果。", "emotion": "curious"}))))
     await finalize_reply(run, model=model, instructions="只根据真实结果回复。")
-    assert run.emotion == "curious" and run.response == "我看到了这次结果。"
     assert run.status == status and run.steps[0]["result"] == receipt
-    model.ainvoke.assert_awaited_once()
+    if status == "ok":
+        assert run.emotion == "curious" and run.response == "我看到了这次结果。"
+        model.ainvoke.assert_awaited_once()
+    else:
+        # Unknown/failed receipts use authoritative wording without another
+        # personality call that could upgrade their physical outcome.
+        assert run.emotion == "neutral" and run.reply_source == "runtime"
+        model.ainvoke.assert_not_awaited()
 
 
 @pytest.mark.parametrize("emotion", ["happy", {"wrong": "type"}])

@@ -20,7 +20,6 @@ from cloud.go2.tools.executor import execute_tool
 from cloud.space.execution import ExecutionContext, SYSTEM_CONTEXT
 from cloud.go2.perception.vision import VisionFrame
 from cloud.agents.go2.personality.profile import get_profile
-from cloud.agents.go2.memory.episode import episode_memory, EventType
 from cloud.go2.space_context import prompt_space_context
 from cloud.peers.social import SocialState, activity_peers
 from cloud.agents.common.autonomous_visibility import AutonomousReplyGate, actionable_error

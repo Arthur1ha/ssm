@@ -9,7 +9,7 @@ import uuid
 import asyncio
 from dataclasses import replace
 
-from cloud.agents.common.runner import GraphRun, run_role_graph
+from cloud.agents.common.runner import GraphRun, run_role_graph, invoke_blocking
 from cloud.agents.common.emotions import normalize_emotion
 from cloud.agents.common.models import async_model_clients
 from cloud.agents.go2.run_view import Go2RunView, stable_reply_event_id
@@ -26,7 +26,7 @@ from cloud.go2.state import runtime_for
 from cloud.go2.connection import go2
 from cloud.space.execution import ExecutionContext
 from cloud.agents.go2.memory.episode import episode_memory
-from cloud.agents.go2.memory.recall import recall_memory
+from cloud.agents.common.agent_context import build_agent_context
 
 _view: Go2RunView | None = None
 logger = logging.getLogger(__name__)
@@ -57,6 +57,8 @@ def _result(run: GraphRun) -> dict:
             "event_id": run.reply_event_id or None,
             "actions_taken": [s["tool"] for s in steps if s["result"]["result"] == "ok"],
             "tool_results": steps, "question": run.question or None,
+            "clarification_id": (f"{run.run_id}:{run.model_turn}"
+                                 if run.status == "needs_clarification" else None),
             "llm_available": status != "error",
             **{key: behavior[key] for key in ('behavior_graph_waiting', 'behavior_graph_finished',
                 'training_graph_run_id', 'node_id') if key in behavior}}
@@ -179,7 +181,6 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
     if (context.trigger_event and context.trigger_event.get('id') == 'peer.message'
             and task_adapter is None and allowed_tools is None and tool_guard is None
             and skill_id in (None, 'go2_chat') and not context.manual_behavior):
-        from cloud.agents.common.runner import invoke_blocking
         from cloud.agents.common.training import service as training_service, store as training_store
         from cloud.agents.common.training.catalog import catalog_for
         from cloud.agents.common.training.responses.service import list_policies
@@ -206,16 +207,11 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 initial_tool = ('select_event_response', {})
 
 
-    def build_messages(current: GraphRun):
+    async def build_messages(current: GraphRun):
         from cloud.agents.go2.personality.profile import get_profile
-        profile = get_profile()
-        remembered = recall_memory(
-            current.goal + (" " + supplemental if supplemental else ""),
-            actor=context.actor, persist=context.persist, session_id=session_id,
-            episode_store=episode_memory)
-        messages = go2_messages(current, supplement=supplemental,
-                                memory=remembered.text if remembered.fragments else "",
-                                space_id=context.space_id)
+        profile = await invoke_blocking(get_profile)
+        messages = await invoke_blocking(go2_messages, current, supplement=supplemental,
+            space_id=context.space_id, execution_context=context, profile=profile)
         if context.trigger_event:
             messages.insert(1, context_message({'trigger_event': context.trigger_event,
                 'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
@@ -287,6 +283,13 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             submitted = task_adapter.submit(name, arguments)
             if submitted is not None:
                 return submitted
+        if (task_adapter is None and allowed_tools is None and tool_guard is None
+                and context.origin_kind == 'user_delegated'):
+            from cloud.agents.common.memory_tools import execute_memory_tool
+            memory_result = await execute_memory_tool(name, arguments, step_id,
+                role='go2', run=run, execution_context=context)
+            if memory_result is not None:
+                return memory_result
         if name == 'continue_behavior_event' and behavior_turn:
             if behavior_turn.get('replayed'):
                 return {'result': 'ok', 'replayed': True, 'final': True}
@@ -311,7 +314,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             if decision is None:
                 decision = response_turn.get('decision') or await select_response(
                     policy, response_turn['candidates'], occurrence,
-                    prompt_space_context(), go2.state_snapshot())
+                    prompt_space_context(), go2.state_snapshot(), execution_context=context)
                 commit_choice(identity, decision)
             get_goal_registry().check(context.goal_revision)
             from cloud.peers.turns import peer_turn_available
@@ -485,9 +488,14 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                     reply=current.response, validation='receipt', reason='already_near_destination',
                     reply_kind='final')
             else:
+                reply_profile = await invoke_blocking(get_profile)
+                reply_context = await invoke_blocking(build_agent_context, "go2",
+                    profile=reply_profile, query=current.goal, execution_context=context,
+                    space=current.decision_space)
                 await finalize_reply(current, model=get_text_llm,
-                                     instructions=lambda value: persona_reply_prompt(value, get_profile())
+                                     instructions=lambda value: persona_reply_prompt(value, reply_profile)
                                          + ("\n" + task_adapter.instructions if task_adapter is not None else ""),
+                                     context={"agent_context": reply_context},
                                      fallback=fallback)
             # The closing model can outlive its user goal. Check before any
             # publication, then also bind the event to that goal at the API.
@@ -534,6 +542,9 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             declarations['apply_training'] = training_schemas['apply_training']
             if context.origin_kind == "user_delegated":
                 declarations.update(training_schemas)
+                if task_adapter is None and tool_guard is None:
+                    from cloud.agents.common.memory_tools import SCHEMAS as memory_schemas
+                    declarations.update(memory_schemas)
         if allowed_tools is not None:
             declarations = {name: schema for name, schema in declarations.items()
                             if name in allowed_tools}

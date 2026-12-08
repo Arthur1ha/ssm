@@ -47,6 +47,9 @@ def context_message(data: dict, *, name: str = "context") -> HumanMessage:
 
 def role_messages(instructions: str, user_input: str, *, context: dict | None = None,
                   supplement: str = "") -> list[AnyMessage]:
+    if context and "agent_context" in context:
+        from cloud.agents.common.agent_context import CONTEXT_GUIDANCE
+        instructions += "\n" + CONTEXT_GUIDANCE
     messages: list[AnyMessage] = [SystemMessage(content=instructions + "\n" + ROLE_GUIDANCE)]
     if context:
         messages.append(context_message(context))
@@ -76,6 +79,19 @@ def observed_tool_messages(steps: Iterable[dict]) -> list[AnyMessage]:
     return messages
 
 
+def progressive_tool_messages(steps: Iterable[dict], *, execution_turn: int | None = None) -> tuple[list[AnyMessage], bool]:
+    """Show fresh receipts and explicitly read details, indexing original history."""
+    from cloud.agents.common.context_disclosure import DISCLOSURE_GUIDANCE, projected_steps
+
+    recent, index = projected_steps(steps, execution_turn=execution_turn)
+    messages = []
+    if index is not None:
+        messages.extend([SystemMessage(content=DISCLOSURE_GUIDANCE),
+                         context_message({"run_context": index})])
+    messages.extend(observed_tool_messages(recent))
+    return messages, index is not None
+
+
 def reply_messages(instructions: str, run, *, context: dict | None = None) -> list[AnyMessage]:
     from cloud.agents.common.conversation import with_dialogue
     from cloud.agents.common.replies import reply_facts
@@ -87,7 +103,7 @@ def reply_messages(instructions: str, run, *, context: dict | None = None) -> li
                             "effectful": step["effectful"]} for step in step_facts]
     messages = role_messages(instructions, run.goal, context={**(context or {}), **facts},
                              supplement=getattr(run, "supplement", ""))
-    messages = with_dialogue(messages, messages_from_dict(
-        getattr(run, "dialogue_history", [])), run.run_id)
-    messages.extend(observed_tool_messages(run.steps))
+    history = messages_from_dict(getattr(run, "dialogue_history", []))
+    messages = with_dialogue(messages, history, run.run_id)
+    messages.extend(progressive_tool_messages(run.steps, execution_turn=run.model_turn)[0])
     return messages

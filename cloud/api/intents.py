@@ -664,21 +664,6 @@ async def create_intent(
     trace_id = "tr_" + uuid.uuid4().hex
     resume_run_id = req.resume_run_id
     graph_run = None
-    if not resume_run_id:
-        from cloud.agents.common.checkpoint import FileCheckpointSaver
-        from cloud.agents.common.context import thread_id_for
-        latest = FileCheckpointSaver().get_tuple({"configurable": {
-            "thread_id": thread_id_for("cloud_orchestrator", session["session_id"])}})
-        if latest:
-            values = latest.checkpoint.get("channel_values", {})
-            pending = values.get("run") or {}
-            from cloud.space.user_goals import get_goal_registry
-            if (isinstance(pending, dict) and pending.get("session_id") == session["session_id"]
-                    and (values.get("decision") or {}).get("kind") == "ask"
-                    and pending.get("status") == "executing"
-                    and type(pending.get("goal_revision")) is int and pending["goal_revision"] > 0
-                    and get_goal_registry().is_current(pending["goal_revision"])):
-                resume_run_id = pending.get("run_id")
     if resume_run_id:
         from cloud.agents.common.views import load_run
         graph_run = load_run(resume_run_id, session["session_id"], "cloud_orchestrator")
@@ -686,6 +671,8 @@ async def create_intent(
             trace_id = graph_run.trace_id
         if graph_run is None:
             raise HTTPException(status_code=404, detail="run not found")
+        if graph_run.status != "needs_clarification":
+            raise HTTPException(status_code=409, detail="run_not_resumable")
     session = await begin_user_goal(session, resume_run_id or event_id, resume_run=graph_run)
     if req.request_id:
         from cloud.space.user_goals import GoalSuperseded, get_goal_registry

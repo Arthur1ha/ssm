@@ -34,6 +34,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     }
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
       'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
+      'utils/responsePolicies.js','hooks/useResponsePolicies.js','hooks/useWorkboards.js',
       'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
@@ -154,7 +155,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$eval('.chat-messages', node => node.textContent.split('已经调好了').length - 1), 1);
     assert.equal(await page.$$eval('details', nodes => nodes.every(node => !node.open)), true);
     await page.click('details summary');
-    assert.equal(await page.$eval('details', node => node.open), true);
+    await page.waitForFunction(() => document.querySelector('details')?.open === true);
     await page.evaluate(() => device(false));
     await page.waitForFunction(() => document.querySelector('[aria-label="聊天消息"]').disabled);
     assert.match(await page.$eval('[aria-label="聊天消息"]', node => node.placeholder), /离线/);
@@ -503,13 +504,14 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       window.goalRequests=[]; window.goalReplies=[]; window.goalProgress=[]; window.goalReplaced=[];
       apiClient.request=async (_path,options)=>new Promise(resolve=>goalRequests.push({body:options.body,resolve}));
       function GoalProbe(){
-        const {thinking,send}=useSendIntent();
-        window.sendGoal=text=>send(text,{
+        const {thinking,waiting,clarification,send}=useSendIntent();
+        window.sendGoal=(text,options={})=>send(text,{
+          resume:options.resume===true,
           onMessage:message=>goalReplies.push({goal:text,message}),
           onProgress:event=>goalProgress.push({goal:text,event}),
           onSuperseded:()=>goalReplaced.push(text),
         });
-        return React.createElement(ChatPanel,{busy:thinking,onSend:sendGoal,messages:[]});
+        return React.createElement(ChatPanel,{busy:thinking,canStop:waiting,clarification,onSend:sendGoal,messages:[]});
       }
       ReactDOM.flushSync(()=>root.render(React.createElement(GoalProbe)));
       window.goalEvent=(trace_id,type,extra={})=>apiClient.dispatchEvent(new CustomEvent('server-event',{
@@ -545,12 +547,27 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.waitForFunction(()=>goalProgress.some(item=>item.event.task_id==='old-slow-effect'));
     assert.equal(await page.evaluate(()=>goalReplies.length),1);
     assert.deepEqual(await page.evaluate(()=>goalReplaced),['原来的目标','尚未应答的旧提交']);
-    await page.evaluate(()=>{sendGoal('原问题的补充答案');});
+    await page.waitForSelector('.chat-clarification');
+    await page.type('[aria-label="聊天消息"]','原问题的补充答案');
+    await page.click('[aria-label="发送回答"]');
     await page.waitForFunction(()=>goalRequests.length===5);
     assert.equal(await page.evaluate(()=>goalRequests[4].body.resume_run_id),'clarify-original');
     await page.evaluate(()=>goalRequests[4].resolve({trace_id:'goal-fast-new'}));
     await page.evaluate(()=>goalEvent('goal-fast-new','agent_reply',{text:'补充后完成'}));
     await page.waitForFunction(()=>goalReplies.length===2);
+    await page.evaluate(()=>sendGoal('等待另一个追问'));
+    await page.waitForFunction(()=>goalRequests.length===6);
+    await page.evaluate(()=>goalRequests[5].resolve({trace_id:'goal-another-question'}));
+    await page.evaluate(()=>goalEvent('goal-another-question','agent_reply',{
+      status:'needs_clarification',run_id:'another-original',text:'你想去哪个房间？'}));
+    await page.waitForFunction(()=>document.querySelector('.chat-clarification')?.textContent.includes('你想去哪个房间？'));
+    await page.evaluate(()=>Array.from(document.querySelectorAll('.chat-clarification button'))
+      .find(button=>button.textContent==='发起新要求').click());
+    await page.type('[aria-label="聊天消息"]','先别去了，把灯关掉');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>goalRequests.length===7);
+    assert.equal(await page.evaluate(()=>goalRequests[6].body.resume_run_id),undefined);
+    await page.evaluate(()=>goalRequests[6].resolve({trace_id:'goal-replacement'}));
     // Real reload: cookies survive; the nonce, SSE address and transcript do not.
     await page.addScriptTag({content:compile('app/src/ApiClient.js')});
     const before = await page.evaluate(async () => {

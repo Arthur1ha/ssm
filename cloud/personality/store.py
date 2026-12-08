@@ -118,23 +118,3 @@ class ProfileStore:
     def metadata(self) -> dict:
         with locked_directory(self.path.parent):
             return dict(self._load().get("metadata") or {})
-
-    def replace_generated_prompt(self, prompt: str, *, expected_revision: int) -> bool:
-        """Commit generated expression only if no later edit or evolution won."""
-        if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 4000:
-            return False
-        with locked_directory(self.path.parent):
-            data = self._load()
-            if data["revision"] != expected_revision:
-                return False
-            data.update(prompt=prompt.strip(), revision=data["revision"] + 1)
-            write_record(self.path, data)
-            return True
-
-
-def render_identity(profile: dict) -> str:
-    """Give the saved name priority over older names embedded in persona text."""
-    name = profile.get("name") or profile.get("agent_id") or "智能体"
-    return (f"{profile['prompt']}\n"
-            f"你现在的名字是「{name}」。对外用这个名字自称；"
-            "若上面的人格文案含有旧名字，以这里的名字为准。")

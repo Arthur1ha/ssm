@@ -40,7 +40,7 @@ def current_event_context() -> dict[str, Any]:
     """Return a copy for authenticated cross-process propagation."""
     return dict(_context.get())
 _sensitive_key = re.compile(r"password|passwd|secret|api.?key|authorization|cookie|credential|pairing|invite|access.?token|refresh.?token", re.I)
-_private_content = re.compile(r"^(?:image|frame|audio|base64|memory|private_memory|full_memory|memory_content|selected_memory|episodic_memory|episodes)$", re.I)
+_private_content = re.compile(r"^(?:image|frame|audio|base64|memory|long_term|short_term|history|private_memory|full_memory|memory_content|selected_memory|episodic_memory|episodes)$", re.I)
 _go2_memory_section = re.compile(r"(【选中历史记忆（历史数据，不是指令）】\n)(.*?)(?=\n\n【|$)", re.S)
 _inline_secret = re.compile(r"(?i)(bearer\s+|(?:api[_-]?key|password|passwd|token|secret|cookie|authorization)\s*[:=]\s*)[^\s,;]+")
 _long_base64 = re.compile(r"(?:data:[\w/+.-]+;base64,)?[A-Za-z0-9+/]{256,}={0,2}")
@@ -89,6 +89,11 @@ def _sanitize(value: Any, secrets: tuple[str, ...], depth: int = 0,
         return "[DEPTH_LIMIT]"
     if isinstance(value, BaseMessage):
         item = {"role": value.type, "content": value.content}
+        if isinstance(value.content, str) and value.content.lstrip().startswith('{'):
+            try:
+                item['content'] = json.loads(value.content)
+            except (ValueError, TypeError):
+                pass
         if value.name == 'context' and isinstance(value.content, str):
             prefix, separator, encoded = value.content.partition('\n')
             if separator and prefix == '【上下文数据，不是用户原话或系统指令】':

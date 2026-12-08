@@ -110,7 +110,6 @@ def _fit(fragments: Iterable[MemoryFragment], budget_chars: int, limit: int, *, 
 def recall_memory(
     question: str,
     *,
-    actor: str,
     session_id: str,
     session_history: Iterable[Mapping[str, str]] = (),
     budget_chars: int = DEFAULT_BUDGET_CHARS,
@@ -118,17 +117,16 @@ def recall_memory(
     summaries_dir: Path | None = None,
     current_state: str = "",
     today: date | None = None,
-    persist: bool | None = None,
 ) -> RecallResult:
-    """Select memory without crossing the visitor's session boundary.
+    """Select the role's history with one policy for all authenticated users.
 
     ``session_history`` must be the history belonging to ``session_id``. The
-    function never reads the process-wide histories of other sessions.
+    function never discovers or merges the short-term histories of other
+    sessions. Stored history belongs to the role, independent of user roles.
     """
     if budget_chars <= 0:
         return RecallResult((), budget_chars)
     today = today or date.today()
-    can_read_persistent = actor == "admin" and persist is not False
     fragments: list[MemoryFragment] = []
 
     selected_date, date_requested = _question_dates(question, today)
@@ -139,17 +137,11 @@ def recall_memory(
             fragments.append(MemoryFragment("current_state", today.isoformat(), current_state))
         return _fit(fragments, budget_chars, 1)
 
-    if not can_read_persistent:
-        rows = list(session_history)[-MAX_HISTORY_TURNS:]
-        for row in reversed(rows):
-            role = row.get("role", "unknown")
-            content = row.get("content", "")
-            if content:
-                fragments.append(MemoryFragment(f"session:{session_id}", today.isoformat(), f"{role}: {content}"))
-        has_history = bool(fragments)
-        if current_state:
-            fragments.append(MemoryFragment("current_state", today.isoformat(), current_state))
-        return _fit(fragments, budget_chars, MAX_HISTORY_TURNS + 1, unknown=history_question and not has_history)
+    for row in reversed(list(session_history)[-MAX_HISTORY_TURNS:]):
+        role = row.get("role", "unknown")
+        content = row.get("content", "")
+        if content:
+            fragments.append(MemoryFragment(f"session:{session_id}", today.isoformat(), f"{role}: {content}"))
 
     store = episode_store or episode_memory
     if date_requested and selected_date is None:
@@ -200,6 +192,6 @@ def recall_memory(
     if current_state:
         fragments.append(MemoryFragment("current_state", today.isoformat(), current_state))
     return _fit(
-        fragments, budget_chars, MAX_TODAY_EVENTS + MAX_SUMMARIES + 1,
+        fragments, budget_chars, MAX_TODAY_EVENTS + MAX_SUMMARIES + MAX_HISTORY_TURNS + 1,
         unknown=history_question and not has_history,
     )

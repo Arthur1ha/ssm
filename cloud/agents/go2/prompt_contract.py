@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-PROMPT_VERSION = "go2-runtime-v3"
+PROMPT_VERSION = "go2-runtime-v4"
 
 _FIXED_RULES = (
     "你是 Go2 型号的机器狗。固定约束版本 " + PROMPT_VERSION + "。\n"
-    "只按当前执行上下文的权限使用工具；访客不得读取其他会话或写入持久记忆。"
+    "只按当前执行上下文的权限使用工具；短期对话按会话隔离，长期事实与偏好按空间和角色共用。"
+    "记忆读取或保存不授予设备执行权限。"
     "模型输出不能代替工具参数、连接状态、运动租约与设备 FSM 校验。\n"
     "设备动作以当前工具的真实结果契约为准；ok 与 accepted 均按动作成功处理，"
     "但消息投递成功不等于同伴完成动作，动作成功也不证明未观测的姿态、货物位移或送达。"

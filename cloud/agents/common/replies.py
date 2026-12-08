@@ -89,7 +89,7 @@ def step_kind(step: dict) -> str:
         return "message"
     if tool == "start_activity":
         return "activity"
-    if tool in {"set_space_constraint", "clear_space_constraints"}:
+    if tool in {"set_space_constraint", "clear_space_constraints", "remember_fact", "forget_fact"}:
         return "configuration"
     return "action"
 
@@ -174,6 +174,9 @@ def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
                 and any(step.get("tool") in {"list_training", "propose_training"} for step in effective)):
             return "这次教导还没有设置成功，没有生成可确认的新草案，也没有新增或修改教导。"
     if status in UNCERTAIN:
+        if run is not None and any((step.get("result") or {}).get("configuration_type") == "memory"
+                and (step.get("result") or {}).get("result") in UNCERTAIN for step in effective_steps(run.steps)):
+            return "长期记忆保存结果尚未确认。"
         return "请求已提交，实际完成尚未确认。"
     if run is None or not run.steps:
         return "对话回复暂时不可用，请稍后再试。"
@@ -210,6 +213,11 @@ def factual_fallback(agent_id: str, status: str, run: Run | None = None) -> str:
         return "活动状态已更新。"
     if "message" in kinds:
         return "消息已发出；对方的处理结果以实际反馈为准。"
+    memory_steps = [(step, result) for step, result in results
+                    if result.get("configuration_type") == "memory" and result.get("result") in SUCCESS]
+    if kinds == {"configuration"} and memory_steps and len(memory_steps) == len(results):
+        return ("已撤回这条长期记忆。" if memory_steps[-1][0].get("tool") == "forget_fact"
+                else "已保存长期记忆。")
     if "configuration" in kinds:
         return "配置已保存。"
     if completed:

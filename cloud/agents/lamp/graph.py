@@ -22,6 +22,7 @@ from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.agents.common.progress_facts import progress_event_facts
 from cloud.agents.common.replies import finalize_reply, valid_reply_format
 from cloud.agents.common.messages import context_message
+from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.lamp.personality.profile import get_profile
 from cloud.esp32.physical_tasks import get as get_physical_task, stable_task_id
 from cloud.cards import registry as cards
@@ -39,6 +40,8 @@ def _response(run, *, runtime_reply: bool = False) -> dict:
             "emotion": normalize_emotion(run.emotion), "reply_source": run.reply_source,
             "event_id": run.reply_event_id or stable_reply_event_id(run, status),
             "question": run.question or None, "steps": run.steps,
+            "clarification_id": (f"{run.run_id}:{run.model_turn}"
+                                 if run.status == "needs_clarification" else None),
             "task_id": next((s.get("result", {}).get("task_id") for s in reversed(run.steps)
                              if s.get("result", {}).get("task_id")), None)}
 
@@ -116,7 +119,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
     if resume and (previous is None or previous.status != "needs_clarification"
                    or head_run.get("run_id") != run_id):
         return {"result": "rejected", "error": "run_not_resumable"}
-    if not resume and head_run.get("run_id") != run_id and (
+    from cloud.space.user_goals import get_goal_registry
+    head_current = get_goal_registry().is_current(head_run.get("goal_revision", 0))
+    if not resume and head_current and head_run.get("run_id") != run_id and (
             head_run.get("status") == "executing" or
             (head_values.get("decision") or {}).get("kind") == "ask"):
         return {"result": "rejected", "error": "session_busy"}
@@ -206,6 +211,12 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             submitted = task_adapter.submit(name, params)
             if submitted is not None:
                 return submitted
+        if task_adapter is None and not lighting_only and context.origin_kind == 'user_delegated':
+            from cloud.agents.common.memory_tools import execute_memory_tool
+            memory_result = await execute_memory_tool(name, params, step_id,
+                role='lamp', run=run, execution_context=context)
+            if memory_result is not None:
+                return memory_result
         if name == 'continue_behavior_event' and behavior_turn:
             if behavior_turn.get('replayed'):
                 return {'result': 'ok', 'replayed': True, 'final': True}
@@ -234,7 +245,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                     select_response, policy, response_turn['candidates'], occurrence,
                     get_space_context(unit_id, state=agent._state),
                     agent._state.actuator_snapshot().get(unit_id, {}).get('state') or {},
-                    model=run_model)
+                    model=run_model, execution_context=context, agent=agent)
                 commit_choice(identity, decision)
             get_goal_registry().check(context.goal_revision)
             if not peer_turn_available():
@@ -311,9 +322,13 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             current.reply_source = "decision_model" if current.response else "runtime"
             current.reply_ready = True
             return current
+        profile = get_profile()
         await finalize_reply(current, model=run_model,
-                             instructions=lambda value: persona_reply_prompt(value, get_profile())
+                             instructions=lambda value: persona_reply_prompt(value, profile)
                                  + ("\n" + task_adapter.instructions if task_adapter is not None else ""),
+                             context={"agent_context": build_agent_context("lamp", profile=profile,
+                                 query=current.goal, execution_context=context,
+                                 space=current.decision_space, lamp_agent=agent)},
                              validate=valid_reply_format)
         if current.parent_run_id and time.time() >= current.deadline:
             current.response = ""
@@ -346,7 +361,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
     def messages_for(current: GraphRun):
         messages = decision_messages(current, agent=agent, unit_id=unit_id,
                                      supplement=text if resume else "", space_id=context.space_id,
-                                     lighting_only=lighting_only)
+                                     lighting_only=lighting_only, execution_context=context)
         if context.trigger_event:
             messages.insert(1, context_message({'trigger_event': context.trigger_event,
                 'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
@@ -366,6 +381,9 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                       card=cards.get_registry().get_card(unit_id),
                                       user_delegated=context.origin_kind == "user_delegated",
                                       game_setup=context.session_id.startswith("peer_game_color_"))
+        if task_adapter is None and not lighting_only and context.origin_kind == 'user_delegated':
+            from cloud.agents.common.memory_tools import SCHEMAS as memory_schemas
+            declarations.update(memory_schemas)
         if task_adapter is not None:
             declarations = task_adapter.declarations(declarations)
         if behavior_turn:
@@ -404,6 +422,15 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
     from cloud.space.user_goals import get_goal_registry
     if not get_goal_registry().is_current(run.goal_revision):
         run.status, run.response, run.question = "cancelled", "", ""
+    if (run.status != 'needs_clarification' and run.response
+            and context.origin_kind == 'user_delegated'
+            and not context.session_id.startswith('peer_')):
+        from cloud.agents.lamp.memory.episode import add_dialogue
+        dialogue = run.goal + ("\n用户补充：" + text if resume else "")
+        try:
+            add_dialogue(run.run_id, dialogue, run.response, context)
+        except Exception:
+            logger.exception("Lamp dialogue memory write failed run=%s", run.run_id)
     progress("finished", None)
     status = _public_status(run)
     reply = run.response

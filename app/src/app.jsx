@@ -62,7 +62,7 @@ function App({ session, logout, refreshSession }) {
   const { activity: currentActivity, displayActivity, events: activityEvents, ending: activityEnding,
     error: activityError, endActivity } = useActivityTimeline();
   useEffect(() => { companionPresentation.setActivity(currentActivity); }, [currentActivity]);
-  const { thinking, stopping, waiting, send, stop } = useSendIntent();
+  const { thinking, stopping, waiting, clarification, send, stop } = useSendIntent();
   const currentHash = useHashLocal();
 
   const [activityLog, setActivityLog] = useSessionTranscript(session.session_id, 'home');
@@ -289,6 +289,7 @@ function App({ session, logout, refreshSession }) {
         pending.filter(item => item.trace_id === traceId).forEach(appendReply);
       },
       intentHint: options.intentHint,
+      resume: options.resume === true,
     });
   };
 
@@ -358,7 +359,7 @@ function App({ session, logout, refreshSession }) {
           </button>}
         </div> : <>
         {/* 卡片、对话和输入栏在首次设备快照就绪后一起显示。 */}
-        <ChatPanel onSend={handleSend} onStop={stop} stopping={stopping} canStop={waiting} busy={thinking} footerRef={toastAnchorRef}
+        <ChatPanel onSend={handleSend} onStop={stop} stopping={stopping} canStop={waiting} clarification={clarification} busy={thinking} footerRef={toastAnchorRef}
           placeholder={loadingAgents ? '正在整理空间成员…' : hasDevices ? '告诉我想让大家做什么…' : '和空间管家说点什么…'}
           suggestions={activityLog.every(e => e.type !== 'user') && !thinking && !currentActivity ? suggestions : []}
           beforeMessages={<>

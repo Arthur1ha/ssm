@@ -47,7 +47,7 @@ def test_role_decisions_separate_instructions_request_and_live_facts(role, monke
     elif role == "steward":
         messages = steward.build_messages(current, "就用上次那档")
     else:
-        messages = robot.build_messages(current, supplement="就用上次那档", memory="阅读配置")
+        messages = robot.build_messages(current, supplement="就用上次那档")
     assert isinstance(messages[0], SystemMessage)
     assert current.goal not in messages[0].content
     assert "就用上次那档" not in messages[0].content

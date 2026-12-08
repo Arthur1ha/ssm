@@ -46,9 +46,8 @@ def test_internal_token_and_role_make_visitor_non_persistent(monkeypatch):
     assert exc.value.status_code == 401
 
 
-def test_visitor_final_write_guards_leave_every_file_unchanged(tmp_path, monkeypatch):
+def test_visitor_configuration_write_guards_leave_every_file_unchanged(tmp_path, monkeypatch):
     from cloud.agents.go2.memory import spatial
-    from cloud.agents.go2.memory.episode import EpisodeMemory, EventType
     from cloud.space.people.memory import KnownPerson, PeopleMemory
     from cloud.agents.go2.memory import daily_summary
     from cloud.agents.go2.personality import profile
@@ -65,7 +64,7 @@ def test_visitor_final_write_guards_leave_every_file_unchanged(tmp_path, monkeyp
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-    episode = EpisodeMemory(episodes_dir=episodes_dir)
+    episodes_dir.mkdir(parents=True)
     monkeypatch.setattr(spatial, "SPATIAL_FILE", spatial_file)
     monkeypatch.setattr(profile, "_store", ProfileStore(
         agent_id="go2", path=personality_file, name="呆呆狗",
@@ -74,7 +73,6 @@ def test_visitor_final_write_guards_leave_every_file_unchanged(tmp_path, monkeyp
 
     before = _snapshot(tmp_path)
     with use_context(VISITOR_A):
-        assert episode.add(EventType.USER_COMMAND, "visitor text") is False
         for operation in (
             lambda: spatial.tag_location("home", {"x": 1, "y": 2, "heading": 0}),
             lambda: spatial.delete_location("home"),

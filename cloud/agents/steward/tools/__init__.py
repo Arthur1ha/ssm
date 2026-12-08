@@ -233,6 +233,32 @@ STEWARD_TOOL_SCHEMAS = {
 ONCE_PER_RUN_TOOLS = frozenset({"start_activity"})
 
 
+def make_delegated_resumer(context: dict):
+    """Bind resume routing to the original observed step, never model arguments."""
+    async def resume(current, step, answer, reconcile):
+        from cloud.space.user_goals import get_goal_registry
+        get_goal_registry().check(current.goal_revision)
+        receipt = step.get("result") or {}
+        endpoint, task_id = receipt.get("query_endpoint"), receipt.get("task_id")
+        token = receipt.get("clarification_id")
+        if (step.get("tool") not in {"invoke_skill", "apply_training"}
+                or not endpoint or not task_id or not token):
+            return {"result": "rejected", "error": "delegated_resume_binding_unavailable"}
+        if current.deadline <= time.time() or context.get("expires_at", 0) <= time.time():
+            return {"result": "timeout", "error": "delegated_run_expired"}
+        if reconcile:
+            result = await invoke_blocking(transport.do_http_task_status, endpoint, task_id,
+                                           context, min(5, max(.1, current.deadline - time.time())))
+            if result.get("result") == "needs_clarification" and result.get("clarification_id") == token:
+                result = {"result": "unknown", "error": "resume_result_unconfirmed"}
+        else:
+            result = await invoke_blocking(transport.do_http_resume_task, endpoint, task_id,
+                context, answer, token, min(25, max(.1, current.deadline - time.time())))
+        return {**result, "task_id": task_id, "query_endpoint": endpoint,
+                "unit_id": receipt.get("unit_id"), "skill_id": receipt.get("skill_id")}
+    return resume
+
+
 def make_executor(run, context: dict, resume: bool = False):
     """Bind the trusted context and domain services to one Graph tool call."""
     run_id, session_id = run.run_id, run.session_id
@@ -244,6 +270,11 @@ def make_executor(run, context: dict, resume: bool = False):
             return {"result": "cancelled", "error": "higher_priority_user_request"}
         if context.get("expires_at") and context["expires_at"] <= time.time():
             return {"result": "timeout", "error": "session_expired"}
+        from cloud.agents.common.memory_tools import execute_memory_tool
+        memory_result = await execute_memory_tool(name, args, step_id, role="steward",
+            run=run, execution_context=context)
+        if memory_result is not None:
+            return memory_result
         if name in {"invoke_skill", "apply_training", "set_space_constraint",
                     "clear_space_constraints"} and any(
                         step.get("tool") == "start_activity" and
@@ -402,3 +433,5 @@ def make_executor(run, context: dict, resume: bool = False):
 
 from cloud.agents.common.training.tools import SCHEMAS as TRAINING_SCHEMAS
 STEWARD_TOOL_SCHEMAS.update(TRAINING_SCHEMAS)
+from cloud.agents.common.memory_tools import SCHEMAS as MEMORY_SCHEMAS
+STEWARD_TOOL_SCHEMAS.update(MEMORY_SCHEMAS)

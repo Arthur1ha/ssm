@@ -29,7 +29,7 @@ def _fallback(run):
     return factual_fallback(run.agent_id, run.status, run)
 
 
-async def finalize_steward_reply(run, *, model, instructions):
+async def finalize_steward_reply(run, *, model, instructions, context=None):
     if run.decision_draft and not valid_steward_reply(run.decision_draft, run):
         # An invalid final draft is already in the trace. Do not feed it back
         # as runtime_note: the existing composer should see this run's facts,
@@ -37,4 +37,4 @@ async def finalize_steward_reply(run, *, model, instructions):
         run.decision_draft = ""
         run.response = ""
     return await finalize_reply(run, model=model, instructions=instructions,
-                                validate=valid_steward_reply, fallback=_fallback)
+                                validate=valid_steward_reply, fallback=_fallback, context=context)

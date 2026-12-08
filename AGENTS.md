@@ -70,7 +70,7 @@
 
 - `protocol/` 只写当前有效的跨模块约定：格式、字段、允许值及必要语义；一条规则只定义一次，其余引用。变更时改写原条款，不逐次追加修复说明、历史、实现算法或界面样式；纯内部重构和样式调整不改协议。完整参数与枚举优先引用现有 schema、Card 或配置，不复制第二份清单。
 - 跟踪代码、有效测试、示例配置与 `protocol/`；`docs/`、`output/`、`.superpowers/` 属本地过程资料，不作为当前运行契约。新测试不应被忽略；过时测试按现行契约移除，不为旧断言恢复退役接口。
-- 运行资产不得提交、清空或在验证中覆盖：共享检查点/索引/账本在 `cloud/data/`，教导在 `cloud/agents/data/training/`；设备在 `cloud/{esp32,go2,orchestrator}/data/`；空间数据在 `cloud/space/data/` 及 `cloud/space/{space,device_codes}.json`。具体环境覆盖见 README，测试全部使用临时目录或 fixture。
+- 运行资产不得提交、清空或在验证中覆盖：共享检查点/索引/账本在 `cloud/data/`，教导在 `cloud/agents/data/training/`，长期事实与偏好在 `cloud/agents/data/memory/`；设备在 `cloud/{esp32,go2,orchestrator}/data/`；空间数据在 `cloud/space/data/` 及 `cloud/space/{space,device_codes}.json`。具体环境覆盖见 README，测试全部使用临时目录或 fixture。
 - `logs/broker/mosquitto.db` 当前是持久数据，不按日志清理；改目录须正常停 Broker 并迁移原数据。密钥只在本机配置，不读取或输出；Git clone 不替代运行资产及部署配置备份。
 - Python 使用 `uv run python` / `uv run python -m pytest`，不手动激活 venv。仅跑相关验证，必要时全量：`uv run python -m pytest cloud edge -o 'python_files=test_*.py *_test.py *_checks.py' -q`。前端回归按 `scripts/check_*.cjs` 说明准备 Node/Chrome/React，不引入第二套构建链。
 - 文档修改检查路径、命令及 `git diff --check`，不为此重启服务或触发硬件。运行排查用 `make ps`、`make logs`、`make trace-task ID=<session_id>`、`make errors`。模拟、真实模型和真机验收分别报告，不引用历史报告冒充当前通过。

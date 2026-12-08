@@ -61,7 +61,3 @@ def evolve_profile(delta: dict, date_str: str, *, expected_revision: int | None 
 
 def get_evolution_metadata() -> dict:
     return _store.metadata()
-
-
-def replace_generated_prompt(prompt: str, *, expected_revision: int) -> bool:
-    return _store.replace_generated_prompt(prompt, expected_revision=expected_revision)

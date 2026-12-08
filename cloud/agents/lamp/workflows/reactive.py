@@ -24,6 +24,7 @@ from cloud.agents.common.emotions import EMOTION_INSTRUCTIONS, REPLY_INSTRUCTION
 from cloud.agents.lamp.prompts import persona_reply_prompt
 from cloud.agents.common.runner import GraphRun
 from cloud.agents.common.messages import observed_tool_messages, reply_messages, role_messages
+from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.observability import emit_agent_event
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
@@ -50,7 +51,8 @@ class ReactiveState(TypedDict, total=False):
 
 
 def select_response(policy: dict, candidates: list[dict], event: dict,
-                    space, device_state: dict, *, model=None) -> dict:
+                    space, device_state: dict, *, model=None, execution_context=None,
+                    agent=None) -> dict:
     """The lamp Graph's response choice, exposed separately for no-action tests."""
     from cloud.agents.common.training.responses.runtime import (
         ResponseDecision, deterministic_decision, insufficient,
@@ -67,7 +69,11 @@ def select_response(policy: dict, candidates: list[dict], event: dict,
         if model is None:
             return insufficient('response_model_unavailable')
         answer = model.with_structured_output(ResponseDecision, method='function_calling').invoke(
-            selection_messages('灯', policy, candidates, event, space, device_state))
+            selection_messages('灯', policy, candidates, event, space, device_state,
+                agent_context=build_agent_context('lamp', execution_context=execution_context,
+                    query=json.dumps({'policy': policy['definition'].get('instructions', ''),
+                                      'event': event}, ensure_ascii=False, default=str),
+                    space=space, lamp_agent=agent)))
         return validate_decision(answer, candidates, space)
     except Exception as exc:
         emit_agent_event('model.error', agent_id=policy.get('unit_id'),
@@ -78,7 +84,6 @@ def select_response(policy: dict, candidates: list[dict], event: dict,
 
 def _prompt(agent, state: ReactiveState):
     from cloud.agents.lamp.personality.profile import get_profile
-    from cloud.personality.store import render_identity
     from cloud.personality.names import agent_names
     from cloud.space.context import get_space_context
     from cloud.agents.common.training.context import decision_context
@@ -95,16 +100,7 @@ def _prompt(agent, state: ReactiveState):
             games.extend({"target": peer["unit_id"], **item} for item in
                          game_catalog((activity or {}).get("activity_id"),
                                         agent._find_led_unit(), peer["unit_id"]))
-    if agent._belief_summary:
-        history = f"历史规律摘要：{agent._belief_summary}"
-    else:
-        history = "\n".join(
-            f"{time.strftime('%H:%M', time.localtime(item.get('ts', 0)))}: "
-            f"{item.get('context', '')}（执行了：{'、'.join(item.get('actions', [])) or '无动作'}）"
-            for item in agent._belief_history[-3:]
-        )
     instructions = (
-        f"{render_identity(profile)}\n"
         "你负责桌面灯的自主判断。一次最多调用一个工具；看到真实结果后才决定下一步。"
         "只有 lighting_eligible 为 true 才能调用物理灯光工具；入场本身不是调光理由。"
         "同一轮完成一次灯光动作后不要再改灯。无需动作时直接回答。"
@@ -145,11 +141,13 @@ def _prompt(agent, state: ReactiveState):
                      '{"text":"要说的话","emotion":"neutral"}。' + EMOTION_INSTRUCTIONS
                      + '回复 emotion 只表示本轮表达，不自动触发物理动作；回复不能预先声称动作已完成。')
     return role_messages(instructions, "根据本次自主机会决定下一步。",
-                         context={"observations": state["sense"], "space": space,
+                         context={"agent_context": build_agent_context('lamp', profile=profile,
+                                      query=str((space.get('activity') or {}).get('context') or ''),
+                                      space=space, lamp_agent=agent),
+                                  "observations": state["sense"], "space": space,
                                   "agent_names": agent_names(), "games": games,
                                   "training": decision_context(agent._find_led_unit(),
-                                                               origin_kind='agent_autonomous'),
-                                  "history": history}) + observed_tool_messages(state.get("steps", []))
+                                                               origin_kind='agent_autonomous')}) + observed_tool_messages(state.get("steps", []))
 
 
 
@@ -210,7 +208,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                     response['policy'], response['candidates'], occurrence,
                     get_space_context(agent._find_led_unit(), state=agent._state),
                     agent._state.actuator_snapshot().get(agent._find_led_unit(), {}).get('state') or {},
-                    model=model)
+                    model=model, agent=agent)
                 commit_choice(identity, decision)
             if (not response_current(occurrence)
                     or state['autonomy_epoch'] != agent._autonomy_epoch
@@ -467,11 +465,14 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
             state["sense"], ensure_ascii=False, default=str), time.time() + 15,
             steps=physical, status=validation_status,
             agent_id=agent._find_led_unit(), origin_kind="agent_autonomous")
-        prompt = persona_reply_prompt(run, get_profile()) + "\n" + REPLY_INSTRUCTIONS
+        profile = get_profile()
+        prompt = persona_reply_prompt(run, profile) + "\n" + REPLY_INSTRUCTIONS
         emotion = "neutral"
         reply_source = "persona_model"
         try:
-            answer, emotion = parse_emotional_reply(model.invoke(reply_messages(prompt, run)).content)
+            answer, emotion = parse_emotional_reply(model.invoke(reply_messages(prompt, run,
+                context={'agent_context': build_agent_context('lamp', profile=profile,
+                    query=run.goal, lamp_agent=agent, space=state.get('decision_space'))})).content)
             if not valid_reply_format(answer, run):
                 raise ValueError("invalid_reply_format")
             answer = public_reply_text(answer)

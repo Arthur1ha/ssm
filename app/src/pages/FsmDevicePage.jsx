@@ -177,6 +177,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const [stopping, setStopping] = useState(false);
   const stoppingRef = useRef(false);
   const [pendingRunId, setPendingRunId] = useState(null);
+  const [pendingQuestion, setPendingQuestion] = useState('');
   const [execution, setExecution] = useState('');
   const seenReplies = useRef(new Set());
   const activeRun = useRef(null);
@@ -255,6 +256,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           && ['agent_reply','reply_error'].includes(item.type)) return;
       const requestId = autonomous ? `auto:${item.run_id || item.event_id}` : pending.key;
       if (item.type === 'agent_reply' && item.text) {
+        if (!autonomous && item.run_id===rootRunId && item.status==='needs_clarification') {
+          setPendingRunId(rootRunId);setPendingQuestion(item.question || item.text);
+        }
         const replyKey = `${item.run_id}:${item.source_event_id || item.event_id}`;
         if (seenReplies.current.has(replyKey)) return;
         seenReplies.current.add(replyKey);
@@ -274,7 +278,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         if (item.stage === 'finished' && !autonomous && !pending?.superseded && activeRun.current === rootRunId
             && item.run_id === rootRunId) {
           setSending(false); activeRun.current=null; retainRun(rootRunId);
-          if (item.status === 'needs_clarification') setPendingRunId(rootRunId);
+          if (item.status === 'needs_clarification') {
+            setPendingRunId(rootRunId);setPendingQuestion(previous=>item.question || previous);
+          }
         }
       } else if (item.type === 'reply_error') {
         const message = item.text || '这次没能给出完整回复，请稍后再试。';
@@ -523,7 +529,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         ? {...message,status:result?.result || 'unknown',text:`${name}：${commandBus.describe(result)}`} : message));
       if (result?.reply || result?.response) finishMessage(requestId,result.reply || result.response,
         result.event_id,result.reply_source === 'runtime',result.emotion);
-      if (result?.result === 'needs_clarification') setPendingRunId(result.run_id || result.task_id || runId);
+      if (result?.result === 'needs_clarification') {
+        setPendingRunId(result.run_id || result.task_id || runId);
+        setPendingQuestion(result.question || result.reply || result.response || '');
+      }
       return result;
     } catch (error) {
       if (controlScope.current === scope) {
@@ -596,15 +605,20 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   };
 
   /* ── 发送对话 ── */
-  const handleSend = async text => {
+  const handleSend = async (text, options = {}) => {
     if (!text || stoppingRef.current) return;
+    if (options.resume===true && !pendingRunId) {
+      setMessages(previous=>[...previous,{type:'system',text:'这条追问已结束，请作为新要求发送'}]);
+      return;
+    }
     await continuousVelocity.stop('user_command');
     const previous=activeRun.current;
     if (previous && pendingRuns.current.has(previous)) {
       pendingRuns.current.get(previous).superseded=true;
       retainRun(previous);
     }
-    const runId = pendingRunId || (unitId === 'go2' ? 'go2_' : 'lamp_') +
+    const resumeRunId=options.resume===true ? pendingRunId : null;
+    const runId = resumeRunId || (unitId === 'go2' ? 'go2_' : 'lamp_') +
       crypto.randomUUID().replaceAll('-', '');
     if (pendingRuns.current.has(runId)) forgetRun(runId);
     const requestId = `chat:${++nextRequestId.current}`;
@@ -630,9 +644,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         ...(draft.layout ? {layout:draft.layout} : {}),
         ...(draft.name ? {name:draft.name} : {})};
     }
-    if (pendingRunId) {
-      if (unitId === 'go2') params.resume_run_id = pendingRunId;
-      else { params.run_id = pendingRunId; params.resume = true; }
+    if (resumeRunId) {
+      if (unitId === 'go2') params.resume_run_id = resumeRunId;
+      else { params.run_id = resumeRunId; params.resume = true; }
     }
     // Keep the opened teaching as referential context. The current message
     // can still request an independent new teaching.
@@ -641,7 +655,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       .then(result => {
         if (!pendingRuns.current.has(runId)) return;
         if (pendingRuns.current.get(runId).superseded) return;
-        if (activeRun.current === runId) setPendingRunId(result?.result === 'needs_clarification' ? (result.run_id || result.task_id) : null);
+        if (activeRun.current === runId) {
+          setPendingRunId(result?.result === 'needs_clarification' ? (result.run_id || result.task_id) : null);
+          setPendingQuestion(result?.result === 'needs_clarification'
+            ? result.question || result.reply || result.response || '' : '');
+        }
         const reply = result?.reply || result?.response;
         const replyKey = `${runId}:${result?.source_event_id || result?.event_id}`;
         if (result?.event_id && reply && !seenReplies.current.has(replyKey)) {
@@ -734,7 +752,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const behaviorFacts=useMemo(()=>messages.filter(message=>message.type==='process'),[messages]);
 
   return (
-    <div className="device-page device-page--behavior" style={{
+    <div className={`device-page device-page--behavior${isGo2 ? ' device-page--go2' : ''}`} style={{
       background: 'var(--color-bg)', color: 'var(--color-text)',
       fontFamily: 'var(--font-sans)',
       paddingTop: 'env(safe-area-inset-top,0px)',
@@ -867,6 +885,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         busyProgress={busyProgress}
         suggestions={!hasUserMsg && !sending && !offline ? suggestions : []}
         onSend={handleSend} onStop={handleStop} stopping={stopping} canStop={Boolean(pendingRunId)}
+        clarification={pendingRunId ? {runId:pendingRunId,text:pendingQuestion} : null}
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
         disabled={offline}
       />
@@ -895,10 +914,19 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 }
 window.FsmDevicePage = FsmDevicePage;
 
-/* Live controls stay outside the editable behavior graph. Every mode and
- * movement request still uses the Card transition and the original gate. */
+/* Desktop Go2 media share the chat column; mobile keeps the tabbed overview.
+ * Render each widget once so changing layouts cannot create duplicate viewers. */
 function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connected,
   offline,stale,actor,busy,isGo2,report,onTransition,execution}) {
+  const [desktop,setDesktop]=React.useState(()=>window.matchMedia('(min-width: 1024px)').matches);
+  React.useEffect(()=>{
+    const viewport=window.matchMedia('(min-width: 1024px)');
+    const update=()=>setDesktop(viewport.matches);
+    update();
+    viewport.addEventListener('change',update);
+    return()=>viewport.removeEventListener('change',update);
+  },[]);
+  const desktopMedia=isGo2 && desktop;
   const primary=primaryStateRegion(sm);
   const regions=stateMachineRegions(sm);
   const ordered=widgets.map((widget,index)=>({...widget,_index:index}))
@@ -928,9 +956,9 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
   const posture=postureFresh && primary && liveState[primary.state_field]!=null
     ? stateRegionLabel(primary,liveState) : '待确认';
   return <section className={`device-overview${media.length ? '' : ' device-overview--without-media'}`}
-    aria-label="设备实况与运行模式">
+    aria-label={desktopMedia ? '设备实况' : '设备实况与运行模式'}>
     {media.length>0 && <section className="device-overview__media" aria-label="视频与地图">
-      <div className="device-overview__media-tabs" role="tablist" aria-label="选择视频或地图"
+      {!desktopMedia && <div className="device-overview__media-tabs" role="tablist" aria-label="选择视频或地图"
         onKeyDown={event=>{
           const index=media.findIndex(widget=>widget.type===shownMedia);
           if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
@@ -944,19 +972,21 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
           id={`${prefix}-tab-${widget.type}`} aria-controls={`${prefix}-panel-${widget.type}`}
           aria-selected={shownMedia===widget.type} tabIndex={shownMedia===widget.type ? 0 : -1}
           onClick={()=>setMediaView(widget.type)}>{widget.type==='video' ? '视频' : '地图'}</button>)}
-      </div>
+      </div>}
       <div className="device-overview__media-viewport">
-        {media.map(widget=><div key={widget.type} role="tabpanel" tabIndex={0}
-          id={`${prefix}-panel-${widget.type}`} aria-labelledby={`${prefix}-tab-${widget.type}`}
-          hidden={shownMedia!==widget.type}>
-          {connected ? renderWidget(widget,shownMedia===widget.type)
+        {media.map(widget=><div key={widget.type} role={desktopMedia ? 'region' : 'tabpanel'} tabIndex={0}
+          id={`${prefix}-panel-${widget.type}`}
+          aria-label={desktopMedia ? widget.type==='video' ? '视频' : '地图' : undefined}
+          aria-labelledby={desktopMedia ? undefined : `${prefix}-tab-${widget.type}`}
+          hidden={!desktopMedia && shownMedia!==widget.type}>
+          {connected ? renderWidget(widget,desktopMedia || shownMedia===widget.type)
             : <span className="device-overview__media-empty"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path d={widget.type==='video' ? 'M3 6h12v12H3zM15 10l6-4v12l-6-4' : 'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16'}/></svg>
               {widget.type==='video' ? '视频 · 等待连接' : '地图 · 等待连接'}</span>}
         </div>)}
       </div>
     </section>}
-    <section className="device-overview__operation" aria-label={isGo2 ? '运行模式' : '设备实况'}>
+    {!desktopMedia && <section className="device-overview__operation" aria-label={isGo2 ? '运行模式' : '设备实况'}>
       <div className="device-overview__heading">
         <span>{isGo2 ? '运行模式' : '设备实况'}</span>
         <span className="device-overview__posture">{primary?.label || '状态'}：{posture}</span>
@@ -977,7 +1007,8 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
           ? selectedMode?.view?.description || '等待设备同步运行模式' : '等待连接与最新设备状态'}</p>
       </>}
       {execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
-    </section>
+    </section>}
+    {desktopMedia && execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
     {ordered.filter(widget=>widget.visible===false && (!widget.states?.length
       || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)))
       .map(widget=><React.Fragment key={`background:${widget._index}`}>{renderWidget(widget)}</React.Fragment>)}

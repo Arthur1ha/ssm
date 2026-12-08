@@ -56,16 +56,17 @@
 - 可带 `trace_id/run_id/request_id`，ESP32 原样回传；这些字段仅关联观测，不授予权限。
 - 超时查询原 ID，不重发物理命令。设备无缓存且不再执行时返回 `unknown/error=receipt_unavailable/execution_active=false`：解除该任务占用但历史仍未知；迟到真实终态可补齐。普通超时不能解除占用。
 - 固件回执缓存不跨重启持久化。云端离线不启动新的自主动作，已启动硬件 tick 可继续。
-- 语义技能 `adjust_lighting(goal)` 使用 `/api/internal/esp32/{unit_id}/agent/tasks`，查询追加 `/{task_id}`；语义任务关联原物理任务。其他技能继续使用 MQTT。
+- 语义技能 `adjust_lighting(goal)` 使用 `/api/internal/esp32/{unit_id}/agent/tasks`，查询追加 `/{task_id}`，回答原运行追问追加 `/{task_id}/resume`；语义任务关联原物理任务。其他技能继续使用 MQTT。
 
 ## 用户目标与任务结果
 
 API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id/requester`。新目标由 API 签发 `goal_revision`，经签名 MQTT 或认证内部 HTTP 的 `X-SSM-Goal-Revision` 传播；模型及浏览器不能自报权限或代次。
 
-- 新目标撤销旧等待和排队意图；模型返回、动作派发及发言发布前复核代次。旧任务真实回执仍按原 ID 保存，不能恢复旧目标。明确续接仅接受当前代次的原运行。
+- 新目标撤销旧等待和排队意图；模型返回、动作派发及发言发布前复核代次。旧任务真实回执仍按原 ID 保存，不能恢复旧目标。明确续接仅接受当前代次、正在等待追问的原运行；没有明确续接标记的输入均为新目标，不因旧运行等待追问而自动归入旧目标。
 - `task_id/request_id/run_id/trace_id` 沿原请求传递；超时查询，不换 ID 重发。停止请求、传输成功与物理停稳分别判定。
 - `POST /api/intents` 可携带 `request_id`，标识本次提交；续接仍归属原运行的目标代次。`POST /api/intents/stop` 接收 `request_id` 或服务端先前签发的 `goal_revision`，两者同时提供时必须对应同一目标。停止仅作用于当前会话拥有的指定目标及其子任务；重复请求复用原停止结果，过期目标返回 `result=superseded`，不影响新目标。提前到达的停止撤销指定请求的执行资格。停止成功返回 `result=cancelled`，`physical_stop` 独立表示 `confirmed/unknown/not_required`，设备细项在 `devices`；取消不撤销已完成动作，不丢弃原任务回执，也不能恢复旧追问。
 - Graph 按返回顺序串行执行工具；失败使本批余下调用失效，`executing/timeout/unknown` 暂停后续动作。参数校验失败表示该调用尚未派发，字段级错误反馈给原运行修正，不占用动作账本或动作次数；已成功动作不重发。
+- 委派子运行的 `needs_clarification` 回执包含 `question/clarification_id`，后者绑定原运行的确切追问轮次。父 Graph 通过原生 interrupt 转交追问，回答沿原子 `run_id/task_id`、父运行、会话及目标代次恢复；灯和 Go2 内部 `/resume` 接收 `message/clarification_id`。同一追问的相同回答复用结果，不同回答拒绝；恢复结果未知时只查询原任务。主聊天恢复还按可信 `event_id` 标识的一次回答提交去重，重签名或重复投递不能将旧回答用于下一轮追问。原步骤记录最新真实结果并保留追问回执，已完成动作不重发，恢复前继续校验归属、代次、期限及当前检查点。
 
 | 工具字段 | 语义 |
 | --- | --- |
@@ -102,6 +103,8 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 
 `feedback` 和 `/api/events` 沿用 `agent_progress/agent_reply/run_stage/reply_error`。`run_stage` 仅表示忙碌、追问或终结；人格发言在 `agent_reply`，系统失败用 `reply_error`。公开字段和限额见 [progress_facts.py](../cloud/agents/common/progress_facts.py)。
 
+角色决策统一读取自身人格、跨会话事实与偏好、当前会话或活动互动、历史经历；历史及偏好不能证明当前身份、环境或物理完成。长期记忆按空间和角色保存，当前记忆读写不按管理员与访客分流；登录认证、目标归属及设备执行权限仍取原可信上下文。记忆写入仅接收本轮用户提供的事实或偏好，来源由原角色 Graph 绑定，不从同伴消息授予写入资格。`remember_fact/forget_fact` 走原生工具及动作账本，回执使用 `result_kind=configuration/configuration_type=memory`，保存成功仅证明记忆持久化；公开投影保留保存状态和修订，不转发完整记忆内容及来源原文。已确认教导仍是程序性行为知识的来源。
+
 - 事实保留 `event_id/source_event_id`、`trace_id/run_id/parent_run_id/step_id/tool_call_id/task_id`、`sequence/model_turn`、原 `ts/as_of`。`agent_id` 为执行/发言角色，`target_unit_id` 为目标；`fact_kind` 区分观察、决策、调用、结果和追问，`result_kind` 区分业务类型。
 - 开始与回执按同调用身份合并；不同调用独立。迟到真实回执可补未知结果，旧阶段不覆盖终态。因果仅由明确身份及引用建立，不从相邻消息或模型文字推断。
 - 可选 `decision_reason/evidence_refs` 解析为 `decision_basis={reason,evidence}`，保留原来源及观测时间；无效则省略，不阻断业务或另调说明模型。既有强制执行证据仍须校验。公开投影不泄露凭据、私有推理、人脸或任意内部上下文。
@@ -109,7 +112,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 - 教导事实保留确切 ID/版本、`device_epoch/run_id/step_id/step_index`；图行为增加 `training_graph_run_id/training_transition_id/training_graph_visit`，保留父子执行归属。`behavior_graph_waiting` 表示等待新事件，`behavior_graph_finished` 表示整图终结；转换完成不替代整图完成。整次终结以 `public_result.training_run_finished=true` 及 `step_count/total_steps/result` 表示。策略选择使用 `result_kind=response_selection`，保留策略 ID/版本，不表示物理完成。
 - 可选 `emotion` 为 `neutral/happy/curious/confused/surprised/angry/sad/relaxed`，错误或缺失降为 neutral；只是本轮表达，不是用户情绪或动作证据。物理表达须经过显式行为调用或响应策略及原执行门禁；回复情绪不自动追加动作。
 - 未恢复的失败、未知结果及教导草案状态以真实回执生成最终回复，模型发言不能将其升级为完成、保存或生效。草案确认保存、执行器加载与物理完成分别判定；参数纠错保留原草案的行为、响应策略及其事件和身份条件。最终回复携带原用户目标代次，发布前复核仍属当前目标。
-- 模型输入中当前运行已观测的工具调用及回执按原调用身份完整成对保留，不按输入 token 预算省略或丢弃内容。检查点和动作账本保留原记录；结果未知仍查询原任务。
+- 检查点和动作账本完整保留工具参数、调用身份及真实回执。模型完整接收新执行批次的原生调用和回执；此前业务步骤保留完整身份、结果状态和详情引用索引，按需读取原记录。`read_run_context` 仅查询当前运行的原步骤，参数以 [ReadRunContext](../cloud/agents/common/context_disclosure.py) schema 为准；默认完整读取所选索引或字段，也可显式按 offset/limit 分页，详情保留来源哈希、确切字段路径及剩余页。主动读取的详情不按固定页数或字节数淘汰，当前原始目标和本运行澄清回答完整保留，历史对话不因输入字节数回收。系统不设置本地模型输入字节硬上限，不因内容长度截断必要信息或终止请求。未展开或未读完不表示不存在或已掌握完整定义；模型投影与读取不授予执行权，结果未知仍查询原任务，不换 ID 重发。
 
 ## 空间活动与定向消息
 

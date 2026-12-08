@@ -126,6 +126,24 @@ def test_json_context_memory_is_redacted_without_hiding_current_facts(tmp_path):
     assert 'PRIVATE_MEMORY_MARKER' not in encoded and 'sitting' in encoded
 
 
+@pytest.mark.parametrize('structured', [True, False])
+def test_shared_agent_memory_layers_are_redacted_in_all_message_formats(tmp_path, structured):
+    from cloud.agents.common.messages import context_message
+    from langchain_core.messages import HumanMessage
+
+    configure_logging('api', log_dir=tmp_path)
+    payload = {'agent_context': {
+        'identity': {'name': '狗'},
+        'long_term': {'entries': [{'content': 'PRIVATE_PREFERENCE'}]},
+        'short_term': {'interaction_history': 'PRIVATE_INTERACTION'},
+        'history': {'text': 'PRIVATE_EPISODE'}}, 'device': {'body_state': 'sitting'}}
+    message = context_message(payload) if structured else HumanMessage(content=json.dumps(payload))
+    emit_agent_event('model.request', input=[message])
+    encoded = next(tmp_path.glob('*.jsonl')).read_text()
+    assert 'PRIVATE_' not in encoded
+    assert 'sitting' in encoded
+
+
 def test_go2_prompt_memory_is_redacted_but_user_input_is_visible(tmp_path):
     from langchain_core.messages import HumanMessage
 

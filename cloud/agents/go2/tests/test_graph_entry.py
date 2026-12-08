@@ -650,7 +650,10 @@ async def test_visitor_cannot_dispatch_admin_tool_from_model(entry, monkeypatch)
                                           run_id="go2-test-visitor")
     assert result["result"] == "rejected"
     assert dispatched == []
-    assert not read_day(date.today().isoformat(), go2_graph.episode_memory.episodes_dir)
+    dialogues = read_day(date.today().isoformat(), go2_graph.episode_memory.episodes_dir)
+    if result['response']:
+        assert len(dialogues) == 1 and dialogues[0]['event_type'] == EventType.DIALOGUE.value
+        assert result['response'] in dialogues[0]['content']
     names = {tool["function"]["name"] for tool in model.bound_tools}
     assert "go2_list_people" not in names
 

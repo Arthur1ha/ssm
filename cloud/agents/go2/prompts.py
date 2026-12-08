@@ -9,6 +9,7 @@ from cloud.agents.go2.personality.behavior import reply_persona
 from cloud.agents.go2.personality.profile import get_profile
 from cloud.personality.names import agent_names
 from cloud.agents.common.messages import role_messages
+from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.common.training.context import DECISION_GUIDANCE, decision_context
 from cloud.agents.go2.prompt_contract import _FIXED_RULES
 from cloud.go2.connection import go2
@@ -18,7 +19,7 @@ from cloud.go2.perception.identity import identity_skill
 
 def persona_reply_prompt(run, profile: dict | None = None) -> str:
     """The robot may talk about an invitation even when its body is offline."""
-    profile = profile or get_profile()
+    profile = get_profile() if profile is None else profile
     return (
         f"{reply_persona(profile)}\n"
         "你以机器狗的第一人称直接接话，按当前人格自然表达，不写任务报告。"
@@ -40,23 +41,24 @@ def persona_reply_prompt(run, profile: dict | None = None) -> str:
     )
 
 
-def build_messages(run, *, supplement: str = "", memory: str = "", space_id: str = "main"):
+def build_messages(run, *, supplement: str = "", space_id: str = "main",
+                   execution_context=None, profile: dict | None = None):
     """Read latest profile and live device context before every model decision."""
-    profile = get_profile()
+    profile = get_profile() if profile is None else profile
     space = prompt_space_context()
     if isinstance(space, str):
         space = json.loads(space)
     context = {"agent_names": agent_names(), "connected": go2.is_connected,
-               "personality_traits": profile["traits"],
                "body_state": getattr(go2, "body_state", "unknown"),
                "device_state": go2.state_snapshot() if hasattr(go2, "state_snapshot") else {},
                "identity": identity_skill.context(),
                "space": space,
                "training": decision_context("go2", space_id=space_id,
                    origin_kind=run.origin_kind or "user_delegated")}
+    context["agent_context"] = build_agent_context("go2", profile=profile,
+        query=run.goal + (" " + supplement if supplement else ""),
+        execution_context=execution_context, space=space)
     run.decision_space = deepcopy(context["space"])
-    if memory:
-        context["memory"] = memory
     instructions = (_FIXED_RULES + "\n" + DECISION_GUIDANCE + "\n" + persona_reply_prompt(run, profile)
         + '\n开心时可以适当地直接调用 go2_sport(cmd="Content") 做开心动作，结果以真实工具回执为准。'
         + "\n用户说前面的、眼前、脚边或这个物体时，先观察当前画面并保留近处位置和外观特征，"
