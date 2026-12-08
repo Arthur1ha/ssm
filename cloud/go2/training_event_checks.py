@@ -15,6 +15,26 @@ from cloud.go2 import training_events as events
 from cloud.go2.command_request_checks import device
 
 
+def install_visual_observer(monkeypatch, robot, adapter):
+    """Supply camera analysis at the real observer's read-only tool boundary."""
+    from cloud.go2.tools import executor
+    original = executor.execute_tool
+    robot._conn = getattr(robot, '_conn', None) or object()
+    robot._odom_session_id = getattr(robot, '_odom_session_id', None) or 'fixture-camera'
+    monkeypatch.setattr('cloud.go2.connection.go2', robot)
+    monkeypatch.setattr(events, 'person_teachings', adapter)
+
+    async def observe(name, params=None, *, context=None, **kwargs):
+        if name != 'go2_observe':
+            return await original(name, params, context=context, **kwargs)
+        return {'result': 'ok', 'message': '画面中有人面向机器狗，手部可见。',
+                'observation': {'frame_id': 1, 'captured_at': time.time(),
+                    'camera_session_id': robot._odom_session_id,
+                    'device_epoch': robot.state_snapshot()['epoch']}}
+
+    monkeypatch.setattr(executor, 'execute_tool', observe)
+
+
 @pytest.fixture
 def listener(monkeypatch, tmp_path):
     for variable in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_EFFECT_LEDGER_DIR',
@@ -58,6 +78,7 @@ def listener(monkeypatch, tmp_path):
     monkeypatch.setattr(service, 'run_training_behavior', run_behavior)
     listener = events.PersonTeachingListener()
     listener.configure(connected=True)
+    install_visual_observer(monkeypatch, robot, listener)
     listener._test_policies = f['policies']
     return listener, robot, snapshot, drive, calls
 
@@ -99,6 +120,7 @@ def bound_listener(device, monkeypatch, tmp_path):
     monkeypatch.setattr(events, 'person_teachings', adapter)
     monkeypatch.setattr('cloud.go2.service.person_teachings', adapter)
     adapter.configure(connected=True)
+    install_visual_observer(monkeypatch, robot, adapter)
     adapter._presence = True
     adapter._frame_ts = time.time()
     with store.partition_lock('go2', space_id='main', write=True) as data:

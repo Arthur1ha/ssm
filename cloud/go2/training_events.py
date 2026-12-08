@@ -36,7 +36,7 @@ from cloud.go2.perception.human_motion import BODY_ACTIONS
 from cloud.go2.space_context import prompt_space_context
 from cloud.go2.state import runtime_for
 from cloud.go2.tools.executor import execute_tool
-from cloud.space.execution import ExecutionContext
+from cloud.space.execution import ExecutionContext, use_context
 from cloud.space.user_goals import get_goal_registry
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,9 @@ class _ObservationTeachingListener:
         self._last_person_id = None
         self._enabled = False
         self._generation = 0
+        # Separate visual continuity from the lifetime of an admitted physical
+        # behavior. A lost/reappearing subject cannot revive an old judgment.
+        self._observation_generation = 0
         self._device_epoch = None
         self._presence: bool | None = None
         self._frame_ts = 0.0
@@ -112,6 +115,7 @@ class _ObservationTeachingListener:
 
     def _observation_lost(self) -> None:
         """Retire an unaccepted appearance, not the behavior it already started."""
+        self._observation_generation += 1
         self._pending_appearance = None
         self._waiting_appearance = None
         if (self._task is not None and not self._task.done()
@@ -388,11 +392,13 @@ class _ObservationTeachingListener:
         config = {'configurable': {'thread_id': 'go2:teaching:' + event_key}}
         async with saver.async_run_lock(config['configurable']['thread_id']):
             try:
-                state = await asyncio.wait_for(graph.ainvoke(
-                    {'pending_event': event, 'connected': go2.is_connected,
-                     'interrupted': not self.allows(context), 'pending_question': False,
-                     'space_summary': prompt_space_context(), 'device_state': snapshot},
-                    config, durability='sync'), timeout=max(.1, event['deadline'] - time.time()))
+                with use_context(replace(context,
+                        training_graph_run_id=response_run_id('go2', event['event_id']))):
+                    state = await asyncio.wait_for(graph.ainvoke(
+                        {'pending_event': event, 'connected': go2.is_connected,
+                         'interrupted': not self.allows(context), 'pending_question': False,
+                         'space_summary': prompt_space_context(), 'device_state': snapshot},
+                        config, durability='sync'), timeout=max(.1, event['deadline'] - time.time()))
             except asyncio.TimeoutError:
                 state = {'event_decision': 'defer', 'decision_reason': 'event_expired'}
             from cloud.agents.common.training.responses.runtime import chosen_intent
@@ -452,6 +458,9 @@ class _ObservationTeachingListener:
                     prepared.update(response_policy_id=context.response_policy_id,
                                     response_policy_revision=context.response_policy_revision,
                                     response_entry_node=context.response_entry_node, trigger_event=occurrence)
+                observed_choice = (state.get('response_decision') or {}).get('observation_receipt')
+                if observed_choice is not None:
+                    prepared['response_observation_receipt'] = observed_choice
                 # The fresh event starts one whole behavior. Presence is no
                 # longer a continuing condition; takeover and device checks are.
                 run_id = response_run_id('go2', event['event_id'])

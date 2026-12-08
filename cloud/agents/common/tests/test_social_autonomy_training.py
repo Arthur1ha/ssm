@@ -1,6 +1,7 @@
 """A person/interaction task invokes Go2's native structured decision phase."""
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +10,7 @@ from cloud.agents.common.training.graph_definition_checks import behavior_graph 
 from cloud.agents.common.training.responses.runtime import prepare_response
 from cloud.agents.common.training.workflow import run_training_workflow
 from cloud.space.execution import ExecutionContext
+from langchain_core.messages import AIMessage, ToolMessage
 
 
 @pytest.mark.parametrize('choice', ['select', 'skip', 'insufficient_information'])
@@ -58,7 +60,7 @@ async def test_social_task_uses_agent_choice_even_with_one_action(
     # window; model imports and slow CI must not age this simulated occurrence.
     monkeypatch.setattr(time, 'time', lambda: now)
     event = {'id': event_id, 'values': values, 'event_id': 'fresh-social-event',
-             'ts': now, 'deadline': now + 60, 'goal_revision': 0}
+             'ts': now, 'deadline': now + 30, 'goal_revision': 1}
     response = prepare_response(event, [policy], records, catalog,
                                 {'state': state, 'state_fresh': True})
     assert response['matched'] and len(response['candidates']) == 1
@@ -69,8 +71,31 @@ async def test_social_task_uses_agent_choice_even_with_one_action(
     prepared = {'unit_id': 'go2', 'record': record, 'catalog': catalog,
                 'training_ref': record['teaching_id'], 'training_revision': record['revision'], **binding}
     context = ExecutionContext('social-event', 'admin', False, origin_kind='agent_autonomous',
-                               expires_at=int(now + 60), **binding)
-    inputs, actions = [], []
+                               expires_at=int(now + 60), goal_revision=1,
+                               trigger_mode_epoch=7, trigger_observation_id=event_id, **binding)
+    inputs, actions, observations = [], [], []
+    robot = SimpleNamespace(is_connected=True, _conn=object(), _odom_session_id='social-camera',
+                            state_snapshot=lambda: dict(state))
+    worker = SimpleNamespace(_enabled=True, _presence=True, _device_epoch=state['epoch'],
+        _frame_ts=now, _generation=7, _observation_generation=0,
+        _observation_id=event_id, _observation_values=lambda: dict(values))
+    monkeypatch.setattr('cloud.go2.connection.go2', robot)
+    monkeypatch.setattr('cloud.go2.training_events.person_teachings',
+                        SimpleNamespace(_workers=lambda: (worker,)))
+    visual_text = {'select': '人物面向镜头，抬起张开的手掌。',
+                   'skip': '人物坐在电脑前，头朝屏幕，手位于键盘附近。',
+                   'insufficient_information': '人物被遮挡，无法看清头部朝向或手部动作。'}[choice]
+
+    async def observe(name, params, *, context, **kwargs):
+        assert name == 'go2_observe' and context.session_id == 'social-event'
+        assert context.goal_revision == 1 and context.training_graph_run_id == 'social-autonomy'
+        assert params['question']
+        observations.append(params)
+        return {'result': 'ok', 'message': visual_text, 'observation': {
+            'frame_id': 42, 'captured_at': now, 'camera_session_id': robot._odom_session_id,
+            'device_epoch': state['epoch']}}
+
+    monkeypatch.setattr('cloud.go2.tools.executor.execute_tool', observe)
 
     class Model:
         def with_structured_output(self, schema, *, method):
@@ -79,13 +104,24 @@ async def test_social_task_uses_agent_choice_even_with_one_action(
 
         async def ainvoke(self, messages):
             inputs.append(messages)
-            facts = json.loads(messages[-1].content)
+            assert isinstance(messages[-1], ToolMessage)
+            assert isinstance(messages[-2], AIMessage)
+            call = messages[-2].tool_calls[0]
+            assert call['name'] == 'go2_observe' and call['id'] == messages[-1].tool_call_id
+            receipt = json.loads(messages[-1].content)
+            assert receipt['message'] == visual_text and receipt['observation']['frame_id'] == 42
+            facts = json.loads(messages[-3].content)
             assert facts['policy']['instructions'] == preference
             assert facts['event']['values'] == values
             assert facts['device']['body_state'] == 'standing'
             assert len(facts['candidates']) == 1
             assert facts['candidates'][0]['teaching_id'] == 'greet'
-            return {'choice': choice, 'teaching_id': 'greet' if choice == 'select' else None}
+            # The result depends on the actual observation supplied to the
+            # model, rather than a model-independent event/keyword shortcut.
+            observed = receipt['message']
+            answer = ('select' if '张开的手掌' in observed else
+                      'skip' if '键盘' in observed else 'insufficient_information')
+            return {'choice': answer, 'teaching_id': 'greet' if answer == 'select' else None}
 
     monkeypatch.setattr('cloud.go2.models.get_text_llm', lambda: Model())
 
@@ -102,10 +138,10 @@ async def test_social_task_uses_agent_choice_even_with_one_action(
 
     result = await run()
     assert result['result'] == 'ok' and result['behavior_graph_finished'], result
-    assert len(inputs) == 1
+    assert len(inputs) == len(observations) == 1
     assert [action for action, _ in actions] == (['Hello'] if choice == 'select' else [])
     if choice != 'select':
         assert result['choice'] == choice and result['skipped']
     replay = await run()
-    assert replay['replayed'] and len(inputs) == 1
+    assert replay['replayed'] and len(inputs) == len(observations) == 1
     assert len(actions) == (1 if choice == 'select' else 0)

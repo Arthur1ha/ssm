@@ -433,25 +433,29 @@ function timerMaterialsRequireConnectedTransition() {
   assert.equal(ui.saved.length+dangling.saved.length,0);assert.equal(ui.executed.length+dangling.executed.length,0);
 }
 
-function quickExistingBehavior() {
+function existingBehaviorReference() {
   const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
   const steps=['Hello','Dance1'].map(action=>B.stepFor(fixture.catalog.transitions.find(row=>row.action===action)));
   const child={teaching_id:'greeting',revision:3,name:'欢迎动作',desired_status:'enabled',definition:B.reusableDefinition(B.definitionFor(steps))};
-  const ui=workspace(fixture,{workspaceRequest:{request:1,kind:'new',reusable:true},workboardRoot:true,behaviorRecords:[child]});
-  emptyEvent(ui);
-  chooseShelf(ui,item=>item.kind==='behavior' && item.teaching_id===child.teaching_id);
+  const definition={steps:[],origins:['user_delegated','agent_autonomous'],graph:{entry:'start',terminals:['end'],
+    nodes:[{id:'start',field:'body_state',value:'standing'},{id:'end',field:'body_state',value:'standing'}],
+    transitions:[{id:'greet',source:'start',target:'end',steps:[],trigger:{event_id:'vision.person_presence',where:{detected:true}}}]}};
+  const ui=workspace(fixture,{record:{teaching_id:'parent',revision:1,name:'主白板',definition},workboardRoot:true,behaviorRecords:[child]});
+  assert.deepEqual(ui.all(node=>node.props.role==='tab').map(node=>node.props['data-capability-tab']),['states','events','actions']);
+  assert.equal(ui.all(node=>node.type===ui.context.BehaviorCapabilityCard && node.props.item.kind==='behavior').length,0);
+  const focused=ui.open('greet');
+  ui.click(ui.find(node=>node.type==='button' && node.props.children.includes('引用行为'),focused));ui.render();
+  const selector=ui.find(node=>node.props['aria-label']==='转换引用行为',ui.open('greet'));
+  selector.props.onChange({target:{value:child.teaching_id}});ui.render();
   const payload=ui.drafts.at(-1),edge=payload.definition.graph.transitions[0];
   assert.equal(payload.complete,true,payload.issues.join('；'));
   assert.equal(edge.behavior.teaching_id,child.teaching_id);
-  assert.equal(edge.behavior.completion,'finish');
+  assert.equal(edge.behavior.completion,'return');
   assert.equal(edge.steps.length,0,'A saved behavior is referenced, never copied into the parent');
-  assert.equal(edge.trigger.event_id,'vision.hand_gesture');
+  assert.equal(edge.trigger.event_id,'vision.person_presence');
   const restored=workspace(fixture,{record:{teaching_id:'parent',revision:1,name:'主白板',definition:payload.definition},behaviorRecords:[child],workboardRoot:true});
   assert.equal(restored.graph().edges[0].behavior.teaching_id,child.teaching_id);
   assert.equal(restored.drafts.at(-1).complete,true);
-  const blank=workspace(fixture,{workspaceRequest:{request:1,kind:'new',reusable:true},behaviorRecords:[child],workboardRoot:true});
-  chooseShelf(blank,item=>item.kind==='behavior');
-  assert.equal(blank.drafts.at(-1).complete,true,blank.drafts.at(-1).issues.join('；'));
   assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
 }
 
@@ -794,6 +798,6 @@ function editorPlacementKeepsLabelVisible() {
   await editableBase('lamp','BLINK');
   await baseBatchSaveKeepsConcurrentEdits();
   internalEvents();manualOnly();executionSettingsSurviveSwitching();decisionBranches('conditions');decisionBranches('agent');
-  independentResponseDecisions();whiteboardCompactSummaryKeepsOtherContexts();await pendingActionsStayLocal();decisionSelectionAndTriggerCollision();selfLoopEndMarkers();quickEventActions();timerMaterialsRequireConnectedTransition();quickExistingBehavior();
+  independentResponseDecisions();whiteboardCompactSummaryKeepsOtherContexts();await pendingActionsStayLocal();decisionSelectionAndTriggerCollision();selfLoopEndMarkers();quickEventActions();timerMaterialsRequireConnectedTransition();existingBehaviorReference();
   console.log('PASS: persisted base-control overlays and protected native source definitions; event/branch editing; empty-event action insertion; eight standing gestures; explicit drop targets; saved behavior references and reopening without execution.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -221,6 +221,9 @@ async def _training_preflight(command, params, context, *, reserve=False, dispat
     if not reserve and current_navigation_goal(context) is None:
         await invoke_blocking(service.load_runtime, card, context)
     async with go2._command_lock:
+        if reserve:
+            from cloud.go2.dispatch_guard import validate_semantic_dispatch
+            validate_semantic_dispatch(command, go2.state_snapshot(), context, params)
         with store.partition_lock('go2', space_id=context.space_id) as data:
             if context.trigger_ref and context.trigger_mode_epoch is not None:
                 from cloud.go2.training_events import person_teachings

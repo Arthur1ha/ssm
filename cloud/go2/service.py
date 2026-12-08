@@ -6,6 +6,7 @@ navigation and user handoff; it does not infer physical completion.
 import asyncio
 import logging
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 
 from cloud.go2.state import runtime_for
@@ -154,6 +155,11 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         if (current.get('control_mode') == 'remote' or current.get('pending_action')
                 or current.get('navigation_active') or current.get('velocity_requested')):
             return {'result': 'blocked', 'error': 'device_busy'}
+        from cloud.go2.dispatch_guard import validate_semantic_dispatch
+        try:
+            validate_semantic_dispatch(resolved['action'], current, trusted, resolved['params'])
+        except ValueError as exc:
+            return {'result': 'blocked', 'error': str(exc)}
         waking = resolved['action'] == 'LIFE' and resolved['params'].get('action') == 'wake'
         if current.get('activity_state') != 'active' and not waking:
             return {'result': 'blocked', 'error': 'device_resting'}
@@ -230,10 +236,27 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
     renewal = asyncio.create_task(heartbeat(), name='go2-teaching-lease')
     try:
         from cloud.go2.space_context import prompt_space_context
-        last_result = await run_training_workflow(
-            prepared, context, run_id=run_id, snapshot=go2.state_snapshot,
-            execute=execute, before_step=before_step, after_step=after_step, observe=observe,
-            refresh_observation=refresh_observation, decision_space=prompt_space_context)
+        scope = nullcontext()
+        observation_receipt = prepared.get('response_observation_receipt')
+        if observation_receipt is not None:
+            from cloud.go2.dispatch_guard import semantic_observation_scope
+            from cloud.agents.go2.workflows.response_observation import response_observation_current
+            occurrence = context.trigger_event or {}
+
+            def observation_current(trusted, snapshot):
+                return (isinstance(observation_receipt, dict)
+                    and observation_receipt.get('training_graph_run_id') == run_id
+                    and observation_receipt.get('session_id') == trusted.session_id
+                    and observation_receipt.get('goal_revision') == trusted.goal_revision
+                    and observation_receipt.get('event_id') == occurrence.get('event_id')
+                    and response_observation_current(observation_receipt, occurrence, snapshot))
+
+            scope = semantic_observation_scope(run_id, observation_current)
+        with scope:
+            last_result = await run_training_workflow(
+                prepared, context, run_id=run_id, snapshot=go2.state_snapshot,
+                execute=execute, before_step=before_step, after_step=after_step, observe=observe,
+                refresh_observation=refresh_observation, decision_space=prompt_space_context)
         return last_result
     except asyncio.CancelledError:
         last_result = {'result': 'unknown' if step_inflight else 'cancelled',

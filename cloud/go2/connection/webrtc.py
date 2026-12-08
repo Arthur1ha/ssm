@@ -575,6 +575,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
     async def _send_command(self, cmd: str, params: dict | None, *, dispatch_only=False):
         if not self.is_connected or not self._conn:
             raise RuntimeError("Go2 not connected")
+        from cloud.go2.dispatch_guard import validate_semantic_dispatch
+        validate_semantic_dispatch(cmd, self.state_snapshot(), params=params)
         next_state = self._validate_motion(cmd, params, dispatch_only=dispatch_only)
         if cmd == 'Move' and sum(abs((params or {}).get(axis, 0.)) > 1e-9
                                  for axis in ('x', 'y', 'z')) > 1:
@@ -607,12 +609,14 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             # The admitted first frame uses the same no-reply writer as every
             # subsequent navigation/joystick frame. Never wait for a Move RPC
             # before starting a stream, or leave an unbounded one-shot speed.
+            validate_semantic_dispatch(cmd, self.state_snapshot(), params=params, admit=True)
             self._write_velocity(*((params or {}).get(axis, 0.) for axis in ('x', 'y', 'z')),
                                  source='command', deadman_s=COMMAND_TTL_S)
             return None, None
         if (self._move_control_active or self._velocity_command_active) and cmd not in {'Move', 'BalanceStand'}:
             # Stop continuous velocity before starting another body action.
             self.stop_velocity()
+        validate_semantic_dispatch(cmd, self.state_snapshot(), params=params, admit=True)
         source = self.body_state
         source_confirmation = self.body_confirmation
         old_pending = self.pending_action

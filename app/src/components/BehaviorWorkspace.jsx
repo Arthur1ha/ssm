@@ -236,11 +236,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   },[baseControlEdits,baseControlsReady,catalog,graph.nodes,layoutRequest,baseViewChoices,pendingActions]);
   const saveEdge=teachingEdit?graph.edges.find(item=>item.definition && !item.readOnly)
     :edge?.dirty?baseEditorItem(edge):graph.edges.find(item=>item.base_source_transition_id && item.dirty);
-  const reusableBehaviors=behaviorRecords.filter(record=>record.teaching_id!==graph.behaviorIdentity?.teaching_id
-    && record.desired_status==='enabled' && record.definition?.reusable && B.callableEndpoints(record,catalog));
   const actionMaterials=[...capabilities.actions,...capabilities.skills];
-  const tabs = [{id:'states',label:'状态'},{id:'events',label:'事件'},{id:'actions',label:'动作'},
-    ...(graph.behaviorGraph?[{id:'behaviors',label:'已有行为'}]:[])];
+  const tabs = [{id:'states',label:'状态'},{id:'events',label:'事件'},{id:'actions',label:'动作'}];
   const uid = prefix => {
     let id;do{id=`${prefix}_${++idCounter.current}`;}
     while([...graphRef.current.nodes,...graphRef.current.edges,...graphRef.current.materials].some(item=>item.id===id));
@@ -830,33 +827,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         setExpandedEdge(item.id);
         setArmed(null);cancelConnection();return;
       }
-      if(material.kind==='behavior') {
-        if(!graphRef.current.behaviorGraph)throw new Error('请先打开任务编排或行为状态图。');
-        const record=reusableBehaviors.find(record=>record.teaching_id===material.teaching_id);
-        const endpoints=B.callableEndpoints(record,catalog),end=endpoints?.ends[0];
-        if(!end || !endpoints.ends.every(node=>node.field===end.field && node.value===end.value))throw new Error('这个行为有不同的完成状态，暂不能作为一个动作引用。');
-        const current=graphRef.current,existing=target?.edge?current.edges.find(edge=>edge.id===target.edge):null;
-        if(existing?.definition?.steps?.length)throw new Error('当前事件已有直接动作；请在执行内容中选择“引用行为”，或将行为放到画布空白处。');
-        const source=current.nodes.find(node=>node.id===(target?.node || existing?.source));
-        const start=source?endpoints.sources.find(node=>node.field===source.field && node.value===source.value):endpoints.sources[0];
-        if(!start)throw new Error('此行为不能从所选输入状态执行，请选择兼容的状态。');
-        const id=existing?.id || uid('edge');
-        changeGraph(previous=>{
-          const near=point || existing?.position || {x:120,y:230};
-          const from=source || endNodeFor(previous,start.field,start.value,{x:near.x-310,y:near.y});
-          const to=endNodeFor(previous,end.field,end.value,from);
-          const edge={...existing,id,source:from.id,target:to.id,completionTarget:to.id,via:[],name:record.name,
-            definition:existing?.definition || B.definitionFor([]),
-            behavior:{teaching_id:record.teaching_id,completion:from.id===to.id?'finish':'return'},
-            editing:true,base:false,dirty:true};
-          previous.edges=existing?previous.edges.map(row=>row.id===id?edge:row):[...previous.edges,edge];
-          previous.entry=previous.entry || from.id;
-          previous.terminals=(previous.terminals || []).filter(key=>key!==from.id);
-          if(from.id!==to.id && !previous.edges.some(row=>row.source===to.id) && !previous.terminals.includes(to.id))previous.terminals.push(to.id);
-          return previous;
-        });
-        setSelected(id);setExpandedEdge(id);setArmed(null);setError('');return;
-      } else if(material.kind==='state') {
+      if(material.kind==='state') {
         changeGraph(previous=>{const id=uid('state');if(previous.behaviorGraph && !previous.nodes.length)previous.entry=id;
           previous.nodes.push({...B.copy(material),id,x:point.x,y:point.y,loose:true});return previous;});
       } else if(target?.edge) {
@@ -952,12 +923,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       return;
     }
     if(material.manualOnly){applyMaterial(material);return;}
-    if(['action','skill','behavior'].includes(material.kind)){
+    if(['action','skill'].includes(material.kind)){
       if(editingEdge){applyMaterial(material,{edge:editingEdge.id});return;}
       if(selectedNode){applyMaterial(material,{node:selectedNode});return;}
-      if(material.kind==='behavior'){
-        applyMaterial(material,null,{x:(viewport.width/2-view.x)/view.scale-graphOrigin.x,y:(viewport.height/2-view.y)/view.scale-graphOrigin.y});return;
-      }
     }
     cancelConnection();setArmed(material);
     setNotice(material.kind==='state' ? '点击画布放置状态。' : '点击兼容的转换、状态或画布空白处放置组件。');
@@ -1834,11 +1802,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {type.id==='events'?B.eventGroups(B.eventOptions(capabilities,{internal:graph.behaviorGraph && !workboardRoot,includeStartSources:true}).eventCards).map(group=><div className="behavior-event-group" key={group.id} role="group" aria-label={group.label}>
             <span className="behavior-event-group__title">{group.label}</span>
             <div className="behavior-event-group__items">{group.items.map(item=>renderShelfCard(item,type.id))}</div>
-          </div>):type.id==='behaviors'?reusableBehaviors.map(record=><BehaviorCapabilityCard key={record.teaching_id}
-            item={{id:`behavior:${record.teaching_id}`,teaching_id:record.teaching_id,kind:'behavior',label:record.name,schema:{}}}
-            value={{params:{}}} disabled={!canEdit} onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>)
-            :(type.id==='actions'?actionMaterials:capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
-          {!(type.id==='behaviors'?reusableBehaviors:type.id==='actions'?actionMaterials:capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'暂无':'加载中…'}</span>}
+          </div>):(type.id==='actions'?actionMaterials:capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
+          {!(type.id==='actions'?actionMaterials:capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'暂无':'加载中…'}</span>}
         </div>)}
       </div>
     </section>}

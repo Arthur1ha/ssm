@@ -5,6 +5,7 @@ device lease; each fresh event resumes their original checkpoint.
 """
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -19,7 +20,7 @@ from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.effects import FileEffectLedger
 from cloud.agents.common.run_index import FileRunIndex
 from cloud.agents.common.runner import invoke_blocking
-from cloud.space.execution import ExecutionContext
+from cloud.space.execution import ExecutionContext, use_context
 
 
 class BehaviorState(TypedDict, total=False):
@@ -43,6 +44,7 @@ class BehaviorState(TypedDict, total=False):
     epoch: str | None
     wait_since: float
     decision: dict
+    observation_guard: dict | None
     frames: list[dict]
     root_reference: str
     root_revision: int
@@ -283,12 +285,29 @@ async def _choose_branch(state, configuration, candidates, event, snapshot, ledg
         # model-authored actions. Execution still resolves the original edge.
         choices = await _branch_choices(state, candidates)
         try:
-            answer = (await _select_branch(state['unit_id'], policy, choices, event, snapshot, space)
-                      if choices else insufficient('response_no_available_behavior'))
+            # Observation tools inherit the original actor, goal and run. The
+            # module default SYSTEM_CONTEXT must never authorize perception.
+            trusted = _decision_context(state, event)
+            with use_context(trusted):
+                if choices:
+                    deadlines = [value for value in ((event or {}).get('deadline'), trusted.expires_at)
+                                 if type(value) in (int, float) and math.isfinite(value) and value > 0]
+                    if deadlines and min(deadlines) <= time.time():
+                        answer = insufficient('response_context_expired')
+                    else:
+                        inference = _select_branch(state['unit_id'], policy, choices, event, snapshot, space)
+                        answer = (await asyncio.wait_for(inference, min(deadlines) - time.time())
+                                  if deadlines else await inference)
+                else:
+                    answer = insufficient('response_no_available_behavior')
             decision = ResponseDecision.model_validate({key: answer[key] for key in
                 ResponseDecision.model_fields if key in answer}).model_dump()
             if answer.get('decision_basis') is not None:
                 decision['decision_basis'] = deepcopy(answer['decision_basis'])
+            # This sidecar is supplied by the role's observation adapter only;
+            # ResponseDecision has no field through which the model can set it.
+            if isinstance(answer.get('observation_receipt'), dict):
+                decision['observation_receipt'] = deepcopy(answer['observation_receipt'])
             if decision['choice'] == 'select':
                 selected = next((choice for choice in choices
                                  if choice['teaching_id'] == decision['teaching_id']), None)
@@ -300,6 +319,63 @@ async def _choose_branch(state, configuration, candidates, event, snapshot, ledg
             decision = insufficient('response_judgment_unavailable')
     await invoke_blocking(ledger.mark_result, *identity, {'result': 'ok', 'decision': decision})
     return decision
+
+
+def _decision_context(state, event):
+    return replace(ExecutionContext(**state['context']),
+        training_graph_run_id=state['run_id'], training_ref=state['reference'],
+        training_revision=state['revision'], training_graph_event=event)
+
+
+def _decision_observation_current(state, decision, event, snapshot):
+    """Validate role-owned observation provenance against this exact choice.
+
+    An admitted event keeps its original age and ID. Only the original Go2
+    observation adapter may confirm that its source is still current; generic
+    decisions and receipts from another run cannot extend the admission.
+    """
+    receipt = (decision or {}).get('observation_receipt')
+    if not isinstance(receipt, dict) or not isinstance(event, dict):
+        return False
+    deadline = event.get('deadline')
+    expires = state['context'].get('expires_at', 0)
+    if (type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline <= time.time()
+            or expires and expires <= time.time()):
+        return False
+    expected = {'event_id': event.get('event_id'), 'deadline': deadline,
+        'training_graph_run_id': state['run_id'], 'training_ref': state['reference'],
+        'training_revision': state['revision'], 'session_id': state['context']['session_id'],
+        'goal_revision': state['context'].get('goal_revision', 0), 'device_epoch': state.get('epoch')}
+    if any(receipt.get(key) != value for key, value in expected.items()):
+        return False
+    try:
+        from cloud.agents.go2.workflows.response_observation import response_observation_current
+        with use_context(_decision_context(state, event)):
+            return response_observation_current(receipt, event, snapshot) is True
+    except Exception:
+        return False
+
+
+def _observation_guard(state, decision, event):
+    if not isinstance((decision or {}).get('observation_receipt'), dict):
+        return None
+    return {'receipt': deepcopy(decision['observation_receipt']), 'event': deepcopy(event),
+            'scope': {key: deepcopy(state[key]) for key in
+                      ('run_id', 'reference', 'revision', 'context', 'epoch')}}
+
+
+def _observation_guard_current(state, snapshot):
+    guard = state.get('observation_guard')
+    return (isinstance(guard, dict) and _decision_observation_current(
+        guard['scope'], {'observation_receipt': guard['receipt']}, guard['event'], snapshot))
+
+
+def _inherited_observation_current(state, event, snapshot):
+    guard = state.get('observation_guard')
+    return (isinstance(event, dict) and bool(state.get('frames'))
+        and state.get('entry_event_id') == event.get('event_id')
+        and isinstance(guard, dict) and guard['event'].get('event_id') == event.get('event_id')
+        and _observation_guard_current(state, snapshot))
 
 
 def _publish_branch(state, decision, event):
@@ -477,7 +553,8 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             return {'done': not bool(state.get('frames')), 'returning': bool(state.get('frames')),
                     'finishing': False, 'waiting': False, 'result': {'result': 'ok'}}
         event = state.get('event')
-        if event is not None and not _fresh(event):
+        if (event is not None and not _fresh(event)
+                and not await invoke_blocking(_inherited_observation_current, state, event, current)):
             return {'event': None, 'waiting': True, 'wait_since': time.time(),
                     'result': {'result': 'waiting', 'error': 'behavior_event_expired'}}
         try:
@@ -558,10 +635,16 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                 return {'done': True, 'waiting': False, 'decision': decision,
                         'result': {'result': 'ok', 'choice': decision['choice'],
                                    'skipped': True, 'reason': decision.get('reason', '')}}
-            if admitted.get('trigger') is not None and not _fresh(event):
+            observed = decision.get('observation_receipt') is not None
+            observation_current = (await invoke_blocking(
+                _decision_observation_current, state, decision, event, fresh_state) if observed else
+                await invoke_blocking(_inherited_observation_current, state, event, fresh_state))
+            if (observed and not observation_current or
+                    admitted.get('trigger') is not None and not _fresh(event) and not observation_current):
                 _publish_branch(state, decision, event)
                 return {'done': True, 'waiting': False, 'decision': decision,
-                        'result': {'result': 'blocked', 'error': 'behavior_event_expired'}}
+                        'result': {'result': 'blocked', 'error':
+                            'behavior_observation_expired' if observed else 'behavior_event_expired'}}
             try:
                 still_available = _matching(state, event, fresh_state,
                     automatic=admitted.get('trigger') is None)
@@ -575,8 +658,10 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             edge = next(row for row in matches if row['id'] == decision['teaching_id'])
         else:
             edge = matches[0]
+        guard = _observation_guard(state, decision, event) if (
+            decision or {}).get('observation_receipt') is not None else state.get('observation_guard')
         return {'transition_id': edge['id'], 'waiting': False,
-                'cause': event or state.get('cause'), 'decision': decision,
+                'cause': event or state.get('cause'), 'decision': decision, 'observation_guard': guard,
                 'returning': False, 'entry_event_id': None, 'result': {'result': 'executing'}}
 
     async def wait(state):
@@ -599,8 +684,8 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                         'waiting': False, 'returning': False, 'decision': None,
                         'entry_event_id': None,
                         'composite_exit': parent['transition_id']}
-            return {'event': event, 'entry_event_id': None, 'waiting': False}
-        return {'event': resumed, 'entry_event_id': None, 'waiting': False}
+            return {'event': event, 'entry_event_id': None, 'waiting': False, 'observation_guard': None}
+        return {'event': resumed, 'entry_event_id': None, 'waiting': False, 'observation_guard': None}
 
     async def run_edge(state):
         record = project_transition(state['prepared']['record'], state['transition_id'])
@@ -615,8 +700,29 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                                 for frame in state.get('frames', [])]).encode()).hexdigest()[:16]
         edge_run = run_id + (':frame:' + frame_key if state.get('frames') else '')
         edge_run += ':transition:' + str(state['visit']) + ':' + state['transition_id']
+        async def before_observed_step(resolved, trusted):
+            # Only admission of the selected action is bound to the observation;
+            # completed steps and uncertain physical receipts retain their IDs.
+            if (not trusted.response_action_started and not resolved.get('skip')
+                    and state.get('observation_guard') is not None):
+                current = await current_snapshot()
+                if (not await invoke_blocking(_current, state, current) or
+                        not await invoke_blocking(_observation_guard_current, state, current)):
+                    return {'result': 'blocked', 'error': 'behavior_observation_expired'}
+            if before_step is not None:
+                from cloud.agents.common.training.workflow import _call
+                return await _call(before_step, resolved, trusted)
+            return None
+
+        if state.get('observation_guard') is not None:
+            from cloud.go2.dispatch_guard import semantic_observation_scope
+            with semantic_observation_scope(run_id,
+                    lambda trusted, current: _observation_guard_current(state, current)):
+                return await ordered(edge_prepared, ctx, run_id=edge_run, snapshot=snapshot,
+                    execute=execute, before_step=before_observed_step, after_step=after_step,
+                    observe=observe, refresh_observation=refresh_observation, decision_space=decision_space)
         return await ordered(edge_prepared, ctx, run_id=edge_run, snapshot=snapshot,
-            execute=execute, before_step=before_step, after_step=after_step,
+            execute=execute, before_step=before_observed_step, after_step=after_step,
             observe=observe, refresh_observation=refresh_observation, decision_space=decision_space)
 
     async def transition(state):
@@ -629,7 +735,11 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         edge = next(row for row in state['prepared']['record']['definition']['graph']['transitions']
                     if row['id'] == state['transition_id'])
         finished = edge.get('completion') == 'finish'
+        dispatched = any((step.get('result') or {}).get('result') == 'ok'
+                         and not (step.get('result') or {}).get('skipped')
+                         for step in result.get('steps', []))
         return {'node': edge['target'], 'visit': state['visit'] + 1, 'event': None,
+                'observation_guard': None if dispatched else state.get('observation_guard'),
                 'finishing': finished,
                 'started': True, 'receipts': receipts, 'composite_exit': None, 'entry_event_id': None,
                 'result': {**result, **identity}}
@@ -657,6 +767,9 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             current = await current_snapshot()
             if not await invoke_blocking(_current, state, current):
                 raise ValueError('behavior_context_changed')
+            if (state.get('observation_guard') is not None
+                    and not await invoke_blocking(_observation_guard_current, state, current)):
+                raise ValueError('behavior_observation_expired')
             child = await invoke_blocking(bind)
             frames = list(state.get('frames', []))
             if len(frames) >= 16 or child['teaching_id'] in [state['reference'], *[f['reference'] for f in frames]]:
