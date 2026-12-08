@@ -153,6 +153,10 @@ async function editableBase(key,action) {
   assert.equal(edited.base_source_transition_id,base.controlTransition.id);
   assert.equal(edited.response_trigger.event_id,eventId);
   assert(edited.dirty && edited.editing);
+  const authoredSummary=ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,
+    ui.find(node=>node.props['data-behavior-edge']===base.id));
+  assert.equal(authoredSummary.props.eventLabel,ui.context.behaviorTransitionEventLabel(null,{trigger:edited.response_trigger},fixture.catalog),
+    'A configured observation retains its own trigger label instead of falling back to a manual request');
   assert.equal(controls.length,0);assert.equal(ui.executed.length,0);assert.equal(writes.length,0);
   assert.deepEqual(plain(fixture),declaration,'Editing the overlay preserves the source Card and catalog');
   focused=ui.open(base.id);
@@ -314,11 +318,34 @@ function manualOnly() {
   const ui=workspace(fixtures.dog);
   const base=ui.graph().edges.find(item=>item.controlTransition?.velocity_control);
   assert(base && !base.definition);
+  const compact=ui.find(node=>node.props['data-behavior-edge']===base.id);
+  const summary=ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,compact);
+  assert.equal(summary.props.showEvent,true,'Manual-only base controls retain the common event/action summary');
+  assert.equal(summary.props.eventLabel,'用户请求','A direct control describes its real manual trigger without inventing an automatic event');
   const focused=ui.open(base.id);
   const controls=ui.all(node=>node.type==='select' && node.props['data-field']==='event',focused);
   assert(!controls.length || controls.every(node=>node.props.disabled),
     'Continuous manual controls do not gain autonomous event authoring');
   assert(!ui.all(node=>node.props['aria-label']==='保存状态机').length);
+}
+
+async function baseControlTriggerLabels() {
+  const ui=workspace(fixtures.dog);
+  await ui.settleLayout();
+  const seen=new Set();
+  for(const edge of ui.graph().edges){
+    const compact=ui.find(node=>node.props['data-behavior-edge']===edge.id);
+    const summary=ui.find(node=>node.type===ui.context.BehaviorTransitionLabel,compact);
+    assert.equal(summary.props.showEvent,true,'Trainable and direct base controls use one event/action summary');
+    assert.equal(summary.props.eventLabel,'用户请求');
+    const control=edge.controlTransition;
+    seen.add(control.action==='LIFE'?control.params.action:control.action);
+  }
+  for(const action of ['Move','StopMove','start_explore','stop_explore','Hello','request_rest'])
+    assert(seen.has(action),'The uniformity check includes '+action);
+  for(const link of ui.graph().links)
+    assert.equal(ui.all(node=>node.props['data-behavior-edge']===link.id).length,0,
+      'Observation-only feedback stays a passive link without a fabricated action card');
 }
 
 function chooseShelf(ui,predicate) {
@@ -794,6 +821,7 @@ function editorPlacementKeepsLabelVisible() {
 
 (async()=>{
   editorPlacementKeepsLabelVisible();
+  await baseControlTriggerLabels();
   await editableBase('dog','Hello');
   await editableBase('lamp','BLINK');
   await baseBatchSaveKeepsConcurrentEdits();

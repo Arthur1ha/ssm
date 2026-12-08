@@ -140,7 +140,7 @@ def test_go2_card_has_state_machine():
     assert control['directions']['forward'] == {'vx': 1, 'vy': 0, 'vyaw': 0, 'max_speed': .5}
     assert control['directions']['turn_left'] == {'vx': 0, 'vy': 0, 'vyaw': 1, 'max_speed': .8}
     assert sm["views"]["standing"]["type"] == "robot_pose"
-    assert sm["views"]["greeting"]["pose"] == "greeting"
+    assert set(sm["views"]) == {"standing", "lying", "sitting", "moving"}
 
 
 def test_card_whitelist_uses_tool_registry_schema():
@@ -188,16 +188,16 @@ def test_go2_card_含_autonomy_modes_与_widgets():
     assert conn["visible"] is False
 
 
-def test_state_machine_has_action_states_not_executing():
-    """状态机含 4 个动作态、不含 executing，且 standing--Hello-->greeting 存在。"""
+def test_state_machine_keeps_gestures_as_actions_on_four_body_states():
+    """Native gesture execution does not create additional body states."""
     router_mod, _ = _load_card_with_stub()
     from cloud.go2.card import _go2_state_machine
     sm = next(region for region in _go2_state_machine()["regions"] if region["id"] == "body")
     names = set(sm["states"])
-    assert {"greeting", "stretching", "dancing1", "dancing2"} <= names
+    assert names == {"standing", "lying", "sitting", "moving"}
     assert "executing" not in names
     assert any(
-        t["src"] == "standing" and t["trigger"] == "Hello" and t["dst"] == "greeting"
+        t["src"] == "standing" and t["trigger"] == "Hello" and t["dst"] == "standing"
         for t in sm["transitions"]
     )
 

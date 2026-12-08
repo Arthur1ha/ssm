@@ -162,18 +162,21 @@ async def test_posture_timeout_cannot_release_pending_motion_from_height_alone()
     assert len(sent) == 1
 
 
-def test_uncorrelated_progress_never_completes_old_or_new_gestures():
-    robot = Go2Connection()
-    robot.is_connected = True
-    for state in ("greeting", "stretching", "dancing1", "dancing2", "jumping"):
-        robot.body_state = state
-        robot._on_state({"data": {"progress": 0.8}})
-        robot._on_state({"data": {"progress": 0}})
-        assert robot.body_state == state
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['Hello', 'Stretch', 'Dance1', 'Dance2', 'FrontJump'])
+async def test_uncorrelated_progress_never_completes_gestures(command):
+    robot, _ = robot_at()
+    await robot.send_command(command)
+    request_id = robot.pending_action['request_id']
+    assert robot.pending_action['execution_state'] == ACTIONS[command].execution_state
+    robot._on_state({"data": {"progress": 0.8}})
+    robot._on_state({"data": {"progress": 0}})
+    assert robot.body_state is None
+    assert robot.pending_action['request_id'] == request_id
 
 
 def test_catalog_contains_only_requested_public_expansion():
-    assert len(BODY_STATES) == 12
+    assert set(BODY_STATES) == {'standing', 'lying', 'sitting', 'moving'}
     assert set(SPORT_COMMANDS) == {"StandUp", "StandDown", "StopMove", "Hello", "Stretch",
                                    "Dance1", "Dance2", *(row[0] for row in NEW_ACTIONS)}
     assert not any(ACTIONS[row[0]].interruptible for row in NEW_ACTIONS)

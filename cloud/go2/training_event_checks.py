@@ -15,6 +15,16 @@ from cloud.go2 import training_events as events
 from cloud.go2.command_request_checks import device
 
 
+def inline_local_executor(_executor, callback, *args):
+    """Run this module's local I/O stubs without a default executor thread."""
+    future = asyncio.get_running_loop().create_future()
+    try:
+        future.set_result(callback(*args))
+    except BaseException as exc:
+        future.set_exception(exc)
+    return future
+
+
 def install_visual_observer(monkeypatch, robot, adapter):
     """Supply camera analysis at the real observer's read-only tool boundary."""
     from cloud.go2.tools import executor
@@ -42,7 +52,7 @@ def listener(monkeypatch, tmp_path):
         monkeypatch.setenv(variable, str(tmp_path / variable))
     f = person_greeting_fixture()
     snapshot = {'connected': True, 'epoch': 'test-connection', 'body_state': 'standing',
-                'body_telemetry_fresh': True, 'control_mode': 'normal', 'life_state': 'idle', 'activity_state': 'active'}
+                'body_telemetry_fresh': True, 'control_mode': 'normal', 'life_state': 'idle'}
     robot = SimpleNamespace(is_connected=True, _command_lock=asyncio.Lock(),
                             capture_perception_sample=MagicMock(return_value=None),
                             state_snapshot=lambda: dict(snapshot))
@@ -89,7 +99,10 @@ def frame(index, detected):
 
 
 @pytest.fixture
-def bound_listener(device, monkeypatch, tmp_path):
+async def bound_listener(device, monkeypatch, tmp_path):
+    loop = asyncio.get_running_loop()
+    # Async observation and physical receipt callbacks retain their waits.
+    monkeypatch.setattr(loop, 'run_in_executor', inline_local_executor)
     for variable in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_EFFECT_LEDGER_DIR',
                      'SSM_CHECKPOINT_DIR', 'SSM_RUN_INDEX_DIR'):
         monkeypatch.setenv(variable, str(tmp_path / variable))
@@ -417,6 +430,7 @@ async def test_missing_situation_judgment_does_not_execute(listener, monkeypatch
     monkeypatch.setattr(events, 'list_records', lambda *a, **k: f['records'])
     monkeypatch.setattr('cloud.agents.common.training.responses.service.list_policies', lambda *a, **k: f['policies'])
     monkeypatch.setattr(events, 'get_text_llm', lambda: None)
+    monkeypatch.setattr('cloud.go2.models.get_text_llm', lambda: None)
     adapter.on_vision_frame(frame(1, True))
     await flush(adapter)
     assert calls == []
@@ -722,6 +736,7 @@ async def test_owner_leaving_or_user_takeover_during_judgment_cannot_dispatch(bo
 async def test_inflight_identity_for_departed_face_is_discarded(monkeypatch):
     from cloud.go2.perception.identity import IdentitySkill
     from cloud.space.people.provider import FaceSearchResult, FaceCandidate
+    monkeypatch.setattr(asyncio.get_running_loop(), 'run_in_executor', inline_local_executor)
     entered, release = asyncio.Event(), asyncio.Event()
     async def search(_jpeg):
         entered.set()

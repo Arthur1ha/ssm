@@ -37,7 +37,7 @@ def test_connecting_epoch_and_initial_telemetry_do_not_guess_standing():
         robot._on_state({'data': {'body_height': .32, 'mode': 0, 'velocity': [0, 0, 0]}})
     state = robot.state_snapshot()
     assert state['epoch'] != first['epoch']
-    assert (state['connection_state'], state['activity_state'], state['life_state']) == ('online', 'active', 'idle')
+    assert (state['connection_state'], state['life_state']) == ('online', 'idle')
     assert state['body_state'] is None
     assert state['available_actions'] == ['StopMove']
 
@@ -68,7 +68,7 @@ def test_emergency_zero_preserves_stable_body_in_rest(body):
     robot.runtime.request_rest()
     robot.stop_velocity()
     assert robot.body_state == body
-    assert robot.state_snapshot()['activity_state'] == 'rest'
+    assert robot.state_snapshot()['life_state'] == 'rest'
     with pytest.raises(CommandBlocked):
         robot.move_velocity(.1, 0, 0)
 
@@ -172,6 +172,8 @@ async def test_rest_blocks_queued_autonomous_event_before_graph(monkeypatch):
 
 
 def graph_runtime(tmp_path, monkeypatch, model):
+    for variable in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_MEMORY_DIR', 'GO2_DATA_DIR'):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
     from cloud.agents.go2 import graph
     from cloud.agents.common.checkpoint import FileCheckpointSaver
     from cloud.agents.common.run_index import FileRunIndex
@@ -187,7 +189,7 @@ def graph_runtime(tmp_path, monkeypatch, model):
     monkeypatch.setattr(graph, 'get_store', lambda: view)
     monkeypatch.setattr(graph, 'get_text_llm', lambda: model)
     monkeypatch.setattr(graph, 'episode_memory', EpisodeMemory(tmp_path / 'episodes'))
-    monkeypatch.setattr(graph, 'recall_memory', lambda *_a, **_k: SimpleNamespace(fragments=[], text=''))
+    monkeypatch.setattr(graph, 'build_agent_context', lambda *_a, **_k: {})
     monkeypatch.setattr(graph, 'go2_messages', lambda *_a, **_k: [HumanMessage(content='请与我聊一会儿')])
     monkeypatch.setattr(graph, 'emit_agent_event', lambda *_a, **_k: None)
     monkeypatch.setattr('cloud.agents.go2.personality.profile.get_profile', lambda: {'prompt': 'Go2', 'revision': 1})
@@ -383,7 +385,7 @@ def test_exploration_permission_keeps_explore_between_tasks_and_changes_gate_rev
     stopped = robot.state_snapshot()
     assert stopped['revision'] > enabled['revision']
     assert stopped['life_state'] == 'idle'
-    assert 'stop_explore' not in stopped['available_life_actions']
+    assert 'stop_explore' in stopped['available_life_actions']  # Idempotent after goal handoff.
 
 
 @pytest.mark.asyncio
@@ -459,7 +461,7 @@ def test_exploration_never_reappears_after_disconnect_rest_or_wake():
     state.request_rest()
     assert state.exploration_enabled is False
     state.set_exploration(True, 'activity-owner')
-    assert state.snapshot()['life_state'] is None
+    assert state.snapshot()['life_state'] == 'rest'
     state.wake()
     assert state.snapshot()['life_state'] == 'idle'
     assert state.exploration_enabled is False
@@ -539,6 +541,28 @@ def test_repeated_stationary_telemetry_does_not_publish_new_fact_each_frame():
     assert robot.state_snapshot()['revision'] == before['revision']
 
 
+@pytest.mark.asyncio
+async def test_new_goal_revokes_paused_exploration_even_without_an_active_drive(monkeypatch):
+    import importlib
+    service = importlib.import_module('cloud.go2.service')
+    nav_module = importlib.import_module('cloud.go2.navigation.navigator')
+    robot = robot_at()
+    robot.runtime.commit('mode', autonomy_mode='free_explore')
+    robot.runtime.set_exploration(True, 'old-owner')
+    monkeypatch.setattr(service, 'go2', robot)
+    monkeypatch.setattr(service, 'drive', SimpleNamespace(owner_session_id=None, _task=None))
+    monkeypatch.setattr(service, 'control_lease', ControlLease())
+    monkeypatch.setattr(service, '_prepared_goal_revision', 0)
+    monkeypatch.setattr(service, '_goal_current', lambda _context: True)
+    monkeypatch.setattr(nav_module, 'navigator', SimpleNamespace(owner_session_id=None, _task=None))
+    context = ExecutionContext('new-owner', 'visitor', False, goal_revision=77)
+    result = await service.prepare_user_goal(context)
+    assert result == {'result': 'ok', 'physical_stop': 'not_required'}
+    assert robot.runtime.data['life_state'] == 'idle'
+    assert robot.runtime.data['autonomy_mode'] == 'manual'
+    assert not robot.runtime.exploration_enabled
+
+
 @pytest.mark.parametrize('fact', ['navigation_active', 'velocity_requested'])
 def test_idle_standing_cannot_rest_until_motion_cleanup_finishes(fact):
     robot = robot_at()
@@ -547,7 +571,7 @@ def test_idle_standing_cannot_rest_until_motion_cleanup_finishes(fact):
     busy = robot.state_snapshot()
     assert busy['revision'] > before['revision']
     assert busy['body_state'] == 'standing'
-    assert 'request_rest' not in busy['available_life_actions']
+    assert 'request_rest' in busy['available_life_actions']  # Request may initiate cleanup.
     with pytest.raises(ValueError, match='运动任务未结束'):
         robot.runtime.request_rest()
     robot.runtime.commit('cleanup_finished', **{fact: False})

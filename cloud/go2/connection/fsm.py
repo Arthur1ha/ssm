@@ -155,7 +155,7 @@ class Go2FSM:
                                           ('身体动作待确认' if self.pending_action else '当前身体姿态不允许此动作')
                                           for cmd in ACTIONS if cmd not in available}
             reasons = self.runtime.life_reasons()
-            for action in ('request_rest', 'start_explore'):
+            for action in ('start_explore',):
                 reasons[action] = reasons[action] or self.body_ready_reason()
             result['available_life_actions'] = [key for key, reason in reasons.items() if reason is None]
             result['life_blocked_reasons'] = reasons

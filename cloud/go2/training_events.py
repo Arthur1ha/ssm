@@ -830,7 +830,7 @@ class PersonTeachingListener(_ObservationTeachingListener):
             return False
         current = go2.state_snapshot()
         if (current.get('epoch') != self._device_epoch
-                or current.get('activity_state') == 'rest'
+                or current.get('life_state') == 'rest'
                 or current.get('control_mode') == 'remote'):
             return False
         runtime = runtime_for(go2)

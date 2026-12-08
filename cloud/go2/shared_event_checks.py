@@ -67,7 +67,7 @@ def shared_runtime(monkeypatch, tmp_path):
     from cloud.agents.go2.workflows import free_explore
     from cloud.space import user_goals
 
-    snapshot = {'epoch': 'target_epoch', 'connected': True, 'activity_state': 'active',
+    snapshot = {'epoch': 'target_epoch', 'connected': True,
                 'life_state': 'idle', 'body_state': 'standing', 'body_telemetry_fresh': True,
                 'control_mode': 'normal', 'autonomy_mode': 'manual'}
     robot = SimpleNamespace(is_connected=True, state_snapshot=lambda: deepcopy(snapshot),
@@ -105,7 +105,8 @@ def shared_runtime(monkeypatch, tmp_path):
 
     monkeypatch.setattr(checkpoint, 'FileCheckpointSaver', Saver)
     graph = SimpleNamespace(ainvoke=AsyncMock(return_value={
-        'event_decision': 'accept', 'selected_teaching_id': record['teaching_id']}))
+        'event_decision': 'accept', 'response_decision': {
+            'choice': 'select', 'teaching_id': record['teaching_id']}}))
     monkeypatch.setattr(free_explore, 'build_motivation_graph', lambda **_kwargs: graph)
     now = time.time()
     event = {'id': 'device.state_changed', 'event_id': 'lamp-on-event',
@@ -141,7 +142,7 @@ async def test_shared_event_uses_original_graph_and_exact_teaching_identity(shar
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('changes', [
-    {'control_mode': 'remote'}, {'activity_state': 'rest'}, {'pending_action': {'command': 'Sit'}},
+    {'control_mode': 'remote'}, {'life_state': 'rest'}, {'pending_action': {'command': 'Sit'}},
     {'navigation_active': True}, {'velocity_requested': True}, {'body_telemetry_fresh': False},
     {'life_state': 'play', 'life_task_id': 'someone_else', 'life_owner': 'another_session'},
 ])

@@ -74,7 +74,7 @@ function latestAvatarPresentation(events, unitId, activityId) {
 }
 function avatarStatePresentation(state, member = {}) {
   if (member.disconnected || member.stale) return {shape:'idle', expression:'neutral', behavior:'idle', label:''};
-  if (state.activity_state === 'rest' || state.life_state === 'rest') return {shape:'idle', expression:'relaxed', behavior:'rest', label:'休息中'};
+  if (state.life_state === 'rest') return {shape:'idle', expression:'relaxed', behavior:'rest', label:'休息中'};
   if (state.life_state === 'explore') return {shape:'idle', expression:'neutral', behavior:'explore', label:'探索中'};
   if (state.life_state === 'play') return {shape:'idle', expression:'neutral', behavior:'play', label:'互动中'};
   return {shape:'idle', expression:'neutral', behavior:'idle', label:''};

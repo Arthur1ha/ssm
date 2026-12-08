@@ -22,8 +22,8 @@ def test_action_copy_preview_and_deadline_follow_one_definition(monkeypatch):
     assert "测试问候(Hello)：等待本次关节反馈" in tool["description"]
     assert skill["params_schema"] == tool["parameters"]
     assert skill["params_schema"]["properties"]["cmd"]["x-enum-labels"]["Hello"] == "测试问候"
-    assert machine["views"]["greeting"]["label"] == "测试问候"
-    assert machine["views"]["greeting"]["pose"] == "test-pose"
+    assert "greeting" not in machine["views"]
+    assert actions.ACTIONS["Hello"].preview == "test-pose"
     assert next(edge for edge in machine["transitions"] if edge["trigger"] == "Hello")["label"] == "测试问候"
     assert "测试问候" in next(edge for edge in machine["transitions"] if edge["trigger"] == "Hello")["trigger_condition"]
     assert registry.get_tool_spec("go2_sport").timeout_s == 85

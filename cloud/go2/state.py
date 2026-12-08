@@ -62,24 +62,21 @@ STATE_REASON_LABELS = {
     "navigation_unavailable": "当前定位或地图不可用",
 }
 LIFE_ACTION_SPECS = {spec.action: spec for spec in (
-    LifeActionSpec("request_rest", "休息", "activity", ("active",), "rest",
+    LifeActionSpec("request_rest", "休息", "life", ("idle", "explore", "play"), "rest",
                    ("connected", "active", "no_life_task", "stable", "no_body_action", "no_motion", "not_remote")),
-    LifeActionSpec("wake", "唤醒", "activity", ("rest",), "active", ("connected",)),
+    LifeActionSpec("wake", "唤醒", "life", ("rest",), "idle", ("connected",)),
     LifeActionSpec("start_explore", "开启探索", "life", ("idle",), "explore",
-                   ("connected", "active", "stable", "standing", "no_body_action", "idle"), "admin"),
+                   ("connected", "active", "stable", "standing", "no_body_action", "no_motion", "not_remote", "idle"), "admin"),
     LifeActionSpec("stop_explore", "停止探索", "life", ("explore", "idle"), "idle",
-                   ("connected", "exploring")),
+                   ("connected", "active")),
 )}
 LIFE_ACTIONS = tuple(LIFE_ACTION_SPECS)
 LIFE_VIEWS = {
-    "activity": {
-        "active": {"label": "可活动", "description": "可以响应指令、执行动作和参与互动。", "type": "generic"},
-        "rest": {"label": "休息", "description": "保持连接与当前稳定姿态，暂停自主活动。", "type": "generic"},
-    },
     "life": {
         "idle": {"label": "待命", "description": "等待你的下一条指令，也会响应已启用的教导事件。", "type": "generic"},
         "play": {"label": "互动", "description": "正在执行当前的互动任务。", "type": "generic"},
         "explore": {"label": "探索", "description": "会观察周围环境，自主决定去哪里探索或何时停留。", "type": "generic"},
+        "rest": {"label": "休息", "description": "保持连接与当前稳定姿态，暂停工作；唤醒后回到待命。", "type": "generic"},
     },
 }
 LIFE_TASK_STATES = ("play", "explore")
@@ -98,6 +95,8 @@ def _life_transition_description(spec):
         return "收到唤醒指令。"
     if spec.action == "stop_explore":
         return "收到停止探索指令，探索动作已结束。"
+    if spec.action == "request_rest":
+        return "收到休息指令，结束当前任务并确认身体稳定、运动停止后进入休息。"
     guards = set(spec.guards)
     conditions = []
     if "standing" in guards:
@@ -158,7 +157,7 @@ class Go2State:
         self._local = threading.local()
         self._notify = notify
         self.data = dict(state_schema_version=2, epoch=uuid.uuid4().hex, revision=0,
-                         connected=False, connection_state='offline', activity_state=None,
+                         connected=False, connection_state='offline',
                          life_state=None, body_state=None, body_confirmation='unknown',
                          body_observed_at=None, last_confirmed_body=None, body_telemetry_fresh=False,
                          body_observation_source=None, pending_action=None, last_action=None,
@@ -209,7 +208,7 @@ class Go2State:
             changed_fields=changed_fields, trigger_event=cause,
             goal_revision=context.goal_revision, origin_kind=context.origin_kind)
         spec = LIFE_ACTION_SPECS.get(event)
-        field = {'activity': 'activity_state', 'life': 'life_state'}.get(spec.region) if spec else None
+        field = 'life_state' if spec else None
         if spec is not None and field in changed_fields and changes.get(field) == spec.target:
             # This commit is the actual declared LIFE action, not a guess from
             # whichever task happened most recently.
@@ -226,7 +225,6 @@ class Go2State:
                        pending_action=None, life_finish_requested=False,
                        body_observed_at=None, body_telemetry_fresh=False, navigation_active=False, velocity_requested=False, control_mode='normal', life_owner=None, life_task_id=None,
                        autonomy_mode='manual', exploration_enabled=False, exploration_owner=None,
-                       activity_state='active' if value == 'online' else None,
                        life_state='idle' if value == 'online' else None)
         if value == 'connecting':
             changes.update(epoch=uuid.uuid4().hex, revision=-1)
@@ -250,12 +248,12 @@ class Go2State:
     def active_reason(self):
         if self.data['connection_state'] != 'online':
             return 'Go2 未连接'
-        if self.data['activity_state'] == 'rest':
+        if self.data['life_state'] == 'rest':
             return '机器狗正在休息，请先唤醒'
         return None
 
     @synchronized
-    def life_reasons(self, *, navigation_busy=False):
+    def life_reasons(self, *, navigation_busy=False, require_settled=False):
         d = self.data
         active_reason = self.active_reason()
         stable = d['body_state'] in STABLE_BODY_STATES and d['body_confirmation'] in {'observed', 'previous_observation'}
@@ -270,7 +268,12 @@ class Go2State:
         }
         reasons = {}
         for action, spec in LIFE_ACTION_SPECS.items():
-            reason = next((LIFE_GUARDS[key] for key in spec.guards if not conditions[key]), None)
+            guards = spec.guards
+            if action == 'request_rest' and not require_settled:
+                # Admission requests cleanup; only the final commit requires
+                # quiet motion, a released task and confirmed stable posture.
+                guards = ('connected', 'active')
+            reason = next((LIFE_GUARDS[key] for key in guards if not conditions[key]), None)
             if not reason and d[spec.region + "_state"] not in spec.sources:
                 reason = "当前未休息" if action == "wake" else "当前行为不允许此请求"
             reasons[action] = reason
@@ -278,11 +281,11 @@ class Go2State:
 
     @synchronized
     def request_rest(self, *, navigation_busy=False):
-        reason = self.life_reasons(navigation_busy=navigation_busy)['request_rest']
+        reason = self.life_reasons(navigation_busy=navigation_busy, require_settled=True)['request_rest']
         if reason:
             raise ValueError(reason)
         self.commit('request_rest', exploration_enabled=False, exploration_owner=None,
-                    activity_state=LIFE_ACTION_SPECS['request_rest'].target, life_state=None,
+                    autonomy_mode='manual', life_state='rest',
                     life_owner=None, life_task_id=None)
 
     @synchronized
@@ -291,7 +294,7 @@ class Go2State:
         if reason:
             raise ValueError(reason)
         self.commit('wake', exploration_enabled=False, exploration_owner=None,
-                    activity_state=LIFE_ACTION_SPECS['wake'].target, life_state='idle', life_owner=None, life_task_id=None)
+                    autonomy_mode='manual', life_state='idle', life_owner=None, life_task_id=None)
 
     @synchronized
     def begin_life(self, state, owner, task_id):
@@ -314,9 +317,9 @@ class Go2State:
             # physical action. Its observation callback releases this task.
             self.commit('task_waiting_for_body', life_finish_requested=True)
             return False
-        active = self.data['activity_state'] == 'active'
+        active = not self.active_reason()
         exploring = active and self.exploration_enabled
-        self.commit('task_finished', life_state=('explore' if exploring else 'idle') if active else None,
+        self.commit('task_finished', life_state=('explore' if exploring else 'idle') if active else self.data['life_state'],
                     life_owner=self.data['exploration_owner'] if exploring else None,
                     life_task_id=None, life_finish_requested=False)
         return True

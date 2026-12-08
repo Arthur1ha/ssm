@@ -25,7 +25,7 @@ _DATA_PATH = Path(__file__).parent / "data" / "activity.json"
 _MAX_ACTIVITIES = 4
 _MAX_DETAIL_EVENTS = 100
 _KEY_EVENTS = {"started", "ended", "game_started", "game_closing", "game_ended", "device_joined", "device_left", "question"}
-_STATE_FIELDS = ("connection_state", "activity_state", "life_state", "body_state",
+_STATE_FIELDS = ("connection_state", "life_state", "body_state",
                  "body_confirmation", "body_telemetry_fresh", "autonomy_mode", "ism", "r", "g", "b", "brightness")
 
 

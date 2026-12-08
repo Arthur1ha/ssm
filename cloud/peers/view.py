@@ -10,7 +10,7 @@ from cloud.cards.registry import CardRegistry
 from cloud.space.registry import SpaceRegistry, card_device_id, get_space_registry
 from cloud.space.freshness import state_validity
 
-_STATE_FIELDS = ("connection_state", "activity_state", "life_state", "body_state",
+_STATE_FIELDS = ("connection_state", "life_state", "body_state",
            "body_confirmation", "control_mode", "autonomy_mode", "epoch", "revision",
            "state_schema_version", "ism", "connected", "battery_soc", "brightness")
 
@@ -23,7 +23,7 @@ def _state_summary(state: Any, now: float, *, online: bool | None = None) -> dic
         return summary
     for key in _STATE_FIELDS:
         value = state.get(key)
-        if ((key in state and value is None and key in {"activity_state", "life_state"})
+        if ((key in state and value is None and key == "life_state")
                 or isinstance(value, (str, bool, int)) or (isinstance(value, float) and math.isfinite(value))):
             summary[key] = value
     return summary

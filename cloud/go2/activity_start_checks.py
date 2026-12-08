@@ -290,7 +290,7 @@ async def test_game_completion_cannot_restore_revoked_exploration(
     elif changed == 'manual':
         runtime.commit('manual', autonomy_mode='manual')
     elif changed == 'rest':
-        runtime.commit('rest', activity_state='rest', exploration_enabled=False)
+        runtime.commit('rest', life_state='rest', exploration_enabled=False)
     await drive._advance_task(goal, stage='finish', result=receipt)
     assert not drive._events
     drive._do_explore.assert_not_awaited()

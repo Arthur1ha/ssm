@@ -124,7 +124,7 @@ async def test_unavailable_source_never_sends_preparation(robot, condition):
     if condition == 'unknown':
         robot.runtime.body(None, confirmation='unknown')
     elif condition == 'rest':
-        robot.runtime.commit('test_rest', activity_state='rest')
+        robot.runtime.commit('test_rest', life_state='rest')
     else:
         executor = importlib.import_module('cloud.go2.tools.executor')
         executor.control_lease.acquire(ExecutionContext('someone-else', 'visitor', False))

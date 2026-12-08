@@ -231,23 +231,23 @@ def test_life_state_uses_only_the_exact_commit_cause_and_changed_fields():
     from cloud.agents.common.training.events import training_event_scope
     from cloud.space.execution import ExecutionContext, use_context
     runtime = Go2State()
-    runtime.commit('baseline', connection_state='online', activity_state='rest')
+    runtime.commit('baseline', connection_state='online', life_state='rest')
     before = {**runtime.snapshot(), 'ts': 100}
     cause = {'id': 'device.state_changed', 'event_id': 'lamp-event', 'ts': 100,
              'deadline': 105, 'source_unit_id': 'lamp', 'values': {'state_field': 'ism', 'value': 'ON'}}
     with use_context(ExecutionContext('automatic', 'visitor', False, origin_kind='agent_autonomous', goal_revision=7)):
         with training_event_scope(cause, unit_id='go2', action='LIFE', params={'action': 'wake'}):
-            runtime.commit('wake', activity_state='active')
+            runtime.commit('wake', life_state='idle')
     after = {**runtime.snapshot(), 'ts': 100}
     source = {'unit_id': 'go2', 'skills': [], 'state_machine': {'regions': [
-        {'state_field': 'activity_state', 'states': ['active', 'rest'], 'transitions': []}]}}
+        {'state_field': 'life_state', 'states': ['idle', 'rest'], 'transitions': []}]}}
     event = extract_snapshot_events(delta(before, after, source), now=100)[0]
     assert event['parent_event_id'] == 'lamp-event'
     assert event['goal_revision'] == 7
     assert event['causal_chain'] == [{'unit_id': 'go2', 'action': 'LIFE', 'params': {'action': 'wake'}}]
     # A later commit cannot attribute an unrelated field change to old cause.
     unrelated = deepcopy(after)
-    unrelated['last_transition']['changed_fields'] = ['life_state']
+    unrelated['last_transition']['changed_fields'] = ['body_state']
     assert extract_snapshot_events(delta(before, unrelated, source), now=100)[0]['causal_chain'] == []
     unrelated['last_transition'] = {**after['last_transition'], 'revision': after['revision'] - 1}
     assert extract_snapshot_events(delta(before, unrelated, source), now=100)[0]['causal_chain'] == []
@@ -283,13 +283,13 @@ def test_direct_life_action_seeds_its_exact_effect():
     from cloud.go2.state import Go2State
     from cloud.space.execution import ExecutionContext, use_context
     runtime = Go2State()
-    runtime.commit('baseline', activity_state='rest')
+    runtime.commit('baseline', life_state='rest')
     before = {**runtime.snapshot(), 'ts': 100}
     with use_context(ExecutionContext('user', 'visitor', False, goal_revision=7)):
-        runtime.commit('wake', activity_state='active')
+        runtime.commit('wake', life_state='idle')
     after = {**runtime.snapshot(), 'ts': 100}
     source = {'unit_id': 'go2', 'skills': [], 'state_machine': {'regions': [
-        {'state_field': 'activity_state', 'states': ['active', 'rest'], 'transitions': []}]}}
+        {'state_field': 'life_state', 'states': ['idle', 'rest'], 'transitions': []}]}}
     event = extract_snapshot_events(delta(before, after, source), now=100)[0]
     assert event['goal_revision'] == 7
     assert event['causal_chain'] == [{'unit_id': 'go2', 'action': 'LIFE', 'params': {'action': 'wake'}}]

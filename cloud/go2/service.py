@@ -161,7 +161,7 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
         except ValueError as exc:
             return {'result': 'blocked', 'error': str(exc)}
         waking = resolved['action'] == 'LIFE' and resolved['params'].get('action') == 'wake'
-        if current.get('activity_state') != 'active' and not waking:
+        if current.get('life_state') in {None, 'rest'} and not waking:
             return {'result': 'blocked', 'error': 'device_resting'}
         if availability is not None and not availability(trusted):
             reason = prepared.get('availability_reason')
@@ -504,7 +504,7 @@ def _configure_vision_consumers(mode: str, owner_session_id: str = "system", con
     if identity_skill.enabled:
         _active_identity_cb = _on_identity_vision_frame
         vision_loop.add_callback(_active_identity_cb)
-    if mode == "free_explore" and (runtime is None or runtime.data['activity_state'] == 'active'):
+    if mode == "free_explore" and (runtime is None or not runtime.active_reason()):
         _active_drive_cb = drive.on_vision_frame
         vision_loop.add_callback(_active_drive_cb)
         drive.start(owner_session_id=owner_session_id, context=context,
@@ -573,6 +573,9 @@ async def _settle_owned_motion(context: ExecutionContext, *, owner: str | None =
                   or bool(runtime and runtime.data.get('control_mode') == 'remote'))
         if not lease and not tasks and not moving and not getattr(drive, 'owner_session_id', None):
             if supersede:
+                if runtime is not None:
+                    runtime.set_exploration(False)
+                    runtime.commit('user_goal_intervention', autonomy_mode='manual')
                 _prepared_goal_revision = context.goal_revision
             return {'result': 'ok', 'physical_stop': 'not_required'}
         if lease is None:
@@ -693,12 +696,12 @@ async def _perform_life_control(action: str, context: ExecutionContext):
     if not go2.is_connected:
         raise ValueError('Go2 未连接')
     runtime = go2.runtime
-    # Validate without preempting tasks or leases: a busy rest never stops work.
+    # Authorize the requested transition before cleanup or control takeover.
     if action == 'start_explore' and (context.actor != 'admin' or not context.persist):
         return {'result': 'rejected', 'error': 'admin_only_tool_denied'}
     reason = runtime.life_reasons(navigation_busy=(navigator.mode.value != 'idle' or
              (isinstance(getattr(navigator, '_task', None), asyncio.Task) and not navigator._task.done())))[action]
-    if action in {'request_rest', 'start_explore'}:
+    if action == 'start_explore':
         reason = reason or go2.body_ready_reason()
     if reason:
         raise ValueError(reason)
@@ -710,6 +713,15 @@ async def _perform_life_control(action: str, context: ExecutionContext):
         snapshot, navigation_reason = navigator._snapshot()
         if snapshot is None:
             raise ValueError(navigation_reason or 'navigation_unavailable')
+    if action in {'request_rest', 'stop_explore'}:
+        await prepare_user_interaction(context)
+        if action == 'request_rest':
+            reason = runtime.life_reasons(require_settled=True,
+                navigation_busy=(navigator.mode.value != 'idle' or
+                    (isinstance(getattr(navigator, '_task', None), asyncio.Task)
+                     and not navigator._task.done())))['request_rest'] or go2.body_ready_reason()
+            if reason:
+                raise ValueError(reason)
     if context.origin_kind == 'user_delegated':
         person_teachings.interrupt()
     acquired = control_lease.acquire(context)
@@ -728,7 +740,6 @@ async def _perform_life_control(action: str, context: ExecutionContext):
         owner = runtime.data['life_owner'] or drive.owner_session_id
         if owner not in (None, context.session_id) and context.actor != 'admin':
             raise ValueError('exploration_owned_by_another_session')
-        await prepare_user_interaction(context)
         _activity_mode_owner = None
         _configure_vision_consumers('manual')
         runtime.exploration_enabled = False

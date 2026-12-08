@@ -116,7 +116,7 @@ def game_invitation_block_reason(activity_id: str | None, sender: str, target: s
         return "go2_navigation_active"
     if state.get("velocity_requested") is not False or state.get("body_state") == "moving":
         return "go2_not_stopped"
-    if state.get("activity_state") != "active":
+    if state.get("life_state") == "rest":
         return "go2_inactive"
     if drive.user_interrupt:
         return "go2_interrupted"

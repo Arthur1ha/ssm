@@ -13,7 +13,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from cloud.peers.games import rps_siege
-from cloud.peers.games.rps_decisions import Go2Identification, LampSetup, PerformanceDecision
+from cloud.peers.games.rps_decisions import Go2Identification, Go2Mapping, LampSetup, PerformanceDecision
 from cloud.peers.messaging import AgentMessenger
 from cloud.space.execution import ExecutionContext
 
@@ -22,6 +22,15 @@ class _MemorySaver(InMemorySaver):
     @asynccontextmanager
     async def async_run_lock(self, _thread_id):
         yield
+
+
+def test_gesture_game_mapping_remains_available_with_four_body_states():
+    from cloud.go2.actions import BODY_STATES
+
+    assert set(BODY_STATES) == {"standing", "lying", "sitting", "moving"}
+    mapping = Go2Mapping(rock="Hello", scissors="Dance1", paper="FingerHeart")
+    assert mapping.model_dump() == {"rock": "Hello", "scissors": "Dance1", "paper": "FingerHeart"}
+    assert PerformanceDecision(command="Dance2").command == "Dance2"
 
 
 @pytest.mark.parametrize("accepted", [True, False])

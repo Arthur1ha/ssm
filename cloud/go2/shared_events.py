@@ -75,7 +75,7 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
                 or current.get('control_mode') == 'remote'
                 or current.get('pending_action') or current.get('navigation_active')
                 or current.get('velocity_requested')
-                or current.get('activity_state') != 'active'
+                or current.get('life_state') in {None, 'rest'}
                 or getattr(drive, '_user_handoff_in_progress', False)
                 or getattr(drive, '_pending_question_id', None)
                 or training_behavior_busy(trusted)

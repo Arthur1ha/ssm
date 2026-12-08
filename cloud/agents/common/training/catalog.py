@@ -69,7 +69,8 @@ def _build_catalog(card: dict) -> dict:
                 'destination_label': (region.get('views', {}).get(edge['dst']) or {}).get('label', edge['dst']),
                 'trigger': edge['trigger'], 'state_field': region['state_field'],
                 'completion_state': completion_state,
-                'goal_eligible': ((edge.get('completion') == 'joint_posture' and not completions)
+                'goal_eligible': ((edge.get('completion') == 'joint_posture' and not completions
+                                   and edge['src'] != completion_state)
                                   or (action == 'LIFE' and edge['src'] != edge['dst'])),
                 'parent': ({'state_field': region_fields.get(region['parent']['region']),
                             'state': region['parent']['state']} if region.get('parent') else None),

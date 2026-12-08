@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from inspect import isawaitable
 import json
 import threading
 import time
@@ -229,6 +230,8 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(teac
 
     async def runner(run, **kwargs):
         messages = kwargs['build_messages'](run)
+        if isawaitable(messages):
+            messages = await messages
         assert any('"trigger_event"' in str(row.content) and incoming['message_id'] in str(row.content)
                    for row in messages)
         assert kwargs['initial_tool'] == ('select_event_response', {})
@@ -259,10 +262,9 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(teac
         monkeypatch.setattr(dog_graph, '_view', view)
         monkeypatch.setattr(dog_graph, 'go2', SimpleNamespace(is_connected=True,
             state_snapshot=lambda: {'body_state': 'standing', 'body_telemetry_fresh': True,
-                                    'activity_state': 'active'}))
+                                    'life_state': 'idle'}))
         monkeypatch.setattr('cloud.go2.space_context.prompt_space_context', lambda: '{}')
         monkeypatch.setattr(dog_graph, 'go2_messages', base_messages)
-        monkeypatch.setattr(dog_graph, 'recall_memory', lambda *_args, **_kwargs: SimpleNamespace(text='', fragments=[]))
         monkeypatch.setattr(dog_graph, 'get_text_llm', lambda: object())
         monkeypatch.setattr(dog_graph, 'run_role_graph', runner)
         monkeypatch.setattr('cloud.go2.service.run_training_behavior', workflow)

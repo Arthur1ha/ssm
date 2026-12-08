@@ -237,7 +237,7 @@ def test_card_capabilities_and_topology_derive_from_same_catalog():
         action = ACTIONS[command]
         transition = next(t for t in graph["transitions"] if t["trigger"] == command)
         assert transition["src"] == action.source_states[0]
-        assert transition["dst"] == (action.execution_state or action.expected_state)
+        assert transition["dst"] == (action.execution_state if action.execution_state in BODY_STATES else action.expected_state)
         assert transition["label"] == action.label
         assert transition["dst"] in graph["views"]
     # No static edge promises that an unverified acrobatic action can be stopped

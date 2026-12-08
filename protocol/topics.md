@@ -24,10 +24,10 @@
 | 灯 | `{unit_id,ism,r,g,b,brightness,last_on,ts}`；`ism=OFF|ON|BLINKING`；OFF 输出全零，BLINKING 另带 `count`，RGB 为闪烁配置；`last_on` 为设备保存的有效常亮配置 |
 | Go2 | `{unit_id:"go2",state_schema_version:2,epoch,revision,ts,...}`；与 `/api/go2/connection` 及其 SSE 使用同一快照 |
 | Go2 连接 | `connected/connection_state` 表示 WebRTC 控制连接；MQTT status 只表示服务在线 |
-| Go2 活动 | `activity_state=active|rest|null`、`life_state=idle|play|explore|null`；休息/离线不激活生活区域 |
+| Go2 行为 | `life_state=rest|idle|play|explore|null`，对应休息、待命、互动、探索；连接不可用时为 `null` |
 | Go2 身体 | `body_state` 为 Card 声明的真实状态或 `null`；`body_confirmation` 表示确认情况；`body_telemetry_fresh` 表示当前连接的反馈有效性 |
 | Go2 控制 | `control_mode=normal|remote`、`autonomy_mode=manual|free_explore`、`moving` 分别表示控制配置、自主配置与真实运动 |
-| Go2 执行 | `pending_action/last_action/available_actions/blocked_actions` 及生活区域门禁；可带 `life_owner/life_task_id/exploration_enabled/exploration_owner` |
+| Go2 执行 | `pending_action/last_action/available_actions/blocked_actions` 及行为区域门禁；可带 `life_owner/life_task_id/exploration_enabled/exploration_owner`；挥手、跳舞等执行过程由动作记录表示，不增加身体状态 |
 | 灯云端投影 | API/SSE 另附 `autonomy_mode=manual|reactive`、`control_state=manual|ready|holding`、`control_hold_until` 和严格递增的 `control_ts` |
 
 1. 同 epoch 按 revision 合并；等版本仅内容一致的实时心跳可刷新接收时间。新 epoch 可从小版本开始，已退役 epoch 的迟到事件拒绝。`ts` 不替代版本顺序。

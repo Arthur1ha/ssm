@@ -28,4 +28,4 @@ def person_greeting_fixture():
     return {'catalog': catalog, 'records': [record], 'policies': [policy],
             'event': {'id': 'vision.person_presence', 'event_id': 'frame:1', 'ts': 100,
                       'deadline': 105, 'values': {'detected': True}},
-            'facts': {'state_fresh': True, 'state': {'body_state': 'standing', 'activity_state': 'active'}}}
+            'facts': {'state_fresh': True, 'state': {'body_state': 'standing', 'life_state': 'idle'}}}

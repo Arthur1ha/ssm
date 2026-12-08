@@ -928,7 +928,6 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
   },[]);
   const desktopMedia=isGo2 && desktop;
   const primary=primaryStateRegion(sm);
-  const regions=stateMachineRegions(sm);
   const ordered=widgets.map((widget,index)=>({...widget,_index:index}))
     .sort((a,b)=>(a.order ?? a._index)-(b.order ?? b._index));
   const media=ordered.filter(widget=>widget.visible!==false && ['video','map'].includes(widget.type));
@@ -939,24 +938,11 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
     liveState[widget.state_field || primary?.state_field] || current,[{...widget,
       _disabled:offline || stale || busy || !!(sm?.freshness_field && liveState[sm.freshness_field]===false)}],
     report,actor,liveState,widget.state_field || primary?.state_field,sm?.connection_field || '',ready);
-  const topology=stateBoardTopology(sm,liveState);
-  const modeRegions=regions.filter(region=>(region.transitions || []).some(edge=>edge.action==='LIFE'));
-  const modeRegionIds=new Set(modeRegions.map(region=>region.id));
-  const modeNodes=topology.nodes.filter(node=>modeRegionIds.has(node.region.id)).sort((a,b)=>{
-    const childA=modeRegionIds.has(a.region.parent?.region) ? 0 : 1;
-    const childB=modeRegionIds.has(b.region.parent?.region) ? 0 : 1;
-    return childA-childB;
-  });
-  const modeEdges=topology.edges.filter(edge=>modeRegionIds.has(edge.region.id)).map(edge=>({...edge,
-    reason:!edge.transition.action ? '' : edge.active
-      ? stateActionReason(sm,edge.region,edge.transition,liveState,{offline,stale,busy,actor})
-      : '当前状态不可切换'}));
-  const selectedMode=modeNodes.find(node=>node.current);
   const postureFresh=!offline && !stale && (!sm?.freshness_field || liveState[sm.freshness_field]!==false);
   const posture=postureFresh && primary && liveState[primary.state_field]!=null
     ? stateRegionLabel(primary,liveState) : '待确认';
   return <section className={`device-overview${media.length ? '' : ' device-overview--without-media'}`}
-    aria-label={desktopMedia ? '设备实况' : '设备实况与运行模式'}>
+    aria-label="设备实况">
     {media.length>0 && <section className="device-overview__media" aria-label="视频与地图">
       {!desktopMedia && <div className="device-overview__media-tabs" role="tablist" aria-label="选择视频或地图"
         onKeyDown={event=>{
@@ -986,29 +972,14 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
         </div>)}
       </div>
     </section>}
-    {!desktopMedia && <section className="device-overview__operation" aria-label={isGo2 ? '运行模式' : '设备实况'}>
+    {!isGo2 && <section className="device-overview__operation" aria-label="设备实况">
       <div className="device-overview__heading">
-        <span>{isGo2 ? '运行模式' : '设备实况'}</span>
+        <span>设备实况</span>
         <span className="device-overview__posture">{primary?.label || '状态'}：{posture}</span>
       </div>
-      {modeNodes.length>0 && <>
-        <div className="device-overview__mode-options" role="group" aria-label="运行模式">
-          {modeNodes.map(node=>{
-            const control=stateNodeControl(node,modeEdges);
-            const transition=control.transition;
-            const reason=transition ? '' : node.current ? node.view?.description || ''
-              : control.choices.find(edge=>edge.reason)?.reason || node.view?.description || control.reason;
-            return <button key={node.id} type="button" aria-pressed={node.current && !offline && !stale}
-              disabled={!transition || offline || stale || busy} title={reason || node.view?.description}
-              onClick={()=>{if(transition)onTransition(transition);}}>{node.label}</button>;
-          })}
-        </div>
-        <p className="device-overview__mode-description">{!offline && !stale
-          ? selectedMode?.view?.description || '等待设备同步运行模式' : '等待连接与最新设备状态'}</p>
-      </>}
       {execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
     </section>}
-    {desktopMedia && execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
+    {isGo2 && execution && <p className="device-overview__execution" role="status" aria-live="polite">{execution}</p>}
     {ordered.filter(widget=>widget.visible===false && (!widget.states?.length
       || widget.states.includes(liveState[widget.state_field || primary?.state_field] || current)))
       .map(widget=><React.Fragment key={`background:${widget._index}`}>{renderWidget(widget)}</React.Fragment>)}

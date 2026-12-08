@@ -1156,18 +1156,14 @@ async def go2_autonomy_set(req: AutonomyRequest, context: ExecutionContext = Dep
         from cloud.peers.gateway import cancel_pending
         cancel_pending(initiator_unit_id="go2", origin_kind="agent_autonomous",
                        reason="mode_changed")
-    if req.mode == get_autonomy_mode():
-        clear_activity_mode_owner()
-        return {"ok": True, "mode": get_autonomy_mode()}
-
-    if req.mode == "manual":
-        logging.info("[Go2] 自主模式 → 待命")
-    else:  # free_explore
-        logging.info("[Go2] 自主模式 → 自由探索")
-
     clear_activity_mode_owner()
-    _configure_vision_consumers(req.mode, owner_session_id=context.session_id, context=context)
-    return {"ok": True, "mode": get_autonomy_mode()}
+    if req.mode == 'manual' and go2.runtime.data['life_state'] == 'rest':
+        # Changing autonomy never wakes a resting robot.
+        _configure_vision_consumers('manual')
+        return {"ok": True, "mode": get_autonomy_mode()}
+    result = await perform_life_control(
+        'start_explore' if req.mode == 'free_explore' else 'stop_explore', context)
+    return {"ok": result.get('result') == 'ok', "mode": get_autonomy_mode(), **result}
 
 
 # ── 身份端点 ──────────────────────────────────────────────────────

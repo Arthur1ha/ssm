@@ -988,8 +988,9 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
     if normalized == "set_mode":
         if session["actor"] != "admin":
             raise HTTPException(status_code=403, detail="only an administrator may change autonomy mode")
-        if params.get("axis") != "autonomy" or not params.get("value"):
-            raise HTTPException(status_code=400, detail="set_mode requires axis=autonomy and value")
+        if params.get("axis") != "autonomy" or params.get("value") not in ("manual", "free_explore"):
+            raise HTTPException(status_code=400, detail="set_mode requires axis=autonomy and value=manual|free_explore")
+        session = await begin_user_goal(session, request_id or "mode_" + uuid.uuid4().hex)
         return await _internal_request("/api/go2/autonomy", "PUT", session, {"mode": params["value"]})
     if normalized in {"chat", "run_behavior"}:
         from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S

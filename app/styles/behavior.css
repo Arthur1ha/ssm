@@ -159,6 +159,7 @@
 .behavior-state__label { min-width: 0; color: inherit; font-size: 16px; font-weight: 600; line-height: 1.3; }
 .behavior-state.is-live { border-color: #5b9cca; background: #193d5b; color: #c3e6ff; }
 .behavior-state.is-live .behavior-state__glyph { color: #8bbce0; }
+.behavior-board__region-label { position: absolute; color: #8993a3; font-size: 13px; line-height: 20px; white-space: nowrap; pointer-events: none; user-select: none; }
 .behavior-state.is-selected { outline: 2px solid #c1a5ef; outline-offset: 3px; }
 .behavior-state__live, .behavior-state__preview, .behavior-state__footer { display: none; }
 .behavior-state__menu { position: absolute; right: 0; top: -25px; min-width: 24px; min-height: 22px; padding: 0; border: 0; background: transparent; color: inherit; font-size: 20px !important; line-height: 1; }

@@ -53,7 +53,7 @@ def taught_move(movement, monkeypatch, tmp_path):
     robot._command_lock = asyncio.Lock()
     robot._validate_velocity = lambda **_kwargs: None
     robot.state_snapshot = lambda: {'body_state': robot.body_state,
-        'body_telemetry_fresh': True, 'connected': True, 'activity_state': 'active'}
+        'body_telemetry_fresh': True, 'connected': True, 'life_state': 'idle'}
 
     async def send(command, params=None):
         if command == 'Move':

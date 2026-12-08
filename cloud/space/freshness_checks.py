@@ -10,6 +10,27 @@ from cloud.space.context import _summarize
 from cloud.space.decisions import decision_evidence
 
 
+def test_go2_behavior_and_body_are_projected_without_retired_activity_state(monkeypatch):
+    from types import SimpleNamespace
+    from cloud.space.activity import _state_at_event
+
+    now = 1793776280.0
+    state = {"connected": True, "connection_state": "online", "life_state": "rest",
+             "body_state": "lying", "activity_state": "active", "_received_at": now}
+    monkeypatch.setattr("cloud.cards.registry.get_registry",
+                        lambda: SimpleNamespace(get_card=lambda _unit: {"online": True, "state": state}))
+    for behavior in ("rest", "idle", "explore", "play"):
+        state["life_state"] = behavior
+        peer = _state_summary(state, now, online=True)
+        environment = _summarize("go2", {"state": state}, now)["values"]
+        recorded = _state_at_event("go2", now)["values"]
+        for values in (peer, environment, recorded):
+            assert values["life_state"] == behavior
+            assert values["body_state"] == "lying"
+            assert values["connection_state"] == "online"
+            assert "activity_state" not in values
+
+
 def test_live_state_uses_cloud_receipt_even_when_edge_clock_is_wrong():
     now = 1793776280.0
     payload = {"unit_id": "esp32_desk_led", "ts": 4930,

@@ -39,7 +39,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 - 当前态须有 MQTT 在线、所需设备连接和已同步的有效快照；断流、离线或同步中不以缓存高亮当前态。版本合并规则见 [状态快照](topics.md#状态快照)。
 - 选择、拖放和编辑不派发动作；明确执行请求才派发。请求受理不点亮目标姿态。
 - 可编排技能须同时声明 `composable=true` 和转换的 `composable_skill/skill_id/action/completion=task_result/completion_state`，接入时交叉校验；执行后按 `completion_state` 检查下一步。
-- 灯仅声明 `OFF/ON/BLINKING`；命令及参数见 [灯任务](topics.md#灯任务)。Go2 声明连接、活动、生活、身体区域；姿态未知为 `body_state=null`，不新增未知姿态节点。
+- 灯仅声明 `OFF/ON/BLINKING`；命令及参数见 [灯任务](topics.md#灯任务)。Go2 基础状态机声明同级的行为、身体两个正交区域，行为值见[状态快照](topics.md#状态快照)，身体仅含 `standing/lying/sitting/moving`。连接为区域外的运行条件；身体观测不因休息而停用。姿态未知为 `body_state=null`，不新增未知姿态节点。
 
 ## 控件与原生控制
 

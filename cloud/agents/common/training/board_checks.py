@@ -44,6 +44,22 @@ def test_finite_skills_have_real_moving_and_completion_declarations(board):
     assert normalize_card(card) == card
 
 
+def test_gesture_self_loop_requires_execution_even_when_already_standing(board):
+    _, catalog, _, make = board
+    edge = next(edge for edge in catalog['transitions'] if edge['action'] == 'Hello')
+    assert edge['src'] == edge['dst'] == 'standing'
+    draft = make(('Hello',))
+    definition = service.validate_definition(draft['definition'], catalog)
+    record = {'capability_hash': catalog['hash'], 'definition': definition}
+    prepared = service.resolve_training_step(record, catalog, 0, {
+        'connected': True, 'body_state': 'standing', 'body_telemetry_fresh': True,
+        'life_state': 'idle'})
+    assert prepared['skip'] is False and prepared['transition_id'] == edge['id']
+    draft['definition']['steps'][0]['goal_state'] = 'standing'
+    with pytest.raises(ValueError, match='goal_state'):
+        service.validate_definition(draft['definition'], catalog)
+
+
 @pytest.mark.parametrize('removed_flag', ['composable_skill', 'velocity_control'])
 def test_only_current_capability_fingerprint_is_accepted(board, removed_flag):
     card, catalog, _, make = board
@@ -131,7 +147,7 @@ async def test_manual_chain_rechecks_original_boundary_and_reuses_unknown_ids(bo
     prepared = prepare_manual(make(), card, context)
     calls = []
     state = {'body_state': 'standing', 'body_telemetry_fresh': True,
-             'connected': True, 'activity_state': 'active'}
+             'connected': True, 'life_state': 'idle'}
     async def execute(action, params, trusted, request_id):
         checked = service.evaluate_execution(card, state, action, params, trusted, [], lambda *_: (True, None))
         assert checked['allowed'], checked
@@ -155,7 +171,7 @@ def test_manual_click_does_not_bypass_its_own_behavior_condition(board):
         {'field': 'requester_is_owner', 'op': 'eq', 'value': True}]
     trusted = replace(context, manual_behavior=prepared, training_ref=prepared['training_ref'],
                       training_revision=1, training_step_index=0)
-    state = {'body_state': 'standing', 'activity_state': 'active'}
+    state = {'body_state': 'standing', 'life_state': 'idle'}
     checked = service.evaluate_execution(card, state, 'Hello', {}, trusted, [], lambda *_: (True, None))
     assert not checked['allowed']
     assert {'code': 'condition_unknown', 'field': 'requester_is_owner'} in checked['reasons']

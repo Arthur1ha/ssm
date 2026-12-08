@@ -377,7 +377,7 @@ def resolve_training_step(record, catalog, step_index, current_state, overrides=
     connected = current_state.get('connected', current_state.get('_connected', current_state.get('online'))) is True
     if field == 'body_state':
         fresh = current_state.get('body_telemetry_fresh') is True
-    elif field in {'life_state', 'activity_state'}:
+    elif field == 'life_state':
         fresh = connected
     else:
         received = current_state.get('_received_at')
@@ -694,7 +694,7 @@ def _snapshot_execution_reasons(card, record, viewer, catalog):
     if is_graph(definition):
         entry = next(node for node in definition['graph']['nodes'] if node['id'] == definition['graph']['entry'])
         fresh = (current.get('body_telemetry_fresh') is True if entry['field'] == 'body_state' else
-                 connected if entry['field'] in {'activity_state', 'life_state'} else
+                 connected if entry['field'] == 'life_state' else
                  type(current.get('_received_at')) in (int, float) and 0 <= time.time()-current['_received_at'] <= 30)
         if not fresh:
             return [{'code': 'state_unknown'}]
@@ -707,7 +707,7 @@ def _snapshot_execution_reasons(card, record, viewer, catalog):
         return []
     edge = next(edge for edge in catalog['transitions'] if edge['id'] == prepared['transition_id'])
     field = edge['state_field']
-    fresh = (connected if field in {'activity_state', 'life_state'} else
+    fresh = (connected if field == 'life_state' else
              current.get('body_telemetry_fresh') is True if field == 'body_state' else
              type(current.get('_received_at')) in (int, float) and 0 <= time.time()-current['_received_at'] <= 30)
     if not fresh:

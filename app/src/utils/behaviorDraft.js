@@ -97,7 +97,6 @@
     for (const edge of ordered) {
       if (!edge.trainable || !edge.action) continue;
       const kind = edge.skill_id || edge.kind === 'skill' || !declaredIds.has(edge.id) ? 'skill' : 'action';
-      if(kind==='action' && edge.region!==primaryRegion(card)?.id)continue;
       const key = `${kind}:${edge.action}:${JSON.stringify(edge.selector_params || {})}`;
       if (!grouped.has(key)) grouped.set(key, {id: key, kind, label: capabilityLabel(card, catalog, edge),
         action: edge.action, skill_id: edge.skill_id, transitions: [], schema: copy(edge.params_schema || {type: 'object', properties: {}}),
@@ -331,12 +330,12 @@
   function nodeFor(card, catalog, field, value, id, x, y) {
     return {id, ...stateSpec(card, catalog, field, value), x, y};
   }
-  function controlStates(card,catalog) {
-    const region=primaryRegion(card);if(!region)return [];
+  function controlStates(card,catalog,region=primaryRegion(card)) {
+    if(!region)return [];
     const transient=new Set((region.transitions || []).filter(edge=>edge.trigger==='action_completed').map(edge=>edge.src));
     const endpoints=new Set();
     for(const raw of region.transitions || []){
-      if(!raw.action || raw.safety || transient.has(raw.src))continue;
+      if(raw.safety || transient.has(raw.src))continue;
       const spec=transition(catalog,raw.id),target=spec?endState(spec):raw.completion_state || raw.dst;
       endpoints.add(raw.src);
       // A finite task enters its declared physical state before reaching its
@@ -347,10 +346,13 @@
       .map(value=>stateSpec(card,catalog,region.state_field,value));
   }
   function baseGraph(card, catalog) {
-    const specs=controlStates(card,catalog);
-    const nodes=specs.map((spec,index)=>({...spec,id:`base_${index}`,x:100+index*220,y:230}));
-    const region=primaryRegion(card),groups=new Map();
-    for(const raw of region?.transitions || []){
+    // Append parallel regions after the existing primary graph. Its node and
+    // edge identities stay stable, and its arrangement is independent.
+    const primary=primaryRegion(card),regions=[primary,...getRegions(card).filter(region=>region!==primary)].filter(Boolean);
+    const nodes=regions.flatMap((region,row)=>controlStates(card,catalog,region)
+      .map((spec,index)=>({...spec,id:row===0?`base_${index}`:`base_${region.id}_${index}`,x:100+index*220,y:230+row*900})));
+    const groups=new Map();
+    for(const region of regions)for(const raw of region.transitions || []){
       // Controls marked as safety actions are not composable behaviors.
       if(!raw.action || raw.safety)continue;
       if(raw.action==='EnterMoveControl')continue; // Prepared by the native velocity control.
@@ -369,8 +371,8 @@
       // The base graph explains the command's physical destination. The
       // completion state remains inside the original teaching definition for
       // chaining, and is only a display fallback for compact transient poses.
-      const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst)
-        || nodes.find(node=>node.value===endState(spec));
+      const source=nodes.find(node=>node.region===region.id && node.value===raw.src),target=nodes.find(node=>node.region===region.id && node.value===raw.dst)
+        || nodes.find(node=>node.region===region.id && node.value===endState(spec));
       if(!source || !target)continue;
       const params=parameterValues(spec.params_schema,
         {...schemaDefaults(spec.params_schema),...copy(raw.params || {})},catalog?.bindings);
@@ -391,13 +393,14 @@
     }
     // Device feedback explains a physical return path, never an editable
     // event/action card. A command already represents a shared direction.
-    const links=(region?.transitions || []).filter(raw=>!raw.action && !raw.safety).flatMap(raw=>{
-      const source=nodes.find(node=>node.value===raw.src),target=nodes.find(node=>node.value===raw.dst);
+    const links=regions.flatMap(region=>(region.transitions || []).filter(raw=>!raw.action && !raw.safety).flatMap(raw=>{
+      const source=nodes.find(node=>node.region===region.id && node.value===raw.src),target=nodes.find(node=>node.region===region.id && node.value===raw.dst);
       if(!source || !target || [...groups.values()].some(group=>group.target===target.id && (group.sources || [group.source]).includes(source.id)))return [];
       return [{id:`base_link_${raw.id}`,source:source.id,target:target.id,label:raw.label,
         observationTransition:copy(raw),readOnly:true}];
-    });
-    return {nodes,edges:[...groups.values()],links,materials:[],kind:'base',dirty:false};
+    }));
+    return {nodes,edges:[...groups.values()],links,materials:[],kind:'base',dirty:false,
+      regions:regions.map(({id,label,state_field})=>({id,label,state_field}))};
   }
   function baseControlChoice(item,state={}) {
     const choices=item.alternatives || [];

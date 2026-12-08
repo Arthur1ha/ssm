@@ -9,12 +9,11 @@ from dataclasses import dataclass
 import math
 
 
-BODY_STATES = (
-    "standing", "lying", "sitting", "moving", "greeting", "stretching",
-    "content", "dancing1", "dancing2", "finger_heart", "pouncing", "jumping",
-)
+BODY_STATES = ("standing", "lying", "sitting", "moving")
 STABLE_BODY_STATES = frozenset(BODY_STATES[:3])
-TRANSIENT_STATES = frozenset(BODY_STATES[4:])
+# Execution labels describe native actions, never additional body postures.
+TRANSIENT_STATES = frozenset(("greeting", "stretching", "content", "dancing1",
+                              "dancing2", "finger_heart", "pouncing", "jumping"))
 
 
 @dataclass(frozen=True)
@@ -86,7 +85,8 @@ def fsm_transitions() -> dict[str, dict[str, str]]:
             if action.command == "StopMove":
                 target = source  # Stop is a request, not evidence of a new posture.
             else:
-                target = action.execution_state or action.expected_state
+                target = (action.execution_state if action.execution_state in BODY_STATES
+                          else action.expected_state)
             transitions[source][action.command] = target
     return transitions
 
@@ -169,14 +169,7 @@ BODY_VIEWS = {
 
 def body_views() -> dict:
     from copy import deepcopy
-    views = deepcopy(BODY_VIEWS)
-    for action in ACTIONS.values():
-        if action.execution_state in TRANSIENT_STATES:
-            views[action.execution_state] = {
-                "label": action.label, "description": action.description,
-                "type": "robot_pose", "pose": action.preview or action.execution_state,
-            }
-    return views
+    return deepcopy(BODY_VIEWS)
 
 
 LED_COLORS = ("white", "red", "yellow", "blue", "green", "cyan", "purple")

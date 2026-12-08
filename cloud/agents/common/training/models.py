@@ -53,7 +53,7 @@ class BehaviorCall(StrictModel):
 class BehaviorTransition(StrictModel):
     id: Identifier
     source: Identifier = Field(description='执行动作前的设备状态节点，须匹配本转换首步的目录src；不是人物事件状态，也不是动作目标状态')
-    target: Identifier = Field(description='最后一步动作完成后的设备状态节点，须匹配目录completion_state；挥手等动作的dst可能只是执行中的临时状态')
+    target: Identifier = Field(description='最后一步动作完成后的设备状态节点，须匹配目录completion_state；挥手等动作的执行进度不作为身体状态节点')
     trigger: Trigger | None = Field(default=None,
         description='本源状态下触发此转换的新鲜事件；同任务不同事件作为同一图的不同分支保留，不能仅因事件不同拆成多个白板。null表示到达后继续')
     conditions: list[Condition] = Field(default_factory=list, max_length=24)

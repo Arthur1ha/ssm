@@ -7,7 +7,7 @@ from copy import deepcopy
 from cloud.cards.validation import normalize_card
 
 from cloud.go2.connection import go2
-from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, TRANSIENT_STATES, VELOCITY_LIMITS, fsm_transitions, body_views
+from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, BODY_STATES, VELOCITY_LIMITS, fsm_transitions, body_views
 from cloud.go2.state import LIFE_VIEWS, STATE_REASON_LABELS, life_transitions
 
 GO2_CARD_TOPIC = "ssm/agents/go2/card"
@@ -66,7 +66,7 @@ def _publish_go2_state() -> None:
         # model text or second state store lives in the control plane.
         fields = (
             "unit_id", "state_schema_version", "epoch", "revision", "connected",
-            "connection_state", "activity_state", "life_state", "body_state",
+            "connection_state", "life_state", "body_state",
             "body_confirmation", "control_mode", "autonomy_mode",
             "life_owner", "life_task_id", "available_actions", "blocked_actions",
             "available_life_actions", "life_blocked_reasons", "pending_action", "ts",
@@ -152,11 +152,6 @@ def _go2_state_machine() -> dict:
         return {"src": src, "dst": dst, "trigger": trigger, "label": label,
                 "trigger_condition": condition}
 
-    for spec in ACTIONS.values():
-        if spec.execution_state in TRANSIENT_STATES and spec.expected_state:
-            transitions.append(observed_transition(spec.execution_state, spec.expected_state,
-                                                   "action_completed", "动作执行完毕",
-                                                   f"设备确认{spec.label}动作完成并恢复{views[spec.expected_state]['label']}。"))
     transitions.extend([
         observed_transition("standing", "moving", "motion_observed", "开始移动",
                             "设备确认机器狗开始移动。"),
@@ -188,38 +183,12 @@ def _go2_state_machine() -> dict:
     body = {"states": list(BODY_STATES), "transitions": transitions, "views": views}
     body.update(id="body", label="身体", state_field="body_state",
                 prepare_action={"via": "standing", "action": "SPORT"},
-                parent={"region": "activity", "state": "active"}, retain_when_inactive=True,
                 available_actions_field="available_actions", blocked_actions_field="blocked_actions",
                 manual_available_actions_field="available_manual_actions",
                 manual_blocked_actions_field="blocked_manual_actions")
     state_machine["regions"] = [
-        {"id": "connection", "label": "连接", "state_field": "connection_state",
-         "states": ["offline", "connecting", "online"], "transitions": [
-             {"src": "offline", "dst": "connecting", "trigger": "connection_requested", "label": "建立连接",
-              "trigger_condition": "发起连接请求。"},
-             {"src": "online", "dst": "connecting", "trigger": "connection_requested", "label": "重新连接",
-              "trigger_condition": "发起重连请求。"},
-             {"src": "connecting", "dst": "online", "trigger": "connection_online", "label": "连接成功",
-              "trigger_condition": "控制连接建立。"},
-             {"src": "connecting", "dst": "offline", "trigger": "connection_failed", "label": "连接失败",
-              "trigger_condition": "连接失败。"},
-             {"src": "online", "dst": "offline", "trigger": "connection_offline", "label": "断开或连接失效",
-              "trigger_condition": "控制连接断开。"},
-         ],
-         "views": {key: {"label": label, "description": description, "type": "generic"}
-                   for key, label, description in (
-                       ("offline", "离线", "尚未建立控制连接。"),
-                       ("connecting", "连接中", "正在建立控制连接。"),
-                       ("online", "在线", "控制连接可用；姿态另行确认。"))}},
-        {"id": "activity", "label": "活动", "state_field": "activity_state",
+        {"id": "life", "label": "行为", "state_field": "life_state",
          "available_actions_field": "available_life_actions", "blocked_actions_field": "life_blocked_reasons",
-         "parent": {"region": "connection", "state": "online"},
-         "states": list(LIFE_VIEWS["activity"]),
-         "transitions": life_transitions("activity"),
-         "views": deepcopy(LIFE_VIEWS["activity"])},
-        {"id": "life", "label": "生活", "state_field": "life_state",
-         "available_actions_field": "available_life_actions", "blocked_actions_field": "life_blocked_reasons",
-         "parent": {"region": "activity", "state": "active"},
          "states": list(LIFE_VIEWS["life"]),
          "transitions": life_transitions("life"),
          "views": deepcopy(LIFE_VIEWS["life"])},

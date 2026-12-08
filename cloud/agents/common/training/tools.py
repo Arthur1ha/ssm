@@ -58,7 +58,7 @@ class ProposeTraining(BaseModel):
     boards[].behavior本身不能直接填写behavior_key/completion；origins只放definition顶层。
     转换引用behavior时，结束方式只写behavior.completion（return/finish），不同时写转换顶层completion；顶层completion仅供原生steps使用。
     有entries事件启动绑定时，主图及调用行为的definition.origins须包含agent_autonomous；也供手动启动时同时保留user_delegated。
-    图的动作目标节点使用目录completion_state；dst可能是挥手等执行中的临时状态，不一定是完成状态。
+    图的动作目标节点使用目录completion_state；dst不一定是完成状态，例如导航进入移动而完成后回到站立。挥手等动作的执行进度不作为身体状态节点。
     任务编排转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
     用户明确只学多动作行为时使用 behaviors，未要求事件时不添加启动绑定。
     同一任务的事件分支、阶段依赖、等待和结束均保留在同一graph，不以事件之间是否相互依赖决定拆分。

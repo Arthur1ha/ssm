@@ -112,7 +112,7 @@ def test_started_navigation_keeps_admission_after_event_expiry_but_rechecks_vers
     context = replace(user, origin_kind='agent_autonomous', training_ref=record['teaching_id'],
         training_revision=1, training_step_index=0, training_run_id='long-navigation',
         response_policy_id='welcome', response_policy_revision=1, trigger_event=occurrence)
-    current = {'body_state': 'standing', 'activity_state': 'active', 'body_telemetry_fresh': True, 'connected': True}
+    current = {'body_state': 'standing', 'life_state': 'idle', 'body_telemetry_fresh': True, 'connected': True}
 
     def checked():
         return service.evaluate_execution(card, current, 'NAVIGATE', goal, context, [record],

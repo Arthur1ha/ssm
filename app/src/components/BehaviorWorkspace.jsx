@@ -1322,6 +1322,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const allEntries=[...capabilities.actions,...capabilities.skills];
   const allGroups=allEntries.flatMap(item=>item.variants || [item]);
+  const compatibleEntry=(material,previous,first=false)=>B.compatibleStep(first && previous
+    ?{...material,transitions:(material.transitions || []).filter(row=>row.state_field===previous.field)}:material,previous);
   const changeAction=(item,index,id)=>{
     if(index===0 && id.startsWith('native:')){chooseBaseControl(item,id.slice(7));return;}
     const current=B.stepGroup(card,catalog,item.definition.steps[index]);
@@ -1529,7 +1531,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         if(ignoreCardClick.current)return;
         if(armed && !event.target.closest('input,select,summary,details,button'))applyMaterial(armed,{edge:item.id},{x:geometry.x,y:geometry.y});else selectEdge(item);}}
       onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
-      {!expanded && <BehaviorTransitionLabel showEvent={false}
+      {!expanded && <BehaviorTransitionLabel eventLabel={eventLabelFor(item)} showEvent
         actionLabel={native && params.direction?BehaviorMaterials.valueLabel(params.direction,spec?.params_schema?.properties?.direction)
           :BehaviorMaterials.label({action:selected.controlTransition.action,label:selected.label})}/>}
       <div className="behavior-transition__fields behavior-editor-body" hidden={!expanded}>
@@ -1573,7 +1575,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const entryStatus=workboardRoot?composition?.transitionStatus?.({item,graph}):null;
     const branchSource=graph.nodes.find(node=>node.id===item.source);
     const appendFrom=definition.steps.length?B.stepEnd(definition.steps[definition.steps.length-1],catalog):B.admissionState(branchSource);
-    const appendOptions=allEntries.filter(material=>B.compatibleStep(material,appendFrom));
+    const appendOptions=allEntries.filter(material=>compatibleEntry(material,appendFrom,!definition.steps.length));
     const branchActions=graph.behaviorGraph && !definition.steps.length && !item.behavior
       ?capabilities.actions.concat(capabilities.skills).filter(material=>{
         const step=B.compatibleStep(material,B.admissionState(branchSource),material.params);
@@ -1671,8 +1673,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           const spec=B.stepEdges(step,catalog)[0],group=B.stepGroup(card,catalog,step);
           const sourceNode=graph.nodes.find(node=>node.id===item.source);
           const previous=index ? B.stepEnd(definition.steps[index-1],catalog) : B.admissionState(sourceNode);
-          const options=allEntries.map(option=>option.variants?{...option,variants:option.variants.filter(variant=>B.compatibleStep(variant,previous))}:option)
-            .filter(option=>option.variants?option.variants.length:B.compatibleStep(option,previous));
+          const options=allEntries.map(option=>option.variants?{...option,variants:option.variants.filter(variant=>compatibleEntry(variant,previous,index===0))}:option)
+            .filter(option=>option.variants?option.variants.length:compatibleEntry(option,previous,index===0));
           const currentOption=group || {id:'unavailable',label:'能力已变化'};
           const currentEntry=options.find(option=>option.id===currentOption.id || option.variants?.some(variant=>variant.id===currentOption.id)) || currentOption;
           if(!options.some(option=>option.id===currentEntry.id))options.unshift(currentEntry);
@@ -1786,6 +1788,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     :graph.nodes.find(node=>node.id===focusedItem?.source)?.label;
   const focusedTarget=focusedControl?B.stateSpec(card,catalog,focusedControl.controlSpec.state_field,focusedControl.controlTransition.dst).label
     :graph.nodes.find(node=>node.id===focusedItem?.target)?.label;
+  const nodeIsCurrent=node=>!B.isPhaseNode(node) && !controlContext.offline && !controlContext.stale
+    && (!card?.state_machine?.connection_field || liveState?.[card.state_machine.connection_field]!==false)
+    && (node.field!==card?.state_machine?.regions?.find(region=>region.id===card.state_machine.primary_region)?.state_field || !card?.state_machine?.freshness_field
+      || liveState?.[card.state_machine.freshness_field]!==false)
+    && liveState?.[node.field]===node.value;
   return <section className="behavior-workspace" aria-label="设备行为工作台">
     {composition?.showMaterials!==false && <section className="behavior-shelf" aria-label="设备能力">
       <div className="behavior-shelf__heading"><span>设备能力</span><button type="button" onClick={()=>setCollapsed(value=>!value)} aria-expanded={!collapsed}>{collapsed?'展开 ⌄':'收起 ⌃'}</button></div>
@@ -1854,6 +1861,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         <div className="behavior-board__world" inert={expandedEdge || focusedDecision?'':undefined} aria-hidden={expandedEdge || focusedDecision?true:undefined}
           hidden={!showBehavior}
           style={{transform:`translate(${view.x+graphOrigin.x*view.scale}px, ${view.y+graphOrigin.y*view.scale}px) scale(${view.scale})`}}>
+          {(scene.regions || []).map(region=><span key={region.id} className="behavior-board__region-label"
+            data-behavior-region={region.id} style={{left:region.x,top:region.y}}>{region.label}</span>)}
           <svg className="behavior-board__connections" aria-hidden="true" style={{overflow:'visible'}}>
             <defs>
               <marker id={`behavior-arrow-${viewId}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
@@ -1886,11 +1895,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();selectDecision(group.branches[0]);}}><span><small>{ResponsePolicies.modes[group.decision.mode]}</small></span></button>)}
           {graph.nodes.map(node=><div key={node.id} data-behavior-node={node.id}
             data-node-selected={selectedNode===node.id?'true':'false'}
-            data-node-running={graph.behaviorGraph?(flowNode===node.id?'true':'false'):!B.isPhaseNode(node) && liveState?.[node.field]===node.value?'true':'false'}
-            data-node-physical={!B.isPhaseNode(node) && liveState?.[node.field]===node.value?'true':'false'}
-            className={`behavior-state${B.isPhaseNode(node)?' is-phase':''}${!B.isPhaseNode(node) && liveState?.[node.field]===node.value?(graph.behaviorGraph?' is-physical':' is-live'):''}${graph.behaviorGraph && flowNode===node.id?' is-flow-current':''}${selectedNode===node.id?' is-selected':''}`}
+            data-node-running={graph.behaviorGraph?(flowNode===node.id?'true':'false'):nodeIsCurrent(node)?'true':'false'}
+            data-node-physical={nodeIsCurrent(node)?'true':'false'}
+            className={`behavior-state${B.isPhaseNode(node)?' is-phase':''}${nodeIsCurrent(node)?(graph.behaviorGraph?' is-physical':' is-live'):''}${graph.behaviorGraph && flowNode===node.id?' is-flow-current':''}${selectedNode===node.id?' is-selected':''}`}
             style={{left:node.x-NODE_WIDTH/2,top:node.y-NODE_HEIGHT/2}} role="group"
-            aria-label={`${node.label}状态${liveState?.[node.field]===node.value?'，设备当前姿态':''}${graph.behaviorGraph && flowNode===node.id?'，当前流程位置':''}${selectedNode===node.id?'，已选中':''}`}
+            aria-label={`${node.label}状态${nodeIsCurrent(node)?'，设备当前状态':''}${graph.behaviorGraph && flowNode===node.id?'，当前流程位置':''}${selectedNode===node.id?'，已选中':''}`}
             tabIndex={0}
             onKeyDown={event=>{
               if(event.target!==event.currentTarget || !['Enter',' '].includes(event.key))return;

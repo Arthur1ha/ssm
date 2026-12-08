@@ -13,7 +13,7 @@ from cloud.space.activity import (get_activity_store, activity_game_context,
                                   activity_decision_context, shared_context_events)
 from cloud.space.freshness import state_validity
 
-_VALUES = ("connection_state", "activity_state", "life_state", "body_state",
+_VALUES = ("connection_state", "life_state", "body_state",
            "body_confirmation", "control_mode", "autonomy_mode", "epoch", "revision",
            "state_schema_version", "ism", "connected", "battery_soc", "brightness",
            "r", "g", "b", "count", "value", "level", "detected", "presence")
@@ -30,7 +30,7 @@ def _summarize(unit_id: str, entry: Any, now: float, *, card: dict | None = None
     if validity["status"] != "current":
         return {"source": unit_id, **validity}
     values = {key: state[key] for key in _VALUES if key in state and
-              ((state[key] is None and key in {"activity_state", "life_state"}) or
+              ((state[key] is None and key == "life_state") or
                isinstance(state[key], (str, bool, int)) or
                (isinstance(state[key], float) and math.isfinite(state[key])))}
     return {"source": unit_id, **validity, "values": values}

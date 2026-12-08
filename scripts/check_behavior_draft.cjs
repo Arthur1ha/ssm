@@ -94,7 +94,7 @@ const group=action=>groups.find(item=>item.action===action);
 const body=catalog.transitions.find(edge=>edge.action==='Hello');
 const dance=catalog.transitions.find(edge=>edge.action==='Dance1');
 const initial=B.baseGraph(card,catalog);
-assert.deepEqual(initial.nodes.map(node=>node.value).sort(),['standing','lying','sitting','moving'].sort());
+assert.deepEqual(initial.nodes.map(node=>node.value).sort(),['standing','lying','sitting','moving','idle','play','explore','rest'].sort());
 assert.deepEqual(items.states.map(node=>node.value).sort(),initial.nodes.map(node=>node.value).sort(),
   'The capability shelf and base board expose the same stable states.');
 const shelfIds=new Set(groups.flatMap(group=>group.transitions.map(spec=>spec.id)));
@@ -107,7 +107,7 @@ assert.deepEqual(nativeMaterial.schema,initial.edges.find(edge=>edge.controlTran
 assert(initial.nodes.every(node=>!node.phase && node.kind!=='phase'),'Movement remains a real Card state.');
 assert(initial.edges.every(edge=>!edge.structural),'The base graph cannot invent phase events.');
 const represented=new Set(initial.edges.flatMap(edge=>(edge.alternatives || []).flatMap(choice=>(choice.definition?.steps || []).flatMap(step=>step.transition_ids))));
-const visibleIds=catalog.transitions.filter(edge=>edge.trainable && edge.region===card.state_machine.primary_region).map(edge=>edge.id);
+const visibleIds=catalog.transitions.filter(edge=>edge.trainable).map(edge=>edge.id);
 assert.deepEqual([...represented].sort(),visibleIds.sort(),'Grouping must preserve every composable action, including all same-state actions and navigation skills.');
 assert(initial.edges.some(edge=>edge.alternatives?.length>1));
 const noCatalog=B.baseGraph(card,null);
@@ -130,13 +130,13 @@ const region=card.state_machine.regions.find(region=>region.id===card.state_mach
 const displayedStates=new Set(initial.nodes.map(node=>node.value));
 assert(!region.transitions.some(raw=>raw.action==='STOP'),
   'The Card must not declare the retired custom stop command.');
-const expectedControls=region.transitions.filter(raw=>raw.action && !raw.safety && displayedStates.has(raw.src)
+const expectedControls=card.state_machine.regions.flatMap(region=>region.transitions).filter(raw=>raw.action && !raw.safety && displayedStates.has(raw.src)
   && raw.action!=='EnterMoveControl'
   && !(raw.src==='moving' && raw.dst==='moving' && ['Move','StopMove'].includes(raw.action)));
 assert.deepEqual(controls.map(choice=>choice.id).sort(),expectedControls.map(raw=>raw.id).sort(),'Default controls retain every manual command available from displayed states.');
 const nodeValue=id=>initial.nodes.find(node=>node.id===id)?.value;
 const observations=initial.links;
-const expectedObservations=region.transitions.filter(raw=>!raw.action && !raw.safety
+const expectedObservations=card.state_machine.regions.flatMap(region=>region.transitions).filter(raw=>!raw.action && !raw.safety
   && displayedStates.has(raw.src) && displayedStates.has(raw.dst)
   && !initial.edges.some(edge=>nodeValue(edge.source)===raw.src && nodeValue(edge.target)===raw.dst));
 assert.deepEqual(observations.map(edge=>edge.observationTransition.id).sort(),expectedObservations.map(raw=>raw.id).sort(),
@@ -191,7 +191,7 @@ const baseSelfOptions=B.optionsBetween(catalog,standing,standing,{base:true,stat
 assert(baseSelfOptions.some(edge=>edge.action==='Hello'),'Compact transient gestures remain available on the displayed self-loop.');
 assert(!baseSelfOptions.some(edge=>['MOVE','NAVIGATE'].includes(edge.action)),
   'Finite movement cannot be selected as a base standing self-loop.');
-assert(items.actions.every(item=>item.action!=='LIFE'),'Operating modes must not be duplicated in actions.');
+assert(items.actions.some(item=>item.action==='LIFE'),'Behavior transitions remain available from the same Card-derived action catalog.');
 assert(items.states.every(item=>!['greeting','dancing1'].includes(item.value)),'Transient poses belong to actions.');
 const seeing=items.eventCards.find(item=>item.id==='group:vision');
 assert(seeing && seeing.label==='看到','Visual events share one user-facing entry.');

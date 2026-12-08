@@ -176,7 +176,7 @@ def test_unselected_behavior_does_not_add_a_global_owner_guard(behavior_graph):
     trusted = replace(context, manual_behavior=prepared, training_ref=prepared['training_ref'],
         training_revision=1, training_step_index=0, training_transition_id='sit', training_graph_run_id='graph-run')
     FileRunIndex().set_active_behavior('go2', 'main', 'graph-run', 'graph-thread')
-    state = {'body_state': 'standing', 'activity_state': 'active', 'connected': True, 'body_telemetry_fresh': True}
+    state = {'body_state': 'standing', 'life_state': 'idle', 'connected': True, 'body_telemetry_fresh': True}
     checked = service.evaluate_execution(card, state, 'Sit', {}, trusted, [guard], lambda *_: (True, None))
     assert checked['allowed'] and checked['reasons'] == []
     missing_run = service.evaluate_execution(card, state, 'Sit', {}, replace(trusted, training_graph_run_id=None), [], lambda *_: (True, None))

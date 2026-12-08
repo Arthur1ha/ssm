@@ -15,11 +15,12 @@ from cloud.go2.actions import SPORT_COMMANDS
 
 def _card():
     from cloud.go2.card import _go2_state_machine
+    from cloud.go2.tools.registry import card_skills
     return {
         "card_schema_version": 1, "version": "2", "unit_id": "go2", "device_id": "go2",
         "name": "Go2", "description": "Robot", "agent_type": "robot",
         "transport": {"kind": "http", "endpoint": "/api/go2/chat"},
-        "skills": [], "state_machine": _go2_state_machine(),
+        "skills": card_skills(), "state_machine": _go2_state_machine(),
     }
 
 
@@ -30,9 +31,10 @@ def test_regions_own_body_and_rest_observations():
     assert "state_field" not in graph
     assert regions["body"]["state_field"] == "body_state"
     assert "states" not in graph
-    assert regions["body"]["retain_when_inactive"] is True
-    assert regions["life"]["parent"] == {"region": "activity", "state": "active"}
-    assert regions["activity"]["parent"] == {"region": "connection", "state": "online"}
+    assert set(regions) == {"life", "body"}
+    assert all("parent" not in region for region in regions.values())
+    assert regions["life"]["states"] == ["idle", "play", "explore", "rest"]
+    assert len(regions["body"]["states"]) == 4
     assert regions["body"]["views"]["moving"]["label"] == "移动"
     # No dynamic value is baked into capability metadata.
     assert "state" not in card
@@ -51,7 +53,7 @@ def test_invalid_optional_regions_are_rejected(mutation):
     elif mutation == "bad_edge":
         regions[1]["transitions"][0]["dst"] = "missing"
     else:
-        regions[1]["views"]["active"] = {"type": "image", "src": "https://invalid.test/x"}
+        regions[1]["views"]["standing"] = {"type": "image", "src": "https://invalid.test/x"}
     with pytest.raises(ValueError):
         normalize_card(card)
 
@@ -89,8 +91,8 @@ def test_mqtt_uses_same_snapshot_and_preserves_pending_and_gate(monkeypatch):
     from cloud.go2 import card
     snapshot = {
         "state_schema_version": 2, "epoch": "snapshot", "revision": 3,
-        "connected": True, "connection_state": "online", "activity_state": "rest",
-        "life_state": None, "body_state": "lying",
+        "connected": True, "connection_state": "online",
+        "life_state": "rest", "body_state": "lying",
         "available_actions": [], "available_life_actions": ["wake"],
         "life_blocked_reasons": {"request_rest": "already_resting"},
         "blocked_actions": {"StandUp": "resting"},
@@ -116,6 +118,7 @@ async def test_life_gateway_keeps_identity_and_normalizes_both_forms(monkeypatch
     session = {"actor": "admin", "session_id": "identity-preserved"}
     dispatch = AsyncMock(return_value={"result": "ok"})
     monkeypatch.setattr(intents, "_internal_request", dispatch)
+    monkeypatch.setattr(intents, "begin_user_goal", AsyncMock(return_value=session))
     await intents._dispatch_go2("LIFE", {"action": operation}, session)
     dispatch.assert_awaited_once_with("/api/go2/life", "POST", session, {"action": operation})
     dispatch.reset_mock()
@@ -160,11 +163,11 @@ def test_space_and_peer_projections_include_parallel_state():
     from cloud.peers.view import _state_summary
     from cloud.space.context import _summarize
     state = {"ts": 100, "connected": True, "connection_state": "online",
-             "activity_state": "active", "life_state": "explore", "body_state": "standing",
+             "life_state": "explore", "body_state": "standing",
              "control_mode": "normal", "autonomy_mode": "free_explore", "epoch": "epoch", "revision": 2}
     peer = _state_summary(state, 100)
     shared = _summarize("go2", {"state": state}, 100)["values"]
-    for field in ("connection_state", "activity_state", "life_state", "body_state", "epoch", "revision"):
+    for field in ("connection_state", "life_state", "body_state", "epoch", "revision"):
         assert peer[field] == shared[field] == state[field]
 
 
@@ -187,12 +190,12 @@ async def test_busy_rest_gateway_does_not_cancel_activity_before_service_validat
     cancel.assert_not_called()
 
 
-def test_rest_peer_and_space_keep_null_life_region():
+def test_rest_peer_and_space_keep_parallel_body_fact():
     from cloud.peers.view import _state_summary
     from cloud.space.context import _summarize
-    state = {"ts": 100, "activity_state": "rest", "life_state": None, "body_state": "lying"}
-    assert _state_summary(state, 100)["life_state"] is None
-    assert _summarize("go2", {"state": state}, 100)["values"]["life_state"] is None
+    state = {"ts": 100, "life_state": "rest", "body_state": "lying"}
+    assert _state_summary(state, 100)["life_state"] == "rest"
+    assert _summarize("go2", {"state": state}, 100)["values"]["life_state"] == "rest"
 
 
 def test_public_life_skill_and_device_projection_retain_contract():
@@ -203,7 +206,7 @@ def test_public_life_skill_and_device_projection_retain_contract():
     assert skill["params_schema"] == get_tool_spec("go2_life").params_schema
     assert skill["invoke"] == {"action": "LIFE"}
     projection = _card_response(normalize_card(_card()))
-    assert len(projection["state_machine"]["regions"]) == 4
+    assert len(projection["state_machine"]["regions"]) == 2
 
 
 def test_same_revision_heartbeat_refreshes_freshness_without_changing_facts():

@@ -481,8 +481,7 @@ function behaviorBoardCenteredLayout(graph,sizes,nodeWidth,nodeHeight) {
   flanks.forEach((node,index)=>Object.assign(node,{x:cx+(index?1:-1)*spacing,y:cy}));
   const rowHeight=behaviorBoardSnap(nodeHeight+maxHeight+180);
   lower.forEach((node,index)=>Object.assign(node,{x:cx+[0,-1,1][index%3]*spacing,y:cy+(Math.floor(index/3)+1)*rowHeight}));
-  const outerY=Math.max(...next.nodes.map(node=>node.y+nodeHeight/2))+100;
-  const crossPairs=new Map(),counts=new Map();
+  const counts=new Map();
   for(const item of [...next.edges,...next.links]) {
     delete item.position;delete item.sourceAnchor;delete item.targetAnchor;
     const source=byId.get(item.source),target=byId.get(item.target),isLink=next.links.includes(item);
@@ -496,15 +495,26 @@ function behaviorBoardCenteredLayout(graph,sizes,nodeWidth,nodeHeight) {
       setAnchors({x:.25,y:0},{x:.75,y:0});item.inputSide='left';item.outputSide='right';
       if(!isLink)item.position={x:source.x-size.width/2,y:source.y-nodeHeight/2-90-size.height-index*(size.height+24)};
     } else if(item.source!==hub && item.target!==hub) {
-      const pair=[item.source,item.target].sort().join(':');
-      if(!crossPairs.has(pair))crossPairs.set(pair,crossPairs.size);
-      const rightward=target.x>source.x || target.x===source.x && target.y>source.y;
-      const lane=crossPairs.get(pair)*2+(rightward?1:0)+index*2;
-      // Opposite directions form nested arcs: the farther arc uses the two
-      // outer endpoints, leaving the nearer return inside it.
-      setAnchors({x:.15,y:1},{x:.85,y:1});
-      item.inputSide=rightward?'left':'right';item.outputSide=rightward?'right':'left';
-      if(!isLink)item.position={x:(source.x+target.x-size.width)/2,y:outerY+lane*(maxHeight+36)-size.height/2};
+      // Perimeter relationships belong to their own side of the radial
+      // arrangement. Stacking every pair below the graph needlessly stretches
+      // a compact triangle into a long column of return paths.
+      if(source.y===target.y){
+        const rightward=target.x>source.x,lane=(rightward?0:1)+index*2;
+        setAnchors({x:.85,y:0},{x:.15,y:0});
+        item.inputSide=rightward?'left':'right';item.outputSide=rightward?'right':'left';
+        if(!isLink)item.position={x:(source.x+target.x-size.width)/2,
+          y:Math.min(source.y,target.y)-nodeHeight/2-90-size.height-lane*(maxHeight+28)};
+      }else{
+        const down=target.y>source.y,upper=down?source:target,lower=down?target:source;
+        const left=upper.x<=lower.x,lowerSide=left?'right':'left';
+        const paired=next.edges.some(other=>other.source===item.target && other.target===item.source);
+        setAnchors(down?{x:left?.35:.65,y:1}:{x:left?0:1,y:.75},
+          down?{x:left?0:1,y:.35}:{x:left?.75:.25,y:1});
+        item.inputSide=down?'top':lowerSide;item.outputSide=down?lowerSide:'top';
+        const lane=(paired?(down?-1:1)*(maxHeight+24)/2:0)+index*(maxHeight+28);
+        if(!isLink)item.position={x:upper.x+(lower.x-upper.x)*.25-size.width/2,
+          y:(source.y+target.y-size.height)/2+lane};
+      }
     } else if(source.y!==target.y) {
       const down=target.y>source.y,anchorX=down?.36:.74;
       setAnchors({x:anchorX,y:down?1:0},{x:anchorX,y:down?0:1});
@@ -832,7 +842,42 @@ function behaviorBoardSceneResult(original,projection,geometries,cache,nodeWidth
     needsArrangement:hasBlockedRoutes || hasDetachedLabels || boxes.some((box,index)=>boxes.slice(index+1).some(other=>behaviorBoardOverlaps(box,other)))};
   cache.scene=scene;return scene;
 }
+/* Parallel device regions share a canvas, but never influence one another's
+ * node placement, action lanes or routing. User-authored graphs keep their
+ * existing single-graph layout. */
+function behaviorBoardRegionGraphs(graph) {
+  if(graph.kind!=='base' || (graph.regions || []).length<2)return [];
+  return graph.regions.map(region=>{
+    const nodes=(graph.nodes || []).filter(node=>node.field===region.state_field),ids=new Set(nodes.map(node=>node.id));
+    return {region,graph:{...graph,regions:undefined,nodes,
+      edges:(graph.edges || []).filter(edge=>ids.has(edge.source) && ids.has(edge.target)),
+      links:(graph.links || []).filter(edge=>ids.has(edge.source) && ids.has(edge.target)),materials:[]}};
+  }).filter(item=>item.graph.nodes.length);
+}
+function behaviorBoardRegionCache(cache,id) {
+  cache.regionCaches ||= new Map();
+  if(!cache.regionCaches.has(id))cache.regionCaches.set(id,{cards:new Map(),routes:new Map(),sceneNodes:new Map()});
+  const region=cache.regionCaches.get(id);region.suspendRouting=cache.suspendRouting;return region;
+}
 function behaviorBoardSceneLayout(graph,sizes={},cache={},nodeWidth=110,nodeHeight=48) {
+  const regions=behaviorBoardRegionGraphs(graph);
+  if(regions.length){
+    const scenes=regions.map(({region,graph})=>({region,scene:behaviorBoardSceneLayout(graph,sizes,
+      behaviorBoardRegionCache(cache,region.id),nodeWidth,nodeHeight)}));
+    cache.cards=new Map(scenes.flatMap(({region})=>[...cache.regionCaches.get(region.id).cards]));
+    cache.routes=new Map(scenes.flatMap(({region})=>[...cache.regionCaches.get(region.id).routes]));
+    const left=Math.min(...scenes.map(({scene})=>scene.bounds.x)),top=Math.min(...scenes.map(({scene})=>scene.bounds.y))-36;
+    const scene={geometries:scenes.flatMap(({scene})=>scene.geometries),decisions:[],materials:[],
+      boxes:scenes.flatMap(({scene})=>scene.boxes),
+      bounds:{x:left,y:top,width:Math.max(...scenes.map(({scene})=>scene.bounds.x+scene.bounds.width))-left,
+        height:Math.max(...scenes.map(({scene})=>scene.bounds.y+scene.bounds.height))-top},
+      regions:scenes.map(({region,scene})=>({...region,x:scene.bounds.x,y:scene.bounds.y-32})),
+      hasBlockedRoutes:scenes.some(({scene})=>scene.hasBlockedRoutes),
+      hasDetachedLabels:scenes.some(({scene})=>scene.hasDetachedLabels),
+      needsArrangement:scenes.some(({scene},index)=>scene.needsArrangement
+        || scenes.slice(index+1).some(other=>behaviorBoardOverlaps(scene.bounds,other.scene.bounds,70)))};
+    cache.scene=scene;return scene;
+  }
   const projection=behaviorBoardProject(graph,sizes,cache,nodeWidth,nodeHeight);
   const geometries=behaviorBoardRouteLayout(projection.graph,projection.sizes,cache,nodeWidth,nodeHeight);
   return behaviorBoardSceneResult(graph,projection,geometries,cache,nodeWidth,nodeHeight);
@@ -841,6 +886,31 @@ function behaviorBoardLayout(graph,sizes={},cache={},nodeWidth=110,nodeHeight=48
   return behaviorBoardSceneLayout(graph,sizes,cache,nodeWidth,nodeHeight).geometries;
 }
 async function behaviorBoardAutoLayout(graph,sizes={},nodeWidth=110,nodeHeight=48,{cache:previousCache,preservePositions=false}={}) {
+  const regions=behaviorBoardRegionGraphs(graph);
+  if(regions.length){
+    const cache=previousCache || {cards:new Map(),routes:new Map()},placed=[];
+    let bottom=null;
+    for(const {region,graph:part} of regions){
+      const result=await behaviorBoardAutoLayout(part,sizes,nodeWidth,nodeHeight,
+        {cache:behaviorBoardRegionCache(cache,region.id),preservePositions});
+      let scene=behaviorBoardSceneLayout(result.graph,sizes,result.cache,nodeWidth,nodeHeight);
+      const dy=bottom===null?0:Math.max(0,bottom+150-scene.bounds.y);
+      if(dy){
+        result.graph.nodes.forEach(node=>node.y+=dy);
+        result.graph.edges.forEach(edge=>{if(edge.position)edge.position={...edge.position,y:edge.position.y+dy};});
+        result.cache.cards=new Map([...result.cache.cards].map(([id,value])=>[id,{...value,y:value.y+dy}]));
+        result.cache.routes=new Map();
+        scene=behaviorBoardSceneLayout(result.graph,sizes,result.cache,nodeWidth,nodeHeight);
+      }
+      cache.regionCaches.set(region.id,result.cache);bottom=scene.bounds.y+scene.bounds.height;
+      placed.push(result.graph);
+    }
+    const source={...graph,nodes:placed.flatMap(part=>part.nodes),edges:placed.flatMap(part=>part.edges),
+      links:placed.flatMap(part=>part.links || [])};
+    cache.suspendRouting=false;
+    behaviorBoardSceneLayout(source,sizes,cache,nodeWidth,nodeHeight);
+    return {graph:source,cache};
+  }
   const source={...graph,nodes:(graph.nodes || []).map(node=>({...node})),edges:(graph.edges || []).map(edge=>({...edge})),
     links:(graph.links || []).map(edge=>({...edge})),materials:(graph.materials || []).map(material=>({...material}))};
   if(preservePositions){

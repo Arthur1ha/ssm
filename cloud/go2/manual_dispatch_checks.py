@@ -108,7 +108,7 @@ def test_manual_availability_does_not_enable_autonomous_motion(manual_robot):
     assert state['available_actions'] == ['StopMove']
     with pytest.raises(ValueError):
         robot._validate_motion('Move', {'x': .1})
-    robot.runtime.commit('rest', activity_state='rest')
+    robot.runtime.commit('rest', life_state='rest')
     assert robot.state_snapshot()['available_manual_actions'] == []
     with pytest.raises(ValueError):
         robot._validate_motion('Sit', dispatch_only=True)

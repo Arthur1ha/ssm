@@ -54,7 +54,7 @@ class StateRegion(TypedDict):
     control_group_by: NotRequired[Literal["action"]]  # 兼容旧 Card；当前白板统一按起止状态分组
     views: NotRequired[dict[str, StateView]]
     parent: NotRequired[dict[str, str]]  # {region, state} activation condition
-    retain_when_inactive: NotRequired[bool]  # Show observed body facts in rest.
+    retain_when_inactive: NotRequired[bool]  # Retain an observation when its region is inactive.
     available_actions_field: NotRequired[str]  # state 中的动作键列表；缺少时只依拓扑展示
     blocked_actions_field: NotRequired[str]  # state 中的 {动作键: 阻止原因}
     manual_available_actions_field: NotRequired[str]

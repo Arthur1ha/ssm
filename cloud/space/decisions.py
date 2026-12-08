@@ -18,9 +18,9 @@ MAX_REASON = 400
 MAX_EVIDENCE = 8
 _DISCOVERY_MAX_AGE_S = 600
 _STATE_LABELS = {
-    "connection_state": "连接", "activity_state": "活动状态",
+    "connection_state": "连接",
     "connected": "设备连接",
-    "life_state": "任务状态", "body_state": "身体姿态",
+    "life_state": "行为状态", "body_state": "身体姿态",
     "autonomy_mode": "自主模式", "control_mode": "控制模式",
     "ism": "灯光状态", "brightness": "亮度", "battery_soc": "电量",
     "r": "红", "g": "绿", "b": "蓝", "count": "闪烁次数", "level": "光线级别",

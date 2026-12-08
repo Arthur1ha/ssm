@@ -10,7 +10,7 @@ const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
 const scenarios=['--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
-scenarios.push('--capabilities');
+scenarios.push('--capabilities','--orthogonal');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -37,7 +37,7 @@ const html = fs.readFileSync('app/index.html','utf8');
 
 (async()=>{
   const verbose=message=>{if(process.env.SSM_CHECK_VERBOSE)console.log(message);};
-  const browser = await puppeteer.launch({headless:true,timeout:15000,protocolTimeout:30000,executablePath:process.env.PUPPETEER_EXECUTABLE_PATH,
+  const browser = await puppeteer.launch({headless:true,pipe:process.env.SSM_CHECK_BROWSER_PIPE==='1',timeout:15000,protocolTimeout:30000,executablePath:process.env.PUPPETEER_EXECUTABLE_PATH,
     args:['--no-sandbox','--disable-dev-shm-usage']});
   verbose('Browser launched');
   try {
@@ -144,7 +144,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       };
       window.__fixtures=fixture;window.__writes=[];window.__proposals=[];window.__records=[];window.__policies=[];window.__boards=[];
       window.__state={epoch:'editor-test',revision:1,connected:true,connection_state:'online',
-        activity_state:'active',life_state:'idle',body_state:'standing',body_confirmation:'observed',body_telemetry_fresh:true,
+        life_state:'idle',body_state:'standing',body_confirmation:'observed',body_telemetry_fresh:true,
         available_actions:['StandUp','StandDown','Sit','RiseSit','Hello','Stretch','Dance1','Dance2','Move','EnterMoveControl','StopMove'],
         available_manual_actions:['StandUp','StandDown','Sit','RiseSit','Hello','Stretch','Dance1','Dance2'],
         available_life_actions:['request_rest','start_explore'],control_mode:'normal',ts:Date.now()/1000};
@@ -368,30 +368,120 @@ const html = fs.readFileSync('app/index.html','utf8');
       'Safety commands must not enter the board action groups');
     const lifeTopology=await page.evaluate(()=>{
       const machine=__fixtures.go2.card.state_machine;
-      const snapshots=[['active','idle'],['rest','idle'],['active','explore'],['active','play']];
-      return snapshots.map(([activity_state,life_state])=>{
-        const state={...__state,activity_state,life_state,available_life_actions:['request_rest','wake','start_explore','stop_explore']};
+      const snapshots=['idle','rest','explore','play'];
+      return snapshots.map(life_state=>{
+        const state={...__state,life_state,available_life_actions:['request_rest','wake','start_explore','stop_explore']};
         const graph=stateBoardTopology(machine,state);
         const modeRegions=machine.regions.filter(region=>region.transitions.some(edge=>edge.action==='LIFE'));
         const ids=new Set(modeRegions.map(region=>region.id));
         const edges=graph.edges.filter(edge=>edge.transition.action==='LIFE');
-        return {activity_state,life_state,nodes:graph.nodes.filter(node=>ids.has(node.region.id)).map(node=>node.id).sort(),
+        return {life_state,nodes:graph.nodes.filter(node=>ids.has(node.region.id)).map(node=>node.id).sort(),
           edges:edges.filter(edge=>edge.active).map(edge=>({action:edge.transition.params.action,src:edge.src,dst:edge.dst}))};
       });
     });
     for(const snapshot of lifeTopology){
-      assert.deepEqual(snapshot.nodes,['activity:rest','life:explore','life:idle','life:play']);
+      assert.deepEqual(snapshot.nodes,['life:explore','life:idle','life:play','life:rest']);
       for(const edge of snapshot.edges)assert(!edge.src.startsWith('body:')&&!edge.dst.startsWith('body:'),
-        'LIFE transitions must fold through the life child rather than a SPORT body state');
+        'Behavior transitions stay within their own parallel region');
     }
     const activeIdle=lifeTopology[0].edges;
-    assert(activeIdle.some(edge=>edge.action==='request_rest'&&edge.src==='life:idle'&&edge.dst==='activity:rest'));
+    assert(activeIdle.some(edge=>edge.action==='request_rest'&&edge.src==='life:idle'&&edge.dst==='life:rest'));
     assert(activeIdle.some(edge=>edge.action==='start_explore'&&edge.src==='life:idle'&&edge.dst==='life:explore'));
-    assert(lifeTopology[1].edges.some(edge=>edge.action==='wake'&&edge.src==='activity:rest'&&edge.dst==='life:idle'));
+    assert(lifeTopology[1].edges.some(edge=>edge.action==='wake'&&edge.src==='life:rest'&&edge.dst==='life:idle'));
     assert(lifeTopology[2].edges.some(edge=>edge.action==='stop_explore'&&edge.src==='life:explore'&&edge.dst==='life:idle'));
-    assert.deepEqual(await page.$$eval('.device-overview__mode-options button',nodes=>nodes.map(node=>node.textContent).sort()),
-      ['休息','待命','互动','探索'].sort(),'The actual overview retains all four LIFE mode buttons');
+    assert.equal(await page.$('.device-overview__mode-options'),null,'Behavior controls live only inside the base state machine');
+    assert.deepEqual(await page.$$eval('[data-behavior-region]',nodes=>nodes.map(node=>node.dataset.behaviorRegion).sort()),['body','life']);
+    assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),8,'The base board contains exactly eight states');
+    assert.equal(await page.$$eval('[data-behavior-node].is-live',nodes=>nodes.length),2,'Both parallel regions have an independently highlighted current state');
     console.log('PASS: real product loader, no feedback cards or collapsed parameters, no custom stop and no entry side effects.');
+    if(process.argv.includes('--orthogonal')) {
+      const summaries=await page.evaluate(()=>{
+        const graph=BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog);
+        return graph.edges.map(edge=>{
+          const element=document.querySelector(`[data-behavior-edge="${edge.id}"]`);
+          const control=edge.controlTransition;
+          return {action:control.action==='LIFE'?control.params.action:control.action,
+            event:element?.querySelector('.behavior-transition__event')?.textContent,
+            actionLabel:element?.querySelector('.behavior-transition__action')?.textContent,
+            separators:element?.querySelectorAll('.behavior-transition__divider').length};
+        });
+      });
+      for(const summary of summaries){
+        assert.equal(summary.event,'用户请求','Every executable base transition shows its manual trigger: '+summary.action);
+        assert(summary.actionLabel?.trim(),'Every executable base transition shows its action');
+        assert.equal(summary.separators,1,'Every base control uses the same event/action format');
+      }
+      for(const action of ['Move','StopMove','start_explore','stop_explore','Hello','request_rest'])
+        assert(summaries.some(summary=>summary.action===action),'The summary check covers '+action);
+      for(const width of [1440,390]){
+        await page.setViewport({width,height:width===1440?1000:844});
+        const arrangement=await page.evaluate(()=>{
+          const graph=BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog),measured={};
+          for(const edge of graph.edges){const element=document.querySelector(`[data-behavior-edge="${edge.id}"]`);
+            measured[edge.id]={width:element.offsetWidth,height:element.offsetHeight};}
+          const regions=Object.fromEntries(['body_state','life_state'].map(field=>{
+            const nodes=graph.nodes.filter(node=>node.field===field),ids=new Set(nodes.map(node=>node.id));
+            const relations=graph.edges.concat(graph.links).filter(edge=>ids.has(edge.source));
+            const boxes=nodes.map(node=>{const el=document.querySelector(`[data-behavior-node="${node.id}"]`);
+              return {value:node.value,x:parseFloat(el.style.left),y:parseFloat(el.style.top),width:el.offsetWidth,height:el.offsetHeight};});
+            const states=boxes.map(box=>({value:box.value,x:box.x+box.width/2,y:box.y+box.height/2}));
+            for(const edge of graph.edges.filter(edge=>ids.has(edge.source))){const el=document.querySelector(`[data-behavior-edge="${edge.id}"]`);
+              boxes.push({x:parseFloat(el.style.left),y:parseFloat(el.style.top),...measured[edge.id]});}
+            for(const edge of relations){const box=document.querySelector(`[data-behavior-connection="${edge.id}"]`).getBBox();
+              boxes.push({x:box.x,y:box.y,width:box.width,height:box.height});}
+            const x=Math.min(...boxes.map(box=>box.x)),y=Math.min(...boxes.map(box=>box.y));
+            return [field,{nodes:states,relations:relations.length,bounds:{x,y,
+              width:Math.max(...boxes.map(box=>box.x+box.width))-x,height:Math.max(...boxes.map(box=>box.y+box.height))-y}}];
+          }));return {regions,measured};
+        });
+        const life=arrangement.regions.life_state,body=arrangement.regions.body_state;
+        const state=value=>life.nodes.find(node=>node.value===value),hub=state('play');
+        assert.equal(state('idle').y,hub.y);assert.equal(state('explore').y,hub.y);
+        assert(state('idle').x<hub.x && state('explore').x>hub.x,'Interaction is the center between standby and exploration');
+        assert.equal(state('rest').x,hub.x);assert(state('rest').y>hub.y,'Rest stays below the interaction hub');
+        assert.equal(life.relations,11,'The complete current Card retains every behavior conversion and observation link');
+        assert(life.bounds.height<=650 && life.bounds.width*life.bounds.height<=body.bounds.width*body.bounds.height*1.8,
+          'The measured behavior region remains comparable in size to the original body region');
+        if(width===1440 && process.env.SSM_LAYOUT_METRICS)fs.writeFileSync(process.env.SSM_LAYOUT_METRICS,JSON.stringify(arrangement,null,2));
+        const publish=async(life,body)=>{
+          await page.evaluate(({life,body})=>{
+            Object.assign(__state,{life_state:life,body_state:body,body_telemetry_fresh:true});__state.revision++;
+            for(const source of __sources)if(!source.closed && source.url.includes('connection/stream'))
+              source.onmessage?.({data:JSON.stringify(__state)});
+          },{life,body});
+          await page.waitForFunction(({life,body})=>{
+            const graph=BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog);
+            return [[life,'life_state'],[body,'body_state']].every(([value,field])=>{
+              const node=graph.nodes.find(node=>node.field===field&&node.value===value);
+              return document.querySelector(`[data-behavior-node="${node.id}"]`)?.classList.contains('is-live');
+            });
+          },{},{life,body});
+        };
+        await publish('rest','standing');
+        await publish('explore','sitting');
+        await publish('play','lying');
+        await publish('idle','standing');
+        assert.equal(await page.$('.device-overview__mode-options'),null);
+        assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),8);
+        assert(await page.$$eval('[data-behavior-region]',nodes=>nodes.length===2 && nodes.every(node=>{
+          const style=getComputedStyle(node);return style.whiteSpace==='nowrap' && node.getBoundingClientRect().height
+            <=parseFloat(style.lineHeight)*Number(node.closest('.behavior-board__world').style.transform.match(/scale\(([^)]+)\)/)?.[1] || 1)+1;
+        })),'Parallel-region labels stay on one horizontal line inside the narrow transformed world');
+        assert.equal(await page.evaluate(()=>__writes.length),0,'Changing either observed region never issues a command');
+        if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+          await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`orthogonal-${width}.png`)});}
+      }
+      const id=await page.evaluate(()=>BehaviorDraft.baseGraph(__fixtures.go2.card,__fixtures.go2.catalog).edges
+        .find(edge=>edge.controlTransition.params?.action==='start_explore').id);
+      await page.$eval(`[data-behavior-edge="${id}"]`,node=>node.click());
+      const execute=`.behavior-board__focus-content:has([data-behavior-focus-edge="${id}"]) [data-behavior-play]`;
+      await page.waitForSelector(`${execute}:not([disabled])`);
+      await page.$eval(execute,node=>node.click());
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='LIFE'&&write.body.params.action==='start_explore'));
+      assert.deepEqual(errors,[]);
+      console.log('PASS: desktop/mobile eight-state canvas, simultaneous rest/exploration/interaction body observations, and exploration control through the existing command boundary.');
+      return;
+    }
     if(process.argv.includes('--statechart-visual')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{
@@ -1710,6 +1800,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       const entryId=await page.$eval(`[data-direct-control="${native.id}"]`,node=>node.dataset.behaviorEdge);
       await page.$eval(`[data-behavior-edge="${entryId}"]`,node=>node.click());
       let entry=`[data-behavior-focus-edge="${entryId}"]`;
+      const executeEntry=()=>entry.includes("data-behavior-focus-edge")?`.behavior-board__focus-content:has(${entry})`:entry;
       await page.waitForSelector(entry,{visible:true});
       await page.select(`${entry} [data-field="direction"]`,'backward');
       assert.equal(await page.$eval(`${entry} [data-field="direction"]`,node=>node.value),'backward');
@@ -1740,7 +1831,7 @@ const html = fs.readFileSync('app/index.html','utf8');
           return receipt;
         };
       });
-      await page.click(`${entry} [aria-label="开始持续移动"]`);
+      await page.click(`${executeEntry()} [aria-label="开始持续移动"]`);
       await page.waitForFunction(()=>__writes.filter(write=>write.body?.action==='velocity').length>=3);
       const frames=await velocities();
       assert(frames.every(frame=>frame.vx===.3 && frame.vy===0 && frame.vyaw===0));
@@ -1754,7 +1845,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         'Basic movement never creates a finite behavior task');
       assert.equal(await page.evaluate(()=>__state.body_state),'standing','Velocity acceptance cannot invent physical movement');
       await publishBody('moving');
-      await page.waitForSelector(`${entry} [aria-label="停止移动"]:not([disabled])`);
+      await page.waitForSelector(`${executeEntry()} [aria-label="停止移动"]:not([disabled])`);
       assert.equal(await page.$eval(`${entry} [data-field="speed"]`,node=>node.disabled),true);
       await page.keyboard.press('Escape');
       entry=`[data-behavior-edge="${entryId}"]`;
@@ -1773,27 +1864,27 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$eval(`${stop} [data-behavior-play]`,node=>node.disabled),false,
         'The explicit stop remains usable while body state is pending.');
       await publishBody('standing');
-      await page.waitForSelector(`${entry} [aria-label="开始持续移动"]:not([disabled])`);
+      await page.waitForSelector(`${executeEntry()} [aria-label="开始持续移动"]:not([disabled])`);
       await page.$eval(entry,node=>node.click());
       entry=`[data-behavior-focus-edge="${entryId}"]`;
       await page.waitForSelector(entry,{visible:true});
       await page.select(`${entry} [data-field="direction"]`,'backward');
       await page.keyboard.press('Escape');
       entry=`[data-behavior-edge="${entryId}"]`;
-      await page.click(`${entry} [aria-label="开始持续移动"]`);
+      await page.click(`${executeEntry()} [aria-label="开始持续移动"]`);
       await page.waitForFunction(old=>__writes.some(write=>write.body?.action==='velocity' && write.body.params.vx<0
         && write.body.params.controller_id!==old),{},last.controller_id);
       await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
       await page.waitForFunction(old=>{const writes=__writes.filter(write=>write.body?.action==='velocity');
         const frame=writes.at(-1)?.body.params;return frame && frame.controller_id!==old && !frame.vx && !frame.vy && !frame.vyaw;},{},last.controller_id);
       await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-      await page.waitForSelector(`${entry} [aria-label="开始持续移动"]:not([disabled])`);
+      await page.waitForSelector(`${executeEntry()} [aria-label="开始持续移动"]:not([disabled])`);
       await page.$eval(entry,node=>node.click());
       entry=`[data-behavior-focus-edge="${entryId}"]`;
       await page.waitForSelector(entry,{visible:true});
       await page.click(`${entry} [data-field="speed"]`,{clickCount:3});await page.keyboard.press('Backspace');
       await page.type(`${entry} [data-field="speed"]`,'0.6');
-      assert.equal(await page.$eval(`${entry} [aria-label="开始持续移动"]`,node=>node.disabled),true,
+      assert.equal(await page.$eval(`${executeEntry()} [aria-label="开始持续移动"]`,node=>node.disabled),true,
         'Forward speed is checked against its own Card axis limit');
       assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true');
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
@@ -1809,15 +1900,16 @@ const html = fs.readFileSync('app/index.html','utf8');
       const colorCard=`[data-behavior-focus-edge="${control}"]`;
       await page.waitForSelector(colorCard,{visible:true});
       await page.select(`${colorCard} [aria-label="第 1 步动作"]`,color.id);
+      await page.waitForSelector(`${colorCard} .behavior-color-swatch`,{visible:true});
       await page.click(`${colorCard} .behavior-color-swatch`);
       await page.focus('[aria-label="灯光色谱"]');await page.keyboard.press('End');
       await page.click('[aria-label="关闭调色板"]');
       assert.equal(await page.$eval('.teaching-library__base',node=>node.getAttribute('aria-pressed')),'true',
         'Choosing a default control and its parameters does not create a teaching');
-      assert.equal(await page.$eval(`${colorCard} .behavior-execute`,node=>node.disabled),false,
-        JSON.stringify(await page.$eval(colorCard,node=>({title:node.querySelector('.behavior-execute').title,
+      assert.equal(await page.$eval(`.behavior-board__focus-content:has(${colorCard}) .behavior-execute`,node=>node.disabled),false,
+        JSON.stringify(await page.$eval(colorCard,node=>({title:node.closest('.behavior-board__focus-content').querySelector('.behavior-execute').title,
           inputs:[...node.querySelectorAll('input')].map(input=>({field:input.dataset.field,value:input.value})),rect:node.getBoundingClientRect().toJSON()}))));
-      await page.click(`${colorCard} .behavior-execute`);
+      await page.click(`.behavior-board__focus-content:has(${colorCard}) .behavior-execute`);
       await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_STEADY'));
       const params=await page.evaluate(()=>__writes.find(write=>write.body?.action==='SET_STEADY').body.params);
       assert.equal(params.r,255);assert.equal(params.g,0);assert.equal(params.b,0);

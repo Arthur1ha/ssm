@@ -16,12 +16,25 @@ from cloud.go2.training_event_checks import listener
 
 
 @pytest.fixture
-def scheduled(listener, monkeypatch, tmp_path):
+async def scheduled(listener, monkeypatch, tmp_path):
+    loop = asyncio.get_running_loop()
+
+    def inline_executor(_executor, callback, *args):
+        # Image and store reads are local stubs in this scheduling fixture.
+        # Keep them thread-free; slow observation remains a real coroutine.
+        future = loop.create_future()
+        try:
+            future.set_result(callback(*args))
+        except BaseException as exc:
+            future.set_exception(exc)
+        return future
+
+    monkeypatch.setattr(loop, 'run_in_executor', inline_executor)
     for key in ('SSM_USER_GOALS_DIR', 'SSM_TRAINING_DIR', 'SSM_EFFECT_LEDGER_DIR',
                 'SSM_CHECKPOINT_DIR', 'SSM_RUN_INDEX_DIR'):
         monkeypatch.setenv(key, str(tmp_path / key))
     adapter, robot, snapshot, _drive, calls = listener
-    snapshot['activity_state'] = 'active'
+    snapshot['life_state'] = 'idle'
     records = events.list_records('go2')
     template = deepcopy(records[0])
     records.clear()
@@ -86,7 +99,7 @@ def scheduled(listener, monkeypatch, tmp_path):
         adapter.on_camera_frame(frame)
         task = adapter._target_sample_task
         if wait and task is not None:
-            await task
+            await asyncio.wait_for(task, timeout=5)
         return task
 
     return SimpleNamespace(adapter=adapter, robot=robot, snapshot=snapshot, calls=calls,
@@ -160,7 +173,7 @@ async def test_paused_consumers_do_not_analyze_and_resume_with_a_first_check(sch
     record = f.add('书本')
     await f.sample(100)
     if reason == 'rest':
-        f.snapshot['activity_state'] = 'rest'
+        f.snapshot['life_state'] = 'rest'
     elif reason == 'remote':
         f.snapshot['control_mode'] = 'remote'
     elif reason == 'busy':
@@ -172,7 +185,7 @@ async def test_paused_consumers_do_not_analyze_and_resume_with_a_first_check(sch
     await f.sample(105)
     await f.sample(110)
     assert len(f.requests) == 1
-    f.snapshot.update(activity_state='active', control_mode='normal')
+    f.snapshot.update(life_state='idle', control_mode='normal')
     f.snapshot.pop('pending_action', None)
     f.robot.is_connected = True
     if not f.records:
@@ -187,13 +200,13 @@ async def test_a_slow_analysis_owns_the_only_lane_and_uses_its_actual_completion
     f.add('书本')
     f.response.entered, f.response.finish = asyncio.Event(), asyncio.Event()
     first = await f.sample(100, wait=False)
-    await f.response.entered.wait()
+    await asyncio.wait_for(f.response.entered.wait(), timeout=5)
     f.image.content = b'changed during analysis'
     await f.sample(103, wait=False)
     await f.sample(110, wait=False)
     assert len(f.requests) == 1
     f.response.finish.set()
-    await first
+    await asyncio.wait_for(first, timeout=5)
     f.response.entered = None
     await f.sample(111)
     assert len(f.requests) == 2  # The later changed scene was never analyzed.

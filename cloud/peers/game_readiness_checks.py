@@ -21,7 +21,9 @@ LAMP, DOG = "esp32_desk_led", "go2"
 def idle(monkeypatch):
     activity = {"activity_id": "act_idle", "status": "active", "started_at": time.time(),
                 "devices": {unit: {"status": "joined"} for unit in (LAMP, DOG)}}
-    store = SimpleNamespace(current=lambda: activity, record_event=Mock(return_value={}))
+    store = SimpleNamespace(current=lambda: activity, record_event=Mock(return_value={}),
+                            game_allows=lambda activity_id, _instance: activity_id == activity["activity_id"]
+                            and activity["status"] == "active")
     monkeypatch.setattr("cloud.space.activity.get_activity_store", lambda: store)
     lamp = SimpleNamespace(_should_act=lambda: True, _device_online=lambda: True,
                            is_busy_for_game=lambda: False)
@@ -54,7 +56,8 @@ def test_registered_games_accept_either_invitation_direction(idle):
     ({"life_state": "play", "life_task_id": "task"}, "go2_task_active"),
     ({"life_state": "explore", "life_task_id": "search"}, "go2_task_active"),
     ({"life_state": None}, "go2_task_active"),
-    ({"activity_state": "rest"}, "go2_inactive"),
+    ({"life_state": "rest"}, "go2_inactive"),
+    ({"life_state": "unsupported"}, "go2_task_active"),
     ({"pending_action": {"command": "Hello"}}, "go2_action_unconfirmed"),
     ({"navigation_active": True}, "go2_navigation_active"),
     ({"velocity_requested": True}, "go2_not_stopped"),
