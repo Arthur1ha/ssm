@@ -42,6 +42,20 @@ assert.equal(context.behaviorBoardRoute({x:40,y:0},end,boxes).length,0,
 const oldLane=[[{x:0,y:0},{x:100,y:0}]];
 const alternative=context.behaviorBoardRoute(start,end,[],oldLane);
 assert(alternative.some(point=>point.y!==0),'Parallel paths get a separate lane instead of complete overlap');
+for(const vertical of [false,true]){
+  const point=(along,across)=>vertical?{x:across,y:along}:{x:along,y:across};
+  const used=[[point(0,0),point(200,0)]],near=context.behaviorBoardRoute(point(20,1),point(180,1),[],used);
+  assert(near.some(point=>Math.abs(vertical?point.x:point.y)>=12),
+    'Almost coincident horizontal and vertical relationships prefer distinct readable lanes');
+  assert(near.slice(1).every((point,index)=>point.x===near[index].x || point.y===near[index].y),
+    'Lane separation retains orthogonal routes');
+  const clear=context.behaviorBoardRoute(point(20,12),point(180,12),[],used);
+  assert(clear.every(point=>(vertical?point.x:point.y)===12),'An already separated lane keeps its straight route');
+}
+const narrowBoxes=[{x:-10,y:-20,width:220,height:20},{x:-10,y:8,width:220,height:20}];
+const narrowParallel=context.behaviorBoardRoute({x:20,y:4},{x:180,y:4},narrowBoxes,[[{x:0,y:1},{x:200,y:1}]]);
+assert(narrowParallel.length>1 && narrowParallel.slice(1).every((point,index)=>!context.behaviorBoardSegmentBlocked(narrowParallel[index],point,narrowBoxes)),
+  'Parallel clearance is a preference, never an obstacle that blocks a narrow valid connection');
 const restored=layout(graph,sizes,{});
 assert.deepEqual(clone(restored.map(({id,x,y})=>({id,x,y}))),clone(first.map(({id,x,y})=>({id,x,y}))),
   'Fresh layouts are deterministic across navigation');

@@ -29,12 +29,29 @@ async function check(unitId, runId, failFirst) {
   assert.equal(posts.length,1,'A lost response must query the original run, never dispatch a second behavior');
   const posted = JSON.parse(JSON.stringify(posts[0].options.body));
   assert.deepEqual(posted,{action:'run_behavior',request_id:runId,
-    params:{definition,capability_hash:'catalog',name:'顺序动作'}});
+    params:{definition,capability_hash:'catalog',name:'顺序动作',layout:{x:20}}});
   assert.equal(calls[1].path,unitId === 'go2'
     ? `/api/commands/go2/tasks/${runId}` : `/api/commands/${unitId}/runs/${runId}`);
 }
 
 (async()=>{
+  const receipts=[],nativeCalls=[],taskId='task_'+'1'.repeat(32);
+  const native=vm.createContext({crypto:webcrypto,AbortController,setTimeout,clearTimeout,
+    apiClient:{async request(path,options={}){
+      nativeCalls.push({path,method:options.method});
+      return options.method==='POST'?{accepted:true,status:'dispatched',task_id:taskId,result:'accepted'}
+        :{task_id:taskId,result:'ok'};
+    }}});
+  vm.runInContext(source+'\nthis.bus=commandBus;',native);
+  assert.equal((await native.bus.command('esp32_desk_led','SET_STEADY',{},
+    {onReceipt:receipt=>receipts.push(receipt)})).result,'ok');
+  assert.deepEqual(receipts.map(receipt=>receipt.result),['accepted','ok']);
+  assert(receipts.every(receipt=>receipt.task_id===taskId),'Native presentation retains the original server task ID');
+  assert.equal(nativeCalls.filter(call=>call.method==='POST').length,1);
+  assert.equal(nativeCalls[1].path,`/api/commands/esp32_desk_led/tasks/${taskId}`);
+  assert.equal((await native.bus.command('esp32_desk_led','SET_STEADY',{},
+    {onReceipt(){throw new Error('optional visual failed');}})).result,'ok',
+    'Optional presentation failures cannot change the execution result');
   await check('go2','go2_original',false);
   await check('go2','go2_lost_response',true);
   await check('esp32_desk_led','lamp_original',false);

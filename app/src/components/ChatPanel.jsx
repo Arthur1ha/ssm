@@ -90,7 +90,7 @@ function ChatWelcomeSuggestions({suggestions,onSend,disabled=false}) {
   return <section className="chat-welcome-suggestions" aria-label="你可以试试这么问">
     <p>你可以试试这么问：</p>
     <ul>{suggestions.map(text=><li key={text}><button type="button" disabled={disabled}
-      onClick={()=>onSend(text)}><span>{text}</span><span className="chat-welcome-suggestions__arrow" aria-hidden="true">↗</span></button></li>)}</ul>
+      onClick={()=>onSend(text)}><span>{text}</span></button></li>)}</ul>
   </section>;
 }
 

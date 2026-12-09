@@ -29,6 +29,16 @@ _NAMESPACE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _KEY = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
+class MemoryRevisionConflict(ValueError):
+    """An administrator attempted to overwrite a newer semantic-memory snapshot."""
+
+
+def _check_revision(data: dict, expected_revision: int | None) -> None:
+    if expected_revision is not None and (
+            type(expected_revision) is not int or expected_revision != data["revision"]):
+        raise MemoryRevisionConflict("memory was changed; reload before saving")
+
+
 def _path(role: str, space_id: str) -> Path:
     if not isinstance(role, str) or role not in _ROLES:
         raise ValueError("invalid_memory_role")
@@ -56,7 +66,7 @@ def _timestamp(value) -> bool:
 
 
 def _source(source: dict, *, persisted: bool = False) -> dict:
-    """Accept only provenance supplied by the trusted Graph tool adapter."""
+    """Accept provenance supplied by a trusted Graph tool or administrator API."""
     if not isinstance(source, dict):
         raise ValueError("invalid_memory_source")
     result = {
@@ -122,15 +132,16 @@ def _load(path: Path, role: str, space_id: str) -> dict:
     return data
 
 
-def _context(data: dict) -> dict:
+def _context(data: dict, *, include_source_text: bool = False) -> dict:
     entries = sorted(data["entries"].values(), key=lambda row: row["key"])
     projection = []
     for row in entries:
         entry = deepcopy(row)
         # Exact original user wording belongs to the audit trail. Repeating it
         # for every durable fact would turn semantic memory back into a chat log.
-        entry["source"] = {key: value for key, value in entry["source"].items()
-                           if key != "user_text"}
+        if not include_source_text:
+            entry["source"] = {key: value for key, value in entry["source"].items()
+                               if key != "user_text"}
         projection.append(entry)
     result = {"status": "available" if entries else "empty", "revision": data["revision"],
               "namespace": [data["space_id"], data["role"]], "entries": projection}
@@ -153,8 +164,16 @@ def long_term_context(role: str, space_id: str = "main") -> dict:
         return _context(_load(path, role, space_id))
 
 
+def management_context(role: str, space_id: str = "main") -> dict:
+    """Project current entries with their source wording for administrator review."""
+    path = _path(role, space_id)
+    with locked_directory(path.parent):
+        return _context(_load(path, role, space_id), include_source_text=True)
+
+
 def remember(role: str, *, key: str, content: str, kind: str = "preference",
-             source: dict, space_id: str = "main", before_commit: Callable[[], None] | None = None) -> dict:
+             source: dict, space_id: str = "main", before_commit: Callable[[], None] | None = None,
+             expected_revision: int | None = None) -> dict:
     """Upsert one explicitly learned fact; never silently evict another fact."""
     path = _path(role, space_id)
     key = _key(key)
@@ -166,6 +185,7 @@ def remember(role: str, *, key: str, content: str, kind: str = "preference",
         data = _load(path, role, space_id)
         if before_commit is not None:
             before_commit()
+        _check_revision(data, expected_revision)
         previous = data["entries"].get(key)
         if previous and previous["content"] == content and previous["kind"] == kind:
             return {"result": "ok", "changed": False, "revision": data["revision"],
@@ -187,7 +207,8 @@ def remember(role: str, *, key: str, content: str, kind: str = "preference",
 
 
 def forget(role: str, *, key: str, source: dict, space_id: str = "main",
-           before_commit: Callable[[], None] | None = None) -> dict:
+           before_commit: Callable[[], None] | None = None,
+           expected_revision: int | None = None) -> dict:
     """Retract a semantic fact while retaining its original and revision trail."""
     path = _path(role, space_id)
     key = _key(key)
@@ -196,6 +217,7 @@ def forget(role: str, *, key: str, source: dict, space_id: str = "main",
         data = _load(path, role, space_id)
         if before_commit is not None:
             before_commit()
+        _check_revision(data, expected_revision)
         if key not in data["entries"]:
             return {"result": "ok", "changed": False, "revision": data["revision"]}
         del data["entries"][key]

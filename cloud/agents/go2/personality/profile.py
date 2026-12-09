@@ -32,16 +32,20 @@ DEFAULT_PROMPT = """你是生活在这个空间里的机器狗。你亲近人，
 """.strip()
 TRAIT_SPECS = {
     "curiosity": {"label": "好奇心", "description": "影响空闲时触发探索评估的机会。",
+                  "category": "autonomy", "low_label": "较少评估探索", "high_label": "更常评估探索",
                   "effect": "空闲探索评估", "default": 70, "min": 0, "max": 100},
     "extraversion": {"label": "外向性", "description": "影响同伴交流机会及有人互动时的表达。",
+                     "category": "autonomy", "low_label": "偏向被动回应", "high_label": "偏向主动互动",
                      "effect": "社交与互动表达", "default": 80, "min": 0, "max": 100},
     "boldness": {"label": "大胆程度", "description": "在已有社交机会中，影响先观察还是尝试安全的可选姿态。",
+                 "category": "autonomy", "low_label": "偏向先观察", "high_label": "偏向参与互动",
                  "effect": "社交姿态候选", "default": 60, "min": 0, "max": 100},
 }
 
 
 _store = ProfileStore(agent_id="go2", path=PROFILE_FILE,
-                      name="呆呆狗", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS)
+                      name="呆呆狗", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      growth_supported=True)
 
 
 def get_profile() -> dict:
@@ -55,8 +59,9 @@ def update_profile(changes: dict, context) -> dict:
 
 
 def evolve_profile(delta: dict, date_str: str, *, expected_revision: int | None = None,
-                   prompt: str | None = None) -> dict:
-    return _store.evolve(delta, date_str, expected_revision=expected_revision, prompt=prompt)
+                   prompt: str | None = None, source_summary: str = "") -> dict:
+    return _store.evolve(delta, date_str, expected_revision=expected_revision, prompt=prompt,
+                         source_summary=source_summary)
 
 
 def get_evolution_metadata() -> dict:

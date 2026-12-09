@@ -32,8 +32,10 @@ DEFAULT_PROMPT = """你是生活在这个空间里的一盏灯。你有鲜明的
 """.strip()
 TRAIT_SPECS = {
     "social_initiative": {"label": "社交主动性", "description": "在已有活动内影响主动交谈机会。",
+                          "category": "autonomy", "low_label": "较少主动交谈", "high_label": "更愿意主动交谈",
                           "effect": "活动内主动交谈", "default": 70, "min": 0, "max": 100},
     "adjustment_sensitivity": {"label": "调光敏感度", "description": "仅在 reactive 模式下影响环境变化后的重新评估机会。",
+                               "category": "autonomy", "low_label": "等待更久再评估", "high_label": "更快重新评估",
                                "effect": "reactive 调光评估", "default": 50, "min": 0, "max": 100},
 }
 

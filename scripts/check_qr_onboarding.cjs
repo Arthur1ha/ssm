@@ -56,6 +56,7 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
     }
     await page.addStyleTag({ path: 'app/styles/tokens.css' });
     await page.addStyleTag({ path: 'app/styles/app.css' });
+    await page.addStyleTag({ path: 'app/styles/space-settings.css' });
     for (const file of ['utils/inputAttributes.js', 'ApiClient.js', 'utils/qrLibrary.js', 'utils/qrcode.vendor.js',
       'components/Toast.jsx', 'components/QrScanner.jsx', 'components/AdminSpaceDrawer.jsx', 'components/SessionGate.jsx', 'app.jsx']) {
       await page.addScriptTag({ content: compile(`app/src/${file}`) });
@@ -151,8 +152,23 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
     await page.evaluate(() => {
       const ctx = camera.getContext('2d');
       ctx.fillStyle = '#777'; ctx.fillRect(0, 0, camera.width, camera.height);
-      mountDialog('worker');
+      const opener=document.createElement('button');opener.id='fixture-scan-opener';opener.textContent='打开设备扫码';
+      let mounts=0;opener.onclick=()=>mountDialog('worker-'+(++mounts));
+      document.body.append(opener);opener.focus();opener.click();
     });
+    await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2
+      && !document.querySelector('.qr-scanner__overlay'));
+    assert.equal(await page.$eval('#root',node=>node.inert),true,'The camera modal makes the application inert');
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='关闭设备扫码');
+    for(let i=0;i<4;i++){
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(()=>Boolean(document.activeElement.closest('.device-scan-dialog'))),true,'Camera-modal keyboard focus escaped');
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.device-scan-dialog',{hidden:true});
+    assert.equal(await page.$eval('#root',node=>node.inert),false);
+    assert.equal(await page.$eval('#fixture-scan-opener',node=>node===document.activeElement),true,'Closing scanning restores its original entry focus');
+    await page.click('#fixture-scan-opener');
     await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2
       && !document.querySelector('.qr-scanner__overlay'));
     assert.equal(await page.$('.device-scan-dialog .qr-scanner__target'), null);

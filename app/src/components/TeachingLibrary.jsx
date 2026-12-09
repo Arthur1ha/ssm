@@ -179,7 +179,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
           {boardDraft && renderBoard({name:boardDraftName || '新的编排',policy_ids:[]},{kind:'board',resume:true},true,false,true)}
           {workboards?.error && <p className="teaching-library__error" role="alert">{workboards.error}</p>}
           {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建编排"
-            onClick={()=>navigate({kind:'board',fresh:true})}>＋ 新建编排</button>}
+            onClick={()=>navigate({kind:'board',fresh:true})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建编排</button>}
         </section>
         <section className="teaching-library__group" aria-label="行为库">
         <span className="teaching-library__group-label">行为库 <span>{records.length}</span></span>
@@ -195,7 +195,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
           {selected:!responseActive && target?.behavior_id===proposal.teaching_id}))}
         {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:!responseActive,draft:true})}
         {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
-          onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}>＋ 新建行为</button>}
+          onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建行为</button>}
         </section>
       </div>
       {removeError && !removeTarget && <p className="teaching-library__error" role="alert">{removeError}</p>}

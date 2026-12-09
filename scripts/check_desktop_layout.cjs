@@ -107,7 +107,8 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         if (url === '/api/people' || url.endsWith('/navigation/locations')) return [];
         if (url === '/api/admin/invite') return {enabled:true,version:1,share_id:'simulated-space'};
         if (url.endsWith('/personality')) return {name:getAgentDisplayName(decodeURIComponent(url.split('/')[3])),
-          prompt:'友好回应。',revision:1,traits:{},trait_specs:{}};
+          prompt:'友好回应。',autonomy_prompt:'多留意空间中的新变化。',revision:1,traits:{curiosity:70},
+          trait_specs:{curiosity:{label:'好奇心',category:'autonomy',description:'影响空闲探索评估。',min:0,max:100}}};
         return {};
       };
       window.useSsmCore=()=>({connected:true,agents:__agents,loadingAgents:false,hasLoadedAgents:true,
@@ -139,7 +140,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         const selectors=['.space-header','.home-space','.space-page > .chat-panel','.device-page','.device-page__header',
           '.device-overview','.device-page__body','.device-state-workspace','.behavior-shelf',
           '.behavior-board__canvas','.device-page__chat','.chat-panel__scroll','.chat-panel__footer',
-          '.chat-input','.space-menu__panel','.device-settings-panel','.space-drawer.is-open',
+          '.chat-input','.space-menu__panel','.device-agent-workspace','.agent-workspace','.space-drawer.is-open',
           '.invite-drawer.is-open','.training-drawer'];
         return Object.fromEntries(selectors.map(selector=>{
           const node=document.querySelector(selector);
@@ -169,7 +170,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
     for (const [width,height] of sizes) {
       await page.setViewport({width,height});
       const desktop=width>=1024;
-      for (const kind of ['home','lamp','go2']) {
+      for (const kind of (process.argv.includes('--devices-only')?['lamp','go2']:['home','lamp','go2'])) {
         const name=`${kind}-${width}x${height}`;
         await page.evaluate(kind=>__render(kind),kind);
         await page.waitForSelector(kind==='home'?'.home-space':'.behavior-workspace');
@@ -187,10 +188,11 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
             const r=node.getBoundingClientRect();
             return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom};
           };
-          const strip=document.querySelector('.chat-suggestions');
+          const strip=document.querySelector('.chat-suggestions,.chat-welcome-suggestions');
           return {
             expected:kind==='home'?SUGGESTIONS:(__fixtures[kind].card.suggestions || []),
-            questions:[...document.querySelectorAll('.chat-suggestions button')].map(button=>({text:button.textContent,...rect(button)})),
+            questions:[...document.querySelectorAll('.chat-suggestions button,.chat-welcome-suggestions button')].map(button=>({text:button.textContent,...rect(button)})),
+            welcome:!!document.querySelector('.chat-welcome-suggestions'),
             strip:strip?{scrollWidth:strip.scrollWidth,clientWidth:strip.clientWidth}:null,
             textbox:rect(document.querySelector('[aria-label="聊天消息"]')),
             send:rect(document.querySelector('[aria-label="发送消息"]')),
@@ -199,11 +201,12 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         assert.deepEqual(composer.questions.map(question=>question.text),composer.expected,name+' keeps the original suggested questions');
         if (desktop) {
           const footer=m['.chat-panel__footer'], input=m['.chat-input'];
+          const suggestionsFrame=composer.welcome?m['.chat-panel__scroll']:footer;
           for (const question of composer.questions) {
-            assert(question.x>=footer.x-1 && question.right<=footer.right+1
-              && question.y>=footer.y-1 && question.bottom<=footer.bottom+1
-              && question.x>=-1 && question.right<=width+1
-              && question.y>=-1 && question.bottom<=height+1,name+' suggested question needs scrolling to become visible: '+question.text);
+            assert(question.x>=suggestionsFrame.x-1 && question.right<=suggestionsFrame.right+1
+              && question.x>=-1 && question.right<=width+1,name+' suggested question overflows its conversation column: '+question.text);
+            if(!composer.welcome)assert(question.y>=footer.y-1 && question.bottom<=footer.bottom+1
+              && question.y>=-1 && question.bottom<=height+1,name+' footer question is clipped: '+question.text);
           }
           if (kind!=='home' && composer.strip) assert(composer.strip.scrollWidth<=composer.strip.clientWidth+1,name+' suggestions overflow horizontally');
           assert(input.h<68,name+' desktop input should be more compact than the original 68px');
@@ -270,24 +273,31 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
             }
           } else assert(board.bottom<=chat.y+1,name+' keeps mobile stacked board/chat');
         }
-        await page.click(kind==='home'?'.space-menu__trigger':'.device-header__settings');
-        const selector=kind==='home'?'.space-menu__panel':'.device-settings-panel';
-        await page.waitForSelector(selector,{visible:true});
-        const settings=await measure();
-        panelCheck(settings[selector],desktop,name+' settings',height);
-        await save(name+'-settings',settings);
-        await page.keyboard.press('Escape');
-        await page.waitForSelector(selector,{hidden:true});
-        if (kind!=='home') {
-          await page.click('.device-header__settings');
-          await page.waitForSelector('.device-settings-go2',{visible:true});
-          await page.click('.device-settings-go2');
-          await page.waitForSelector('.go2-assets-drawer.is-open',{visible:true});
-          const assets=await measure();
-          panelCheck(assets['.space-drawer.is-open'],desktop,name+' assets',height);
-          await save(name+'-assets',assets);
+        if (kind==='home') {
+          await page.click('.space-menu__trigger');
+          await page.waitForSelector('.space-menu__panel',{visible:true});
+          const settings=await measure();
+          panelCheck(settings['.space-menu__panel'],desktop,name+' settings',height);
+          await save(name+'-settings',settings);
           await page.keyboard.press('Escape');
-          await page.waitForSelector('.go2-assets-drawer.is-open',{hidden:true});
+          await page.waitForSelector('.space-menu__panel',{hidden:true});
+        } else {
+          assert.equal(await page.$('.device-header__settings,.device-settings-panel'),null,name+' retired settings must be absent');
+          assert.equal(await page.$('a[href$="/agent"]'),null,name+' raw Agent Card has no user-facing link');
+          const graph=await page.$eval('.behavior-board__world',node=>node.innerHTML);
+          await page.click('[data-device-view="agent"]');
+          await page.waitForSelector('#device-agent-workspace .agent-workspace',{visible:true});
+          await page.waitForSelector('[id^="agent-autonomy-"]',{visible:true});
+          const intelligence=await measure(),frame=intelligence['.device-agent-workspace'],editor=intelligence['.agent-workspace'];
+          assert(frame && frame.w>0 && frame.h>0,name+' intelligence has its own main work area');
+          assert(editor.scrollWidth<=editor.clientWidth+1,name+' intelligence editor overflows horizontally');
+          assert(frame.x>=0 && frame.right<=width+1 && frame.bottom<=height+1,name+' intelligence leaves the viewport');
+          if(desktop)closeEnough(frame.right,intelligence['.device-page__chat'].x,name+' intelligence retains the conversation column');
+          if(!desktop)assert(await page.$eval('.agent-workspace__content',node=>node.clientHeight>=100),name+' intelligence must leave usable space for editing');
+          await save(name+'-agent',intelligence);
+          await page.click('[data-device-view="orchestration"]');
+          await page.waitForSelector('#device-orchestration-workspace',{visible:true});
+          assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),graph,name+' view switching rebuilt the graph');
         }
       }
     }

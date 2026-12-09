@@ -96,7 +96,7 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
 
 /* One behavior editor shared by robot and lamp. Only a transition's triangle
  * calls onExecute; all other gestures edit a draft or the camera. */
-function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = [],canEdit = false,busy = false,
+function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = [],controlReceipt=null,canEdit = false,busy = false,
   onSave,onExecute,onSelection,onDraftChange,workspaceRequest,boardNavigation,onDirtyChange,onControl,
   baseControlEdits=[],baseControlsReady=true,onSaveBaseControl,onRemoveBaseControl,
   velocityControl,controlContext={},composition=null,instanceId,active=true,behaviorRecords=[],onOpenBehavior,workboardRoot=false}) {
@@ -148,6 +148,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const [menu,setMenu] = useState(null);
   const [notice,setNotice] = useState('');
   const [error,setError] = useState('');
+  const [completedControl,setCompletedControl] = useState(null);
+  const seenControlCompletion=useRef(null);
   useEffect(()=>{
     if(!notice || connection || armed)return;
     const timer=setTimeout(()=>setNotice(''),1000);
@@ -503,7 +505,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     for(const edge of graph.edges.filter(edge=>edge.external_trigger))entries.set(B.decisionKey(edge.source,edge.external_trigger),
       {entry_node:edge.source,trigger:B.copy(edge.external_trigger)});
     callbacks.current.onDraftChange?.(payload && workboardRoot?{...payload,external_entries:[...entries.values()]}:payload);
-  },[graph,selected,catalog,sizes,pendingActions]);
+  },[graph,selected,catalog,sizes,pendingActions,active]);
   useEffect(()=>{
     // Keep chat scope in step with the board after deselection, deletion,
     // undo and saved identity changes. Opened records keep their edit scope
@@ -1437,11 +1439,16 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     return <span className="behavior-state__glyph" aria-hidden="true"><BehaviorStateMark
       field={single?.field} value={single?.value} view={behaviorStateView(card,single?.field,single?.value)}/></span>;
   };
-  const triggerFor=item=>graph.behaviorGraph?(workboardRoot && item.external_trigger || item.definition?.trigger):item.response_trigger;
+  const triggerFor=item=>{
+    const trigger=graph.behaviorGraph?(workboardRoot && item.external_trigger || item.definition?.trigger):item.response_trigger;
+    // Untouched native controls are manually requested. The editable base
+    // projection must not turn that missing stored event into continuation.
+    return trigger || (graph.kind==='base' && !item.editing?{event_id:'user.request',where:{}}:null);
+  };
   const eventLabelFor=item=>{
     const trigger=triggerFor(item);
     if(item.awaitingEventSelection)return '待选择事件';
-    if(!trigger)return graph.kind==='base' && !item.editing && !item.base_source_transition_id?'用户请求':'自动继续';
+    if(!trigger)return '自动继续';
     if(trigger.event_id==='user.request')return '用户请求';
     const label=behaviorTransitionEventLabel(null,{trigger},catalog);
     const entry=workboardRoot && [graph.entry,...(graph.entries || [])].includes(item.source);
@@ -1457,7 +1464,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     return <div className="behavior-trigger-inline">
       {paused && <span className="behavior-event-unavailable" title="可在画布顶部恢复自动响应">自动启动已暂停</span>}
       <select aria-label="触发事件" data-field="event" title="触发时机"
-        value={selectedGroup?.id || (trigger?'unavailable':graph.kind==='base' && !item.editing?'user.request':'')} disabled={!canEdit || graph.kind==='base' && !baseControlsReady}
+        value={selectedGroup?.id || (trigger?'unavailable':'')} disabled={!canEdit || graph.kind==='base' && !baseControlsReady}
         onChange={event=>{const group=eventCards.find(row=>row.id===event.target.value);try{
           updateTrigger({...item,definition},group?.variants?.[0] || group || null);
         }catch(error){setError(error.message);}}}>
@@ -1504,12 +1511,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       </div>
     </div>;
   };
-  const renderControlTransition=(item,geometry,{focused=false,executionOnly=false}={})=>{
+  // Buttons and paths share the same current control gate. A stop button does
+  // not imply that its movement transition can be started again.
+  const controlExecutionFor=item=>{
     const allChoices=item.alternatives || [];
     const currentChoice=item.sources?B.baseControlChoice(item,liveState):null;
     const choices=item.sources?[currentChoice || allChoices[0]].filter(Boolean):allChoices;
     const selected=choices.find(choice=>choice.id===item.controlTransition?.id) || choices[0];
-    if(!selected)return null;
+    if(!selected)return {disabled:true};
     const spec=selected.controlSpec,definition=selected.definition,params=selected.controlParams || {};
     const native=selected.controlTransition.velocity_control;
     const velocityPhase=velocityControl?.transitionId===selected.id?velocityControl.phase:'idle';
@@ -1532,13 +1541,31 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const coordinateIssue=params.target_type==='coordinate' && params.localization_session_id
       && params.localization_session_id!==catalog?.bindings?.localization_session_id?'定位地图已变化，请重新设置坐标。':'';
     const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || coordinateIssue || parameterIssues[0] || velocityIssue || '';
+    const disabled=native?velocityActive?velocityPhase==='stopping':!!controlIssue || !velocityControl || busy || submitting
+      :!!controlIssue || !onControl || (!immediate && (busy || submitting));
+    return {selected,spec,definition,params,native,velocityPhase,velocityActive,navigation,isNavigation,actionOptions,controlIssue,immediate,disabled};
+  };
+  const nativeControlFor=item=>item.controlTransition && !item.editing && !item.base_source_transition_id?item
+    :item.base_source_transition_id && !item.editing && !item.base_record && !item.dirty && !pendingActions[item.id]?item.controlOriginal || item:null;
+  const executionDisabled=item=>busy || submitting || !onExecute || issuesFor(item).length>0;
+  const connectionIsAvailable=original=>{
+    // Graph triangles test actions in isolation, rather than promising that an
+    // event or decision branch is currently eligible to run.
+    if(graph.behaviorGraph || original.readOnly || original.observation || original.structural)return false;
+    const item=graph.kind==='base'?baseEditorItem(original) || original:original;
+    const control=nativeControlFor(item);
+    if(control){const state=controlExecutionFor(control);return !state.disabled && !state.velocityActive;}
+    return !executionDisabled(item);
+  };
+  const renderControlTransition=(item,geometry,{focused=false,executionOnly=false}={})=>{
+    const {selected,spec,definition,params,native,velocityPhase,velocityActive,navigation,isNavigation,actionOptions,controlIssue,immediate,disabled}=controlExecutionFor(item);
+    if(!selected)return null;
     const isSelected=edge?.id===item.id;
     const expanded=focused && expandedEdge===item.id;
     const executeButton=<button type="button" className="behavior-execute" data-behavior-play={item.id}
         aria-label={native?velocityActive?'停止移动':'开始持续移动':`执行控制：${selected.label}`}
         title={native && velocityActive?'停止当前移动':controlIssue || (native?'按所选方向和速度持续移动':'执行一次')}
-        disabled={native?velocityActive?velocityPhase==='stopping':!!controlIssue || !velocityControl || busy || submitting
-          :!!controlIssue || !onControl || (!immediate && (busy || submitting))}
+        disabled={disabled}
         onClick={async event=>{event.stopPropagation();setError('');
           if(native){
             if(velocityActive){await velocityControl.stop('user_stop');return;}
@@ -1556,7 +1583,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       data-transition-expanded={expanded?'true':'false'}
       data-control-action={selected.controlTransition.action} data-control-source={selected.controlTransition.src} data-control-target={selected.controlTransition.dst} data-step-count={1}
       data-native-velocity={native?'true':undefined} data-velocity-phase={native?velocityPhase:undefined}
-      className={`behavior-transition behavior-transition--control${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${isSelected?' is-selected':''}`}
+      className={`behavior-transition behavior-transition--control${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${availableConnections.has(item.id)?' is-available':''}${runtime.requested.has(item.id)?' is-requested':''}${isSelected?' is-selected':''}`}
       style={focused?undefined:{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={selected.label}
       onKeyDown={event=>{if(event.target===event.currentTarget && ['Enter',' '].includes(event.key)){event.preventDefault();selectEdge(item);}}}
       onPointerDown={event=>{if(!focused)startEventDrag(event,item);}} onClick={event=>{event.stopPropagation();
@@ -1631,11 +1658,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       }
     };
     const expanded=focused && expandedEdge===item.id;
-    const nativeButton=item.base_source_transition_id && !item.editing && !item.base_record && !item.dirty && !pendingActions[item.id]
-      ?renderControlTransition(item.controlOriginal || item,geometry,{focused,executionOnly:true}):null;
+    const nativeControl=nativeControlFor(item);
+    const nativeButton=nativeControl?renderControlTransition(nativeControl,geometry,{focused,executionOnly:true}):null;
     const userRequested=graph.behaviorGraph && definition.trigger?.event_id==='user.request';
     const executeButton=nativeButton || <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`${userRequested?'请求转换':graph.behaviorGraph?'测试转换':'执行转换'}：${item.name}`} title={!onExecute?'请先保存，再测试动作。':issuesFor(item)[0] || (userRequested?'请求执行此转换，按编排继续；等待中的原运行将从这里续接':graph.behaviorGraph?'仅测试此转换的动作，不启动整个行为':'手动执行这条转换的全部动作')}
-        disabled={busy || submitting || !onExecute || issuesFor(item).length>0}
+        disabled={executionDisabled(item)}
         onClick={event=>{event.stopPropagation();execute(item);}}>{graph.behaviorGraph?'▷':'▶'}</button>;
     if(executionOnly)return executeButton;
     const addActionButton=editable && definition.steps.length>0 && <button type="button" className="behavior-add-step" aria-label="接续动作" title="添加动作"
@@ -1656,7 +1683,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       data-workboard-transition={workboardRoot?'true':undefined}
       data-teaching-id={item.teaching_id || undefined} data-proposal-id={item.proposal_id || undefined}
       data-direct-control={item.base_source_transition_id || undefined}
-      data-step-count={definition.steps.length} className={`behavior-transition${branches.length?' behavior-transition--branch':''}${item.behavior?' behavior-transition--call':''}${item.behavior && childRecord?.definition?.steps?.length===1?' behavior-transition--single-call':''}${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
+      data-step-count={definition.steps.length} className={`behavior-transition${branches.length?' behavior-transition--branch':''}${item.behavior?' behavior-transition--call':''}${item.behavior && childRecord?.definition?.steps?.length===1?' behavior-transition--single-call':''}${expanded?' is-expanded behavior-transition--focused':' behavior-transition--compact'}${availableConnections.has(item.id)?' is-available':''}${runtime.requested.has(item.id)?' is-requested':''}${selected===item.id?' is-selected':''}${status?.text?' has-result':''}`}
       style={focused?undefined:{left:geometry.x,top:geometry.y}} role="group" tabIndex={0} aria-label={item.name}
       onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter' || event.key===' ')){event.preventDefault();selectEdge(item);}}} onPointerDown={event=>{if(!focused)startEventDrag(event,item);}}
       onClick={event=>{event.stopPropagation();if(ignoreCardClick.current)return;
@@ -1798,20 +1825,35 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const renameBehavior=name=>changeGraph(previous=>({...previous,name,
     edges:previous.edges.map(item=>item.definition?{...item,name,dirty:true}:item)}));
   const stateCount=<span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>;
-  const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,
+  const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,liveState,runFacts,controlContext,
     workspaceName,renameBehavior,stateCount,
     scenePoint,worldPoint,fit,keepView:()=>{manualView.current=true;}};
   const compositionHeader=typeof composition?.header==='function'?composition.header(compositionContext):composition?.header;
   const compositionScene=composition?.scene?.(compositionContext);
   const compositionInspector=typeof composition?.inspector==='function'?composition.inspector(compositionContext):composition?.inspector;
   const presentDialog=(element,portal=false)=>compact || portal?ReactDOM.createPortal(<div className="response-workspace behavior-workspace workbench-modal-portal">{element}</div>,document.body):element;
-  const graphFacts=graph.behaviorGraph?B.runFactsFor(graph.behaviorIdentity,Array.isArray(runFacts)?runFacts:[],liveState?.epoch):[];
-  const flowRun=graph.runtime_graph_run_id || [...graphFacts].reverse().find(fact=>fact.flow_run_id)?.flow_run_id;
-  const flowFact=flowRun?[...graphFacts].reverse().find(fact=>fact.flow_run_id===flowRun
-    && (fact.flow_node_id || fact.flow_transition_id)):null;
-  const flowEdge=flowFact?.flow_transition_id?graph.edges.find(edge=>edge.id===flowFact.flow_transition_id):null;
-  const flowNode=flowFact?.flow_node_id || (flowFact?.fact_kind==='result' && ['ok','accepted'].includes(flowFact.status)
-    ?flowEdge?.completionTarget || flowEdge?.target:flowEdge?.source);
+  const runtime=B.boardRuntime({...graph,edges:graph.edges.map(item=>graph.kind==='base'?baseEditorItem(item) || item:item)},
+    Array.isArray(runFacts)?runFacts:[],liveState || {},{...controlContext,unitId:card?.unit_id,machine:card?.state_machine,velocity:velocityControl,
+      controlReceipt,capabilityHash:catalog?.hash});
+  const completionKey=controlReceipt?.status==='ok' && controlReceipt.taskId
+    ?`${controlReceipt.unitId}:${controlReceipt.taskId}:${controlReceipt.transitionId}`:null;
+  useEffect(()=>{
+    if(!completionKey || !active || !runtime.controlEdgeId){
+      if(completionKey)seenControlCompletion.current=completionKey;
+      setCompletedControl(null);return;
+    }
+    if(seenControlCompletion.current===completionKey)return;
+    seenControlCompletion.current=completionKey;
+    // Instant actions can finish between browser frames. A finite receipt
+    // trace shows what completed without keeping the task or physical state busy.
+    const timing=getComputedStyle(document.documentElement).getPropertyValue('--motion-connect').trim();
+    const duration=parseFloat(timing)*(timing.endsWith('ms')?1:1000);
+    if(!Number.isFinite(duration) || duration<=0)return;
+    setCompletedControl({key:completionKey,edgeId:runtime.controlEdgeId});
+    const timer=setTimeout(()=>setCompletedControl(null),duration);
+    return()=>clearTimeout(timer);
+  },[completionKey,runtime.controlEdgeId,active]);
+  const flowNode=runtime.nodeId;
   const focusedRawItem=graph.edges.find(item=>item.id===expandedEdge);
   const focusedItem=(graph.kind==='base'?baseEditorItem(focusedRawItem):null) || focusedRawItem;
   const focusedControl=focusedItem?.controlTransition && !focusedItem.editing && !focusedItem.base_source_transition_id
@@ -1823,12 +1865,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     :graph.nodes.find(node=>node.id===focusedItem?.source)?.label;
   const focusedTarget=focusedControl?B.stateSpec(card,catalog,focusedControl.controlSpec.state_field,focusedControl.controlTransition.dst).label
     :graph.nodes.find(node=>node.id===focusedItem?.target)?.label;
+  const availableConnections=new Set(graph.edges.filter(connectionIsAvailable).map(item=>item.id));
   const executionOnly=B.executionOnlyNodes(graph);
-  const nodeIsCurrent=node=>!B.isPhaseNode(node) && !controlContext.offline && !controlContext.stale
-    && (!card?.state_machine?.connection_field || liveState?.[card.state_machine.connection_field]!==false)
-    && (node.field!==card?.state_machine?.regions?.find(region=>region.id===card.state_machine.primary_region)?.state_field || !card?.state_machine?.freshness_field
-      || liveState?.[card.state_machine.freshness_field]!==false)
-    && liveState?.[node.field]===node.value;
+  const nodeIsCurrent=node=>B.nodeIsCurrent(card,node,liveState || {},controlContext);
   return <section className="behavior-workspace" aria-label="设备行为工作台">
     {composition?.showMaterials!==false && <section className="behavior-shelf" aria-label="设备能力">
       <div className="behavior-shelf__heading"><span>设备能力</span><button type="button" onClick={()=>setCollapsed(value=>!value)} aria-expanded={!collapsed}>{collapsed?'展开 ⌄':'收起 ⌃'}</button></div>
@@ -1903,16 +1942,24 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             data-behavior-region={region.id} style={{left:region.x,top:region.y}}>{region.label}</span>)}
           <svg className="behavior-board__connections" aria-hidden="true" style={{overflow:'visible'}}>
             <defs>
-              <marker id={`behavior-arrow-${viewId}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
+              <marker id={`behavior-arrow-${viewId}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
+              <marker id={`behavior-arrow-available-${viewId}`} className="behavior-arrow--available" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
               <marker id={`behavior-arrow-selected-${viewId}`} className="behavior-arrow--selected" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M 2 1 L 8 5 L 2 9"/></marker>
             </defs>
-            {decisionGroups.map(group=><g key={group.key} className="behavior-decision-input" data-behavior-decision-input={group.key}>
-              {group.paths.map((path,index)=><path key={index} d={path} className="behavior-connection-line" vectorEffect="non-scaling-stroke"
-                markerEnd={`url(#behavior-arrow-${viewId})`}/>)}
+            {decisionGroups.map(group=><g key={group.key} className="behavior-decision-input" data-behavior-decision-input={group.key}
+              data-transition-running={group.branches.some(branch=>runtime.running.has(branch.id))?'true':'false'}>
+              {group.paths.map((path,index)=><g key={index}>
+                <path d={path} className="behavior-connection-line" vectorEffect="non-scaling-stroke" markerEnd={`url(#behavior-arrow-${viewId})`}/>
+                {group.branches.some(branch=>runtime.running.has(branch.id)) && <path d={path} className="behavior-connection-flow" vectorEffect="non-scaling-stroke"/>}
+              </g>)}
             </g>)}
             {connectionGeometries.map(item=><g key={item.id} data-behavior-connection={item.id} data-behavior-link={item.isLink?'true':undefined}
               data-transition-selected={selected===item.id?'true':'false'}
-              className={`${selected===item.id?'is-selected':''}`}>{item.title && <title>{item.title}</title>}
+              data-transition-available={availableConnections.has(item.id)?'true':'false'}
+              data-transition-running={runtime.running.has(item.id)?'true':'false'}
+              data-transition-requested={runtime.requested.has(item.id)?'true':'false'}
+              data-transition-recent={completedControl?.edgeId===item.id?'true':'false'}
+              className={`${availableConnections.has(item.id)?'is-available ':''}${runtime.requested.has(item.id)?'is-requested ':''}${selected===item.id?'is-selected':''}`}>{item.title && <title>{item.title}</title>}
               {item.paths.map((path,index)=><g key={index}>
                 {!item.isLink && <path d={path} className="behavior-connection-hit" fill="none"
                   style={{stroke:'transparent',strokeWidth:12,pointerEvents:'stroke',cursor:'pointer'}}
@@ -1921,7 +1968,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
                     if(transition)selectEdge(transition);
                   }}/>}
                 <path d={path} className="behavior-connection-line" vectorEffect="non-scaling-stroke"
-                  markerEnd={`url(#behavior-arrow-${selected===item.id?'selected-':''}${viewId})`}/>
+                  markerEnd={`url(#behavior-arrow-${selected===item.id?'selected-':availableConnections.has(item.id) || runtime.requested.has(item.id)?'available-':''}${viewId})`}/>
+                {(runtime.running.has(item.id) || completedControl?.edgeId===item.id) && <path key={runtime.running.has(item.id)?'running':completedControl.key} d={path}
+                  className={`behavior-connection-flow${runtime.running.has(item.id)?'':' behavior-connection-flow--completed'}`} vectorEffect="non-scaling-stroke"/>}
               </g>)}</g>)}
             {dragPreview && <path className="behavior-port-preview" d={`M ${dragPreview.from.x} ${dragPreview.from.y} L ${dragPreview.x} ${dragPreview.y}`}/>}
           </svg>

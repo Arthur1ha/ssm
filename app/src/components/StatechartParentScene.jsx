@@ -34,8 +34,10 @@ function statechartParentLayout(record,callId,childBounds) {
     graphOrigin:{x:frame.x+32-(childBounds?.x || 0),y:frame.y+72-(childBounds?.y || 0)}};
 }
 
-function StatechartParentScene({layout,card,catalog,records,path,onBack}) {
+function StatechartParentScene({layout,card,catalog,records,path,onBack,liveState={},runFacts=[],controlContext={}}) {
   const B=BehaviorDraft;
+  const graph=B.graphFromRecord(card,catalog,path[0]);
+  const runtime=B.boardRuntime(graph,runFacts,liveState,{...controlContext,unitId:card?.unit_id,machine:card?.state_machine});
   const label=node=>catalog?.state_fields?.[node?.field]?.labels?.[node?.value] || node?.value || '状态';
   const stateMark=node=>{
     const single=node.sourceAlternatives?.length>1?null:node;
@@ -51,6 +53,8 @@ function StatechartParentScene({layout,card,catalog,records,path,onBack}) {
   return <div className="statechart-parent-scene" data-statechart-parent="true">
     <svg className="statechart-parent-connections"><defs><marker id="statechart-parent-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1 8 5 2 9"/></marker></defs>
       {groups.map(group=>{const source=layout.nodes.find(node=>node.id===group.source);return <g key={group.key}><path d={pathTo({x:source.x+60,y:source.y},{x:group.x-24,y:group.y})}/>
+        {layout.edges.some(edge=>runtime.running.has(edge.id) && B.decisionKey(edge.source,edge.trigger)===group.key)
+          && <path className="behavior-connection-flow" d={pathTo({x:source.x+60,y:source.y},{x:group.x-24,y:group.y})}/>}
         {group.trigger && <foreignObject x={source.x-65} y={source.y-59} width="140" height="26"><span className="statechart-parent-edge-label">{trainingSharedEventText(group.trigger,catalog)}</span></foreignObject>}</g>;})}
       {layout.edges.map(edge=>{
         const source=layout.nodes.find(node=>node.id===edge.source),target=layout.nodes.find(node=>node.id===edge.target);if(!source || !target)return null;
@@ -62,14 +66,18 @@ function StatechartParentScene({layout,card,catalog,records,path,onBack}) {
         const record=records.find(record=>record.teaching_id===edge.behavior?.teaching_id);
         const title=[edge.trigger?trainingSharedEventText(edge.trigger,catalog):'',edge.behavior?record?.name || '引用行为':behaviorTransitionActionLabel({steps:edge.steps},catalog)].filter(Boolean).join(' · ');
         const route=bypass?`M ${from.x} ${from.y} H ${bypass.left} V ${bypass.y} H ${bypass.right} V ${to.y} H ${to.x}`:pathTo(from,to);
-        return <g key={edge.id}><path d={route} markerEnd="url(#statechart-parent-arrow)"/>
+        return <g key={edge.id} data-parent-transition={edge.id} data-transition-running={runtime.running.has(edge.id)?'true':'false'}><path d={route} markerEnd="url(#statechart-parent-arrow)"/>
+          {runtime.running.has(edge.id) && <path d={route} className="behavior-connection-flow"/>}
           {returnNode && <path d={pathTo({x:target.x,y:target.y+28},{x:returnNode.x,y:returnNode.y+28})} markerEnd="url(#statechart-parent-arrow)"><title>任务完成并确认停稳后回到{label(returnNode)}</title></path>}
           {expanded && <path d={pathTo({x:frame.x+frame.width,y:frame.y+frame.height/2},{x:target.x-60,y:target.y})} markerEnd="url(#statechart-parent-arrow)"/>}
+          {expanded && runtime.running.has(edge.id) && <path className="behavior-connection-flow" d={pathTo({x:frame.x+frame.width,y:frame.y+frame.height/2},{x:target.x-60,y:target.y})}/>}
           {!expanded && <foreignObject x={bypass?frame.x+8:from.x+10} y={bypass?bypass.y-35:Math.min(from.y,to.y)-32} width={bypass?frame.width-16:Math.max(110,to.x-from.x-20)} height="30"><span className="statechart-parent-edge-label">{title}</span></foreignObject>}
         </g>;
       })}
     </svg>
-    {layout.nodes.map(node=><div key={node.id} className="behavior-state statechart-parent-state" data-parent-state={node.id}
+    {layout.nodes.map(node=><div key={node.id} className={`behavior-state statechart-parent-state${B.nodeIsCurrent(card,node,liveState,controlContext)?' is-physical':''}${runtime.nodeId===node.id?' is-flow-current':''}`} data-parent-state={node.id}
+      data-node-physical={B.nodeIsCurrent(card,node,liveState,controlContext)?'true':'false'}
+      data-node-running={runtime.nodeId===node.id?'true':'false'}
       style={{left:node.x-60,top:node.y-28}}><span className="behavior-state__content">
         <span className="behavior-state__glyph">{stateMark(node)}</span>
         <span className="behavior-state__label">{label(node)}</span>

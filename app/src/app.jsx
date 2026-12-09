@@ -75,12 +75,10 @@ function App({ session, logout, refreshSession }) {
   const traceRequests = useRef(new Map());
   const pendingReplies = useRef([]);
   const nextRequestId = useRef(Date.now());
-  const [trainingOpen,   setTrainingOpen]   = useState(false);
-  const [inviteOpen,  setInviteOpen]  = useState(false);
   const [spaceOpen,   setSpaceOpen]   = useState(false);
-  const [orchestratorOpen, setOrchestratorOpen] = useState(false);
-  const [peopleOpen,  setPeopleOpen]  = useState(false);
+  const [settingsRefreshRevision, setSettingsRefreshRevision] = useState(0);
   const [deviceScanOpen, setDeviceScanOpen] = useState(false);
+  const deviceScanFromSettings = useRef(false);
   const deviceBinding = useRef(false);
   const { toast, showToast } = useToast();
   const toastAnchorRef = useRef(null);
@@ -98,6 +96,7 @@ function App({ session, logout, refreshSession }) {
     const code = String(value || '').trim();
     if (!/^ssm-device:v1:(esp32_desk|go2):[A-Za-z0-9_-]+$/.test(code)) {
       showToast('请使用空间管理中的设备标签');
+      if (deviceScanFromSettings.current) {deviceScanFromSettings.current = false;setSpaceOpen(true);}
       return;
     }
     deviceBinding.current = true;
@@ -113,6 +112,7 @@ function App({ session, logout, refreshSession }) {
           onClick: async () => {
             await apiClient.request(`/api/admin/devices/${encodeURIComponent(result.device_id)}`, { method: 'DELETE' });
             await refreshAgents();
+            setSettingsRefreshRevision(value => value + 1);
           },
         } } : {});
       refreshAgents();
@@ -124,6 +124,8 @@ function App({ session, logout, refreshSession }) {
     } finally {
       clearTimeout(timeout);
       deviceBinding.current = false;
+      setSettingsRefreshRevision(value => value + 1);
+      if (deviceScanFromSettings.current) {deviceScanFromSettings.current = false;setSpaceOpen(true);}
     }
   };
 
@@ -343,10 +345,7 @@ function App({ session, logout, refreshSession }) {
               onClick={() => setDeviceScanOpen(true)} aria-label="扫描设备" title="扫描设备">
               <Icon name="scan" size={18}/>
             </button>}
-            {session.actor === 'admin' && <SpaceMenu
-              onShareSpace={() => setInviteOpen(true)} onTraining={() => setTrainingOpen(true)}
-              onSpaceSettings={() => setSpaceOpen(true)} onOrchestratorSettings={() => setOrchestratorOpen(true)}
-              onPeople={() => setPeopleOpen(true)} onExit={logout}/>}
+            {session.actor === 'admin' && <SpaceMenu open={spaceOpen} onOpen={() => setSpaceOpen(true)}/>}
           </div>
         </div>
 
@@ -396,16 +395,19 @@ function App({ session, logout, refreshSession }) {
 
         </>}
 
-        {session.actor === 'admin' && trainingOpen && <TrainingDrawer
-          training={training} agents={agents}
-          onClose={() => setTrainingOpen(false)}/>}
-        {session.actor === 'admin' && <AdminInviteDrawer open={inviteOpen} onClose={() => setInviteOpen(false)}/>}
-        {session.actor === 'admin' && <AdminSpaceDrawer open={spaceOpen} onClose={() => setSpaceOpen(false)} onDevicesChanged={refreshAgents} onSpaceRenamed={() => { refreshSession().catch(() => {}); }}/>}
-        {session.actor === 'admin' && <OrchestratorSettingsDrawer open={orchestratorOpen} onClose={() => setOrchestratorOpen(false)}/>}
-        {session.actor === 'admin' && <SpacePeopleDrawer open={peopleOpen} onClose={() => setPeopleOpen(false)}/>}
-        {session.actor === 'admin' && deviceScanOpen && <DeviceScanDialog onClose={() => setDeviceScanOpen(false)}
-          onScan={handleDeviceScan} onError={message => { setDeviceScanOpen(false); showToast(message); }}/>}
-        {toast && <Toast key={toast.id} notice={toast} anchorRef={hasLoadedAgents ? toastAnchorRef : undefined}/>}
+        {session.actor === 'admin' && <SpaceSettingsDialog open={spaceOpen} onClose={() => setSpaceOpen(false)}
+          spaceName={session.space_name} onDevicesChanged={refreshAgents}
+          refreshKey={settingsRefreshRevision} notice={toast}
+          onSpaceRenamed={() => { refreshSession().catch(() => {}); }} onExit={logout}
+          onAddDevice={() => { deviceScanFromSettings.current = true;setSpaceOpen(false);setDeviceScanOpen(true); }}/>}
+        {session.actor === 'admin' && deviceScanOpen && <DeviceScanDialog onClose={() => {
+          setDeviceScanOpen(false);
+          if (deviceScanFromSettings.current) {deviceScanFromSettings.current = false;setSpaceOpen(true);}
+        }} onScan={handleDeviceScan} onError={message => {
+          setDeviceScanOpen(false);showToast(message);
+          if (deviceScanFromSettings.current) {deviceScanFromSettings.current = false;setSpaceOpen(true);}
+        }}/>}
+        {toast && !spaceOpen && <Toast key={toast.id} notice={toast} anchorRef={hasLoadedAgents ? toastAnchorRef : undefined}/>}
       </div>
 
       {/* ── 设备页：叠在主屏之上，CSS 滑入/滑出 ── */}
@@ -438,15 +440,34 @@ function App({ session, logout, refreshSession }) {
 window.App = App;
 
 function DeviceScanDialog({ onClose, onScan, onError }) {
+  const panel = React.useRef(null), close = React.useRef(onClose);
+  close.current = onClose;
   React.useEffect(() => {
-    const onKey = event => { if (event.key === 'Escape') onClose(); };
+    const previous = document.activeElement, root = document.getElementById('root'), wasInert = root?.inert;
+    if (root) root.inert = true;
+    const frame = requestAnimationFrame(() => panel.current?.querySelector('button')?.focus());
+    const onKey = event => {
+      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();close.current();}
+      if (event.key === 'Tab') {
+        const controls = [...panel.current.querySelectorAll('button:not([disabled])')].filter(node => node.getClientRects().length);
+        const first = controls[0], last = controls[controls.length - 1];
+        if (!panel.current.contains(document.activeElement)) {event.preventDefault();first?.focus();}
+        else if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
+        else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      cancelAnimationFrame(frame);window.removeEventListener('keydown', onKey);
+      if (root) root.inert = wasInert;
+      if (previous?.isConnected && previous.getClientRects().length && !previous.closest('[inert],[hidden]')) previous.focus({preventScroll:true});
+    };
+  }, []);
 
-  return <div className="device-scan-backdrop" role="presentation" onClick={onClose}>
-    <section className="device-scan-dialog" role="dialog" aria-modal="true" aria-label="扫描设备二维码" onClick={event => event.stopPropagation()}>
+  return ReactDOM.createPortal(<div className="device-scan-backdrop" role="presentation" onClick={onClose}>
+    <section ref={panel} className="device-scan-dialog" role="dialog" aria-modal="true" aria-label="扫描设备二维码" onClick={event => event.stopPropagation()}>
+      <button type="button" className="icon-button device-scan-dialog__close" onClick={onClose} aria-label="关闭设备扫码"><Icon name="x" size={18}/></button>
       <QrScanner onScan={onScan} onError={onError} frameOnly/>
     </section>
-  </div>;
+  </div>, document.body);
 }

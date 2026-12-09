@@ -754,6 +754,97 @@
         flow_run_id:fact.training_graph_run_id || result.training_graph_run_id}];
     });
   }
+  function nodeIsCurrent(card,node,state={},context={}) {
+    const machine=card?.state_machine,region=getRegions(card).find(region=>region.state_field===node.field);
+    return !context.offline && !context.stale && (!machine?.connection_field || state[machine.connection_field]!==false)
+      && (region?.id!==machine?.primary_region || !machine?.freshness_field || state[machine.freshness_field]!==false)
+      && state[node.field]!=null && state[node.field]===node.value;
+  }
+  // Runtime decoration only. Match exact run/step/version identities; a call
+  // cannot reopen a step whose receipt has already arrived.
+  function boardRuntime(graph,facts=[],state={},context={}) {
+    const edges=graph.edges || graph.transitions || [],running=new Set(),requested=new Set();
+    let controlEdgeId=null;
+    const valid=facts.filter(fact=>(!state.epoch || !fact.device_epoch || fact.device_epoch===state.epoch)
+      && (!context.unitId || !(fact.target_unit_id || fact.agent_id || fact.unit_id)
+        || (fact.target_unit_id || fact.agent_id || fact.unit_id)===context.unitId));
+    const runOf=fact=>fact.flow_run_id || fact.training_graph_run_id || fact.run_id;
+    const latestRun=rows=>[...new Set(rows.map(runOf).filter(Boolean))].at(-1);
+    const latest=rows=>rows.reduce((previous,fact)=>{
+      if(!previous)return fact;
+      const timed=Number.isFinite(fact.ts) && Number.isFinite(previous.ts)?fact.ts-previous.ts:0;
+      const order=timed || (Number.isFinite(fact.sequence) && Number.isFinite(previous.sequence)?fact.sequence-previous.sequence:1);
+      return order>0 || order===0 && fact.fact_kind==='result'?fact:previous;
+    },null);
+    const currentStep=rows=>{
+      const closed=new Set(rows.filter(fact=>fact.fact_kind==='result' && fact.step_id)
+        .map(fact=>`${fact.run_id}:${fact.step_id}`));
+      return latest(rows.filter(fact=>['call','result'].includes(fact.fact_kind)
+        && !(fact.fact_kind==='call' && closed.has(`${fact.run_id}:${fact.step_id}`))));
+    };
+    const inFlight=fact=>fact?.fact_kind==='call' && !!fact.run_id && !!fact.step_id
+      && (fact.status?fact.status==='executing':fact.stage==='executing')
+      && (!fact.result_kind || ['action','training'].includes(fact.result_kind))
+      && !fact.dispatch_only && !fact.public_result?.dispatch_only && !fact.public_result?.skipped;
+    const finishes=(fact,identity)=>fact.teaching_id===identity?.teaching_id
+      && (fact.revision || fact.version || fact.training_revision)===identity?.revision
+      && (fact.public_result?.behavior_graph_finished===true
+        || fact.public_result?.training_run_finished===true && !fact.public_result?.behavior_graph_waiting);
+    let nodeId=null;
+    if(graph.behaviorGraph){
+      const rows=runFactsFor(graph.behaviorIdentity,valid,state.epoch),run=graph.runtime_graph_run_id || latestRun(rows);
+      const current=run?rows.filter(fact=>runOf(fact)===run):[],step=currentStep(current);
+      const finished=current.some(fact=>finishes(fact,graph.behaviorIdentity));
+      const position=latest(current.filter(fact=>fact.flow_node_id || fact.flow_transition_id));
+      const edge=edges.find(edge=>edge.id===position?.flow_transition_id);
+      nodeId=position?.flow_node_id || (position?.fact_kind==='result' && ['ok','accepted'].includes(position.public_result?.result || position.status)
+        ?edge?.completionTarget || edge?.target:edge?.source) || null;
+      if(!finished && inFlight(step) && edges.some(edge=>edge.id===step.flow_transition_id))running.add(step.flow_transition_id);
+    }else{
+      for(const edge of edges){
+        if(edge.readOnly || edge.observation || edge.structural)continue;
+        const identity=edge.base_record || (edge.teaching_id?edge:null);
+        const rows=identity?runFactsFor(identity,valid,state.epoch):valid;
+        const ids=new Set([edge.base_source_transition_id,...(edge.alternatives || []).map(choice=>choice.controlTransition?.id),
+          ...allSteps(edge.definition || {}).flatMap(step=>step.transition_ids || [])].filter(Boolean));
+        const matching=rows.filter(fact=>identity || ids.has(fact.transition_id)),run=latestRun(matching);
+        const current=matching.filter(fact=>runOf(fact)===run);
+        if(!current.some(fact=>finishes(fact,identity)) && inFlight(currentStep(current)))running.add(edge.id);
+      }
+      const pending=state[context.machine?.execution_field];
+      if(pending?.request_id){
+        const candidates=edges.filter(edge=>!edge.readOnly && !edge.observation && !edge.structural && (edge.alternatives || []).some(choice=>{
+          const transition=choice.controlTransition;
+          return transition?.action===pending.command && transition.src===pending.source_state;
+        }));
+        if(candidates.length===1){
+          if(pending.phase==='executing')running.add(candidates[0].id);
+          else if(['timeout','cancelled_unconfirmed','stop_requested_unconfirmed'].includes(pending.phase))running.delete(candidates[0].id);
+        }
+      }
+      if(context.velocity?.phase==='running' && state.velocity_requested===true){
+        const edge=edges.find(edge=>(edge.alternatives || []).some(choice=>choice.controlTransition?.id===context.velocity.transitionId));
+        if(edge)running.add(edge.id);
+      }
+      const control=context.controlReceipt;
+      if(control && control.unitId===context.unitId && control.capabilityHash===context.capabilityHash && control.transitionId){
+        const candidates=edges.filter(edge=>!edge.readOnly && !edge.observation && !edge.structural
+          && (edge.base_source_transition_id===control.transitionId
+            || (edge.alternatives || []).some(choice=>choice.controlTransition?.id===control.transitionId)));
+        if(candidates.length===1){
+          controlEdgeId=candidates[0].id;
+          if(!control.final && ['requesting','accepted','executing'].includes(control.status))requested.add(controlEdgeId);
+          if(!control.final && control.taskId && control.status==='executing')running.add(controlEdgeId);
+        }
+      }
+    }
+    if(context.offline || context.stale || context.machine?.connection_field && state[context.machine.connection_field]===false
+      || context.machine?.freshness_field && state[context.machine.freshness_field]===false){
+      running.clear();requested.clear();controlEdgeId=null;
+    }
+    if(graph.behaviorGraph && graph.dirty){running.clear();nodeId=null;}
+    return {running,requested,controlEdgeId,nodeId};
+  }
   function callableEndpoints(record,catalog) {
     if(!record?.definition)return null;
     const definition=record.definition;
@@ -808,7 +899,7 @@
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,stepExecution,executionOnlyNodes,connectionReason,
     capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
-    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,callableEndpoints,callableBetween,
+    optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,nodeIsCurrent,boardRuntime,callableEndpoints,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -209,6 +209,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
             </div></>,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} card={card} catalog={catalog} records={records}
+            liveState={context.liveState} runFacts={context.runFacts} controlContext={context.controlContext}
             path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,
         }}/>
       {(error || notice || stale || projectionIssues.length>0) && <div className="response-canvas-feedback" role={error || stale || projectionIssues.length?'alert':'status'}>{error || (stale?'编排已有新版本，当前草稿已保留，请重新打开。':projectionIssues.join('；')) || notice}</div>}

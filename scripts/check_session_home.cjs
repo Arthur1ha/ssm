@@ -141,9 +141,15 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     if (process.env.SSM_CHECK_VERBOSE) console.log('Checking App scan toast and undo');
     await page.addStyleTag({path:'app/styles/tokens.css'});
     await page.addStyleTag({path:'app/styles/app.css'});
+    await page.addStyleTag({path:'app/styles/space-settings.css'});
     await page.evaluate(() => {
-      for (const name of ['SpaceMenu','AdminInviteDrawer','AdminSpaceDrawer','OrchestratorSettingsDrawer','SpacePeopleDrawer'])
-        window[name] = () => null;
+      window.SpaceMenu=({onOpen})=>React.createElement('button',{id:'settings-open',onClick:onOpen},'空间设置');
+      window.SpaceSettingsDialog=({open,onClose,onAddDevice,refreshKey,notice})=>open
+        ?React.createElement('section',{id:'fixture-settings','data-refresh-key':refreshKey},
+          React.createElement('button',{id:'settings-add-device',onClick:onAddDevice},'添加设备'),
+          React.createElement('button',{id:'settings-close',onClick:onClose},'关闭设置'),
+          notice && React.createElement('p',null,notice.message),
+          notice?.action && React.createElement('button',{id:'settings-notice-action',disabled:notice.busy,onClick:notice.action.onClick},notice.action.label)):null;
       window.useTraining = () => ({proposals:[],resetVersion:0,loadAll(){}});
       window.QrScanner = ({onScan}) => { window.emitScan=onScan; return React.createElement('p',null,'模拟摄像头'); };
       window.fixtureDevice = {unit_id:'lamp',device_id:'esp32_desk',name:'皮皮灯',agent_type:'actuator',online:true};
@@ -181,7 +187,8 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.evaluate(()=>{window.holdBind=true;});
     await page.click('.device-scan-trigger');
     await waitText('模拟摄像头');
-    assert.equal(await page.$$eval('.device-scan-dialog button,.device-scan-dialog input,.device-scan-dialog form,.device-scan-dialog h2',elements=>elements.length),0);
+    assert.equal(await page.$$eval('.device-scan-dialog input,.device-scan-dialog form,.device-scan-dialog h2',elements=>elements.length),0);
+    assert(await page.$('[aria-label="关闭设备扫码"]'),'Scanning has a visible keyboard close action');
     assert.equal(await page.$eval('.device-scan-dialog',element=>element.innerText),'模拟摄像头');
     await page.evaluate(()=>{emitScan('ssm-device:v1:esp32_desk:test-token');});
     await page.waitForFunction(()=>window.finishBind);
@@ -342,7 +349,33 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       delete visualViewport.height; delete visualViewport.offsetTop;
       visualViewport.dispatchEvent(new Event('resize'));
     });
-    console.log('PASS: responsive home width, landscape, breakpoints, draft preservation and simulated keyboard viewport.');
+    // Settings reuses the App scanner and returns to its workspace with a new
+    // revision after binding, while retaining the home conversation draft.
+    await page.setViewport({width:390,height:844});
+    await page.evaluate(()=>{window.bindError=0;window.bindReply.result='added';});
+    await page.click('#settings-open');
+    await page.waitForSelector('#fixture-settings');
+    const settingsRevision=await page.$eval('#fixture-settings',node=>Number(node.dataset.refreshKey));
+    await page.click('#settings-add-device');
+    await waitText('模拟摄像头');
+    assert.equal(await page.$('#fixture-settings'),null,'The scanner takes over from settings');
+    await page.evaluate(()=>emitScan('ssm-device:v1:esp32_desk:test-token'));
+    await page.waitForSelector('#fixture-settings');
+    assert((await page.$eval('#fixture-settings',node=>Number(node.dataset.refreshKey)))>settingsRevision,
+      'Returning from a device binding refreshes settings membership');
+    const boundRevision=await page.$eval('#fixture-settings',node=>Number(node.dataset.refreshKey));
+    await page.click('#settings-notice-action');
+    await waitText('已撤销添加');
+    assert((await page.$eval('#fixture-settings',node=>Number(node.dataset.refreshKey)))>boundRevision,
+      'Undoing a device binding refreshes the open settings membership');
+    await page.click('#settings-add-device');
+    await waitText('模拟摄像头');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#fixture-settings');
+    assert.equal(await page.$('.device-scan-dialog'),null,'Canceling the settings scanner returns to settings');
+    await page.click('#settings-close');
+    assert.equal(await page.$eval('.space-page [aria-label="聊天消息"]',node=>node.value),'保留这段草稿');
+    console.log('PASS: responsive home, draft preservation, simulated keyboard viewport and settings scanner return/refresh.');
     assert.deepEqual(errors, []);
     console.log('PASS: session/home regressions; actual App bottom toast, no header growth, mobile/desktop layout, uniform 3s expiry, repeated feedback resets duration; undo dispatch/deduplication/failure/retry; stale action result preserves newer toast; JSX syntax.');
   } finally { await browser.close(); }

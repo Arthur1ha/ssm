@@ -18,7 +18,7 @@ const themeColor=foundationValue('--color-bg');
 const colorScheme=foundation.match(/(?:^|[;{\n])\s*color-scheme\s*:\s*(dark|light)\s*;/)?.[1];
 if(!colorScheme)throw Error('Preview foundations must declare a light or dark color-scheme');
 const statusBar=colorScheme==='dark'?'black-translucent':'default';
-const snapshots = ['workspace-style-preview.html','training-prototype.html','training-brain-prototype.html','go2-instruction-prototype.html'];
+const snapshots = ['workspace-style-preview.html','training-prototype.html','training-brain-prototype.html'];
 const spacing = {4:1,8:2,12:3,16:4,20:5,24:6,32:8,40:10,48:12};
 const sizes = {9:'micro',10:'micro',11:'micro',12:'caption',13:'secondary',14:'body',15:'title',16:'title',17:'diagram',18:'section',19:'symbol',20:'symbol',21:'symbol',22:'symbol',24:'page',28:'display'};
 const weights={400:'regular',500:'label',600:'title',700:'strong',800:'strong'};
@@ -196,8 +196,7 @@ function migrateHTML(html) {
 let changed=false;
 function sync(name,content){const old=read(name);if(old!==content){changed=true;if(!process.argv.includes('--check'))fs.writeFileSync(path.join(root,name),content);console.log((process.argv.includes('--check')?'STALE ':'SYNC ')+name);}}
 for(const name of snapshots)sync('app/'+name,migrateHTML(read('app/'+name)));
-sync('app/prototypes/instruction/prototype.css',migrateCSS(read('app/prototypes/instruction/prototype.css')));
-for(const name of ['app/avatar-preview.html','app/prototypes/instruction/source.html']) {
+for(const name of ['app/avatar-preview.html']) {
   let html=read(name);
   if(!html.includes('href="styles/tokens.css"')) html=html.replace('<link rel="stylesheet" href="styles/app.css">','<link rel="stylesheet" href="styles/tokens.css">\n  <link rel="stylesheet" href="styles/app.css">');
   html=html.replace(/<meta name="theme-color" content="#[^"]+">/g,'<meta name="theme-color" content="'+themeColor+'">').replace(/(<meta name="apple-mobile-web-app-status-bar-style" content=")[^"]+(">)/g,'$1'+statusBar+'$2');

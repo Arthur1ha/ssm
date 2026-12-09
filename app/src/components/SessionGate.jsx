@@ -323,7 +323,7 @@ function SessionBadge({ session }) {
   );
 }
 
-function AdminInviteDrawer({ open, onClose }) {
+function AdminInviteDrawer({ open, onClose, embedded = false }) {
   const { useEffect, useRef, useState } = React;
   const [invite, setInvite] = useState(null);
   const [message, setMessage] = useState('');
@@ -364,15 +364,7 @@ function AdminInviteDrawer({ open, onClose }) {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  return (
-    <>
-      <div className={`drawer-mask ${open ? 'is-open' : ''}`} onClick={onClose}/>
-      <aside className={`management-dialog invite-drawer ${open ? 'is-open' : ''}`} aria-hidden={!open}
-        inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }}
-        role="dialog" aria-modal="true" aria-labelledby="invite-drawer-title">
-        <header><h2 id="invite-drawer-title">分享空间</h2>
-          <button className="icon-button" onClick={onClose} aria-label="关闭分享空间"><Icon name="x" size={16}/></button></header>
-        <div className="invite-drawer__body">
+  const content = <div className="invite-drawer__body">
           {inviteUrl ? (
             <div className="invite-pass">
               <div className="invite-pass__qr" ref={qrRef}/>
@@ -389,7 +381,17 @@ function AdminInviteDrawer({ open, onClose }) {
             </div>
           )}
           {message && <small className="action-feedback" role="status">{message}</small>}
-        </div>
+        </div>;
+  if (embedded) return content;
+  return (
+    <>
+      <div className={`drawer-mask ${open ? 'is-open' : ''}`} onClick={onClose}/>
+      <aside className={`management-dialog invite-drawer ${open ? 'is-open' : ''}`} aria-hidden={!open}
+        inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }}
+        role="dialog" aria-modal="true" aria-labelledby="invite-drawer-title">
+        <header><h2 id="invite-drawer-title">分享空间</h2>
+          <button className="icon-button" onClick={onClose} aria-label="关闭分享空间"><Icon name="x" size={16}/></button></header>
+        {content}
       </aside>
     </>
   );

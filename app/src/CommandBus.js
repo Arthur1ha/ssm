@@ -1,5 +1,10 @@
 /* Device controls retain the backend action-result and dispatch-only semantics. */
 const commandBus = {
+  _presentReceipt(receipt,onReceipt) {
+    if(typeof onReceipt!=='function' || !receipt || typeof receipt!=='object')return;
+    // Optional presentation callbacks never participate in command success.
+    try{onReceipt({...receipt});}catch(_error){}
+  },
   executeBehavior(unitId, draft, options = {}) {
     const requestId = draft.run_id || `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`;
     const definition={steps:draft.definition.steps || [],graph:draft.definition.graph || null,
@@ -61,18 +66,19 @@ const commandBus = {
             ...(behavior || go2Navigation ? {request_id:taskId || lampRunId} : {}) }, signal: controller.signal,
       });
       if (options.signal?.aborted) return {result:'cancelled'};
+      this._presentReceipt(data?.result && typeof data.result==='object'?data.result:data,options.onReceipt);
       if (data?.result && typeof data.result === 'object') {
         if (unitId === 'go2' && data.result.result === 'executing' && data.result.task_id) return this.waitForGo2Task(data.result.task_id,90000,options.signal);
         if (data.result.result === 'executing' && taskId) return this.waitForGo2Task(taskId,90000,options.signal);
         if (deviceChat && data.result.result === 'executing') return this.waitForLampRun(unitId, lampRunId,90000,options.signal);
         if (!deviceChat && unitId !== 'go2' && data.result.result === 'timeout' && data.result.task_id) {
-          return this.waitForLampTask(unitId, data.result.task_id,15000,options.signal);
+          return this.waitForLampTask(unitId, data.result.task_id,15000,options.signal,options.onReceipt);
         }
         return data.result;
       }
       if (unitId !== 'go2' && data?.task_id && data?.status === 'dispatched'
           && (!data.result || data.result === 'accepted')) {
-        return this.waitForLampTask(unitId, data.task_id,25000,options.signal);
+        return this.waitForLampTask(unitId, data.task_id,25000,options.signal,options.onReceipt);
       }
       // Explicit device outcomes outrank compatibility acceptance flags.
       if (unitId === 'go2' && data?.result === 'executing' && data.task_id) return this.waitForGo2Task(data.task_id,90000,options.signal);
@@ -140,7 +146,7 @@ const commandBus = {
     return { result: 'executing', run_id: runId, reply: '任务仍在处理，可按原任务继续查询。' };
   },
 
-  async waitForLampTask(unitId, taskId, timeoutMs = 25000, signal) {
+  async waitForLampTask(unitId, taskId, timeoutMs = 25000, signal, onReceipt) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (signal?.aborted) return {result:'cancelled',task_id:taskId};
@@ -153,6 +159,8 @@ const commandBus = {
           `/api/commands/${encodeURIComponent(unitId)}/tasks/${encodeURIComponent(taskId)}`,
           { signal: controller.signal },
         );
+        if(signal?.aborted)return {result:'cancelled',task_id:taskId};
+        this._presentReceipt(result,onReceipt);
         if (result?.result === 'unknown' && result.error === 'receipt_unavailable'
             && result.execution_active === false) return result;
         if (!['executing', 'unknown'].includes(result?.result)

@@ -49,6 +49,23 @@ function behaviorBoardRouteCost(points) {
   }
   return cost;
 }
+function behaviorBoardLaneCost(a,b,used) {
+  let cost=0;
+  for(const [p,q] of used){
+    const horizontal=a.y===b.y && p.y===q.y,vertical=a.x===b.x && p.x===q.x;
+    const overlap=horizontal?Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))-Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))
+      :vertical?Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y))-Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y)):0;
+    if(overlap>0){
+      const gap=horizontal?Math.abs(a.y-p.y):Math.abs(a.x-p.x);
+      // Almost coincident parallel runs read as a single relationship too.
+      // Prefer the existing 12px lanes, while retaining narrow clear routes.
+      if(gap<12)cost+=160*(1-gap/12);
+    }
+    if(a.y===b.y && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
+      || a.x===b.x && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))cost+=24;
+  }
+  return cost;
+}
 function behaviorBoardRouteDirections(points,fromSide,toSide) {
   const distinct=points.filter((point,index,all)=>!index || point.x!==all[index-1].x || point.y!==all[index-1].y);
   if(distinct.length<2)return false;
@@ -101,15 +118,7 @@ function behaviorBoardRoute(start,end,boxes,used=[],sides={}) {
     if(path.length>1 && (reverses(path[0],path[1],sides.start)
       || reverses(path.at(-1),path.at(-2),sides.end)))return Infinity;
     let cost=behaviorBoardRouteCost(path);
-    for(let index=1;index<path.length;index++){
-      const a=path[index-1],b=path[index];
-      for(const [p,q] of used){
-        if(a.y===b.y && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
-          || a.x===b.x && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))cost+=160;
-        if(a.y===b.y && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
-          || a.x===b.x && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))cost+=24;
-      }
-    }
+    for(let index=1;index<path.length;index++)cost+=behaviorBoardLaneCost(path[index-1],path[index],used);
     return cost;
   };
   const corridors=[...y.map(py=>[start,{x:start.x,y:py},{x:end.x,y:py},end]),
@@ -144,14 +153,7 @@ function behaviorBoardRoute(start,end,boxes,used=[],sides={}) {
       if(nx<0 || nx>=width || ny<0 || ny>=y.length)continue;
       const next=id(nx,ny),b=points[next];if(!valid[next] || behaviorBoardSegmentBlocked(a,b,boxes))continue;
       if(current.point===origin && reverses(a,b,sides.start) || next===target && reverses(b,a,sides.end))continue;
-      let overlaps=0,crossings=0;
-      for(const [p,q] of used){
-        if(axis===1 && p.y===q.y && p.y===a.y && Math.max(Math.min(a.x,b.x),Math.min(p.x,q.x))<Math.min(Math.max(a.x,b.x),Math.max(p.x,q.x))
-          || axis===2 && p.x===q.x && p.x===a.x && Math.max(Math.min(a.y,b.y),Math.min(p.y,q.y))<Math.min(Math.max(a.y,b.y),Math.max(p.y,q.y)))overlaps++;
-        if(axis===1 && p.x===q.x && p.x>=Math.min(a.x,b.x) && p.x<=Math.max(a.x,b.x) && a.y>Math.min(p.y,q.y) && a.y<Math.max(p.y,q.y)
-          || axis===2 && p.y===q.y && p.y>=Math.min(a.y,b.y) && p.y<=Math.max(a.y,b.y) && a.x>Math.min(p.x,q.x) && a.x<Math.max(p.x,q.x))crossings++;
-      }
-      const cost=current.cost+Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+(current.axis && current.axis!==axis?24:0)+overlaps*160+crossings*24,key=next+':'+axis;
+      const cost=current.cost+Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+(current.axis && current.axis!==axis?24:0)+behaviorBoardLaneCost(a,b,used),key=next+':'+axis;
       if(cost>=(distances.get(key)??Infinity))continue;
       distances.set(key,cost);parents.set(key,current.key);push({point:next,axis,cost,key,score:cost+Math.abs(b.x-end.x)+Math.abs(b.y-end.y)});
     }
@@ -679,7 +681,10 @@ async function behaviorBoardArrangeLayout(graph,sizes={},nodeWidth=110,nodeHeigh
     const obstacles=boxes.map(box=>excluded.includes(box.id)
       ? {...box,x:box.x+5,y:box.y+5,width:box.width-10,height:box.height-10}:box);
     const orthogonal=points.slice(1).every((p,index)=>p.x===points[index].x || p.y===points[index].y);
-    const cost=route=>route.slice(1).reduce((sum,p,index)=>sum+Math.abs(p.x-route[index].x)+Math.abs(p.y-route[index].y)+16,0);
+    const used=[...cache.routes].filter(([id,row])=>id!==spec.id && row.points)
+      .flatMap(([,row])=>row.points.slice(1).map((point,index)=>[row.points[index],point]));
+    const cost=route=>route.slice(1).reduce((sum,p,index)=>sum+Math.abs(p.x-route[index].x)+Math.abs(p.y-route[index].y)+16
+      +behaviorBoardLaneCost(route[index],p,used),0);
     if(orthogonal && behaviorBoardRouteDirections(points,fromSide,toSide) && (perimeterY===undefined || points.some(point=>point.y>=perimeterY))
       && (!saved.points.length || points.length<=saved.points.length && cost(points)<=cost(saved.points)*1.05)
       && points.slice(1).every((p,index)=>!behaviorBoardSegmentBlocked(points[index],p,obstacles)))

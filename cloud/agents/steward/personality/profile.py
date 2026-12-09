@@ -37,8 +37,10 @@ DEFAULT_PROMPT = """你是这个空间的管家。你习惯从整体看事情，
 """.strip()
 TRAIT_SPECS = {
     "warmth": {"label": "温暖度", "description": "影响闲聊、确认与结果回复的语气。",
+               "category": "profile", "low_label": "沉稳克制", "high_label": "亲切温暖",
                "effect": "回复表达", "default": 70, "min": 0, "max": 100},
     "clarification_tendency": {"label": "澄清倾向", "description": "意图或必要参数有歧义时，影响先问清还是按已知信息规划。",
+                              "category": "autonomy", "low_label": "更多参考已知信息", "high_label": "偏向先问清楚",
                               "effect": "歧义意图处理", "default": 50, "min": 0, "max": 100},
 }
 _store = ProfileStore(agent_id="cloud_orchestrator", path=PROFILE_FILE,

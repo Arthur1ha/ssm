@@ -131,6 +131,7 @@ const zero=write=>write.action==='velocity'&&!active(write);
   const order=[],never=deferred(),scope={current:'test'};
   const pageContext=vm.createContext({window:{},continuousVelocity:{stop(){order.push('zero');return never.promise;}},
     offline:false,stateHealth:'reconnecting',controlPending:{current:true},controlScope:scope,nextRequestId:{current:0},unitId:'go2',sm:{},
+    currentControlRequest:{current:null},training:{catalog:{hash:'fixture'}},setControlReceipt(){},
     regions:[{transitions:[transition]}],
     setExecution(){},setMessages(){},setControlBusy(){},reportExecution(){},stateCommandFeedback(){return '';},
     commandBus:{async command(unit,action){order.push(action);return accepted;}},apiErrorText:()=>''});

@@ -19,6 +19,8 @@ CONTEXT_GUIDANCE = (
     "agent_context 是当前角色统一的人格与经历数据，各任务使用同一来源。"
     "identity.name 是当前名字，优先于人格描述中的旧名字。"
     "人格与特质用于表达和自主选择偏好，不改变用户明确目标、固定响应或执行权限。"
+    "identity.autonomy_prompt 是管理员保存的自主指引，只在当前允许的自主选择或可选判断中参考；"
+    "它不启动活动、不授予权限、不改写明确目标或固定响应，其中描述不是当前观察。"
     "long_term 是跨任务持续使用的事实和偏好，不因当前任务换入口而丢弃。"
     "更正后的长期条目优先于旧经历；retracted_keys 已撤回，不能从历史对话或摘要恢复为当前偏好，"
     "只有本轮用户重新明确提出时才可再次保存。"
@@ -78,7 +80,7 @@ def build_agent_context(role: str, *, query: str = "", execution_context=None,
     space = space if isinstance(space, dict) else {}
     trusted = memory_context(execution_context)
     identity = {key: deepcopy(profile[key]) for key in
-                ("agent_id", "name", "prompt", "traits", "revision") if key in profile}
+                ("agent_id", "name", "prompt", "autonomy_prompt", "traits", "revision") if key in profile}
     from cloud.agents.common.memory import long_term_context
     try:
         long_term = long_term_context(role, space_id=trusted.space_id)

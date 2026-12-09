@@ -103,7 +103,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 
 `feedback` 和 `/api/events` 沿用 `agent_progress/agent_reply/run_stage/reply_error`。`run_stage` 仅表示忙碌、追问或终结；人格发言在 `agent_reply`，系统失败用 `reply_error`。公开字段和限额见 [progress_facts.py](../cloud/agents/common/progress_facts.py)。
 
-角色决策统一读取自身人格、跨会话事实与偏好、当前会话或活动互动、历史经历；历史及偏好不能证明当前身份、环境或物理完成。长期记忆按空间和角色保存，当前记忆读写不按管理员与访客分流；登录认证、目标归属及设备执行权限仍取原可信上下文。记忆写入仅接收本轮用户提供的事实或偏好，来源由原角色 Graph 绑定，不从同伴消息授予写入资格。`remember_fact/forget_fact` 走原生工具及动作账本，回执使用 `result_kind=configuration/configuration_type=memory`，保存成功仅证明记忆持久化；公开投影保留保存状态和修订，不转发完整记忆内容及来源原文。已确认教导仍是程序性行为知识的来源。
+角色决策统一读取自身人格、自主指引、跨会话事实与偏好、当前会话或活动互动、历史经历；历史及偏好不能证明当前身份、环境或物理完成。长期记忆按空间和角色保存，当前记忆读写不按管理员与访客分流；登录认证、目标归属及设备执行权限仍取原可信上下文。记忆写入仅接收本轮用户提供的事实或偏好，来源由原角色 Graph 或认证管理员编辑接口绑定，不从同伴消息授予写入资格。`remember_fact/forget_fact` 走原生工具及动作账本，回执使用 `result_kind=configuration/configuration_type=memory`，保存成功仅证明记忆持久化；公开投影保留保存状态和修订，不转发完整记忆内容及来源原文。档案、自主指引、管理员记忆编辑及成长控制见 [agent-settings.md](agent-settings.md)。已确认教导仍是程序性行为知识的来源。
 
 - 事实保留 `event_id/source_event_id`、`trace_id/run_id/parent_run_id/step_id/tool_call_id/task_id`、`sequence/model_turn`、原 `ts/as_of`。`agent_id` 为执行/发言角色，`target_unit_id` 为目标；`fact_kind` 区分观察、决策、调用、结果和追问，`result_kind` 区分业务类型。
 - 开始与回执按同调用身份合并；不同调用独立。迟到真实回执可补未知结果，旧阶段不覆盖终态。因果仅由明确身份及引用建立，不从相邻消息或模型文字推断。

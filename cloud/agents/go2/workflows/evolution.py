@@ -32,20 +32,27 @@ class EvolutionState(TypedDict, total=False):
     status: str
     delta: dict[str, int]
     traits: dict[str, int]
+    profile_revision: int | None
 
 
 def build_evolution_graph(
     model: Any, *,
     profile_loader: Callable[[], dict] = get_profile,
     metadata_loader: Callable[[], dict] = get_evolution_metadata,
-    commit: Callable[[dict, str], dict] = evolve_profile,
+    commit: Callable[..., dict] = evolve_profile,
     checkpointer: FileCheckpointSaver | None = None,
 ):
     decision_model = model.with_structured_output(TraitDelta, method="function_calling")
 
     async def gate(state: EvolutionState) -> EvolutionState:
+        profile = profile_loader()
         if (metadata_loader().get("last_evolved") or "") >= state["source_date"]:
-            return {"status": "existing", "traits": profile_loader()["traits"]}
+            return {"status": "existing", "traits": profile["traits"]}
+        growth = profile.get("growth") or {"enabled": True, "locked_traits": []}
+        if not growth["enabled"]:
+            return {"status": "paused", "traits": profile["traits"]}
+        if set(growth["locked_traits"]) >= set(profile["traits"]):
+            return {"status": "locked", "traits": profile["traits"]}
         if not state.get("summary", "").strip():
             return {"status": "empty"}
         return {"status": "decide"}
@@ -56,10 +63,12 @@ def build_evolution_graph(
     async def decide(state: EvolutionState) -> EvolutionState:
         profile = profile_loader()
         traits = profile["traits"]
+        growth = profile.get("growth") or {"enabled": True, "locked_traits": []}
         prompt = (
             f"来源日期：{state['source_date']}。当前好奇心 {traits['curiosity']}，"
             f"外向性 {traits['extraversion']}，大胆程度 {traits['boldness']}。"
             "根据当天经历决定三项变化；通常 -5 到 +5，缺乏依据时为 0。"
+            f"锁定的特质保持不变：{growth['locked_traits']}。"
             f"\n经历摘要：{state['summary']}"
         )
         emit_agent_event("model.request", agent_id="go2", stage="trait_evolution",
@@ -79,15 +88,17 @@ def build_evolution_graph(
         emit_agent_event("model.response", agent_id="go2", stage="trait_evolution",
                          source_date=state["source_date"], run_id=state["run_id"],
                          trace_id=state["trace_id"], output=delta)
-        return {"status": "commit", "delta": delta}
+        return {"status": "commit", "delta": delta, "profile_revision": profile.get("revision")}
 
     async def route_decide(state: EvolutionState) -> str:
         return "commit" if state["status"] == "commit" else END
 
     async def commit_node(state: EvolutionState) -> EvolutionState:
         require_persist("evolve Go2 traits")
-        updated = commit(state["delta"], state["source_date"])
-        return {"status": "ok", "traits": updated["traits"]}
+        updated = commit(state["delta"], state["source_date"],
+                         expected_revision=state.get("profile_revision"),
+                         source_summary=state["summary"])
+        return {"status": updated.get("evolution_status", "ok"), "traits": updated["traits"]}
 
     graph = StateGraph(EvolutionState)
     graph.add_node("gate", gate)
@@ -104,7 +115,7 @@ async def run_evolution_graph(source_date: str, summary: str, *, model: Any,
                               checkpointer: FileCheckpointSaver | None = None,
                               profile_loader: Callable[[], dict] = get_profile,
                               metadata_loader: Callable[[], dict] = get_evolution_metadata,
-                              commit: Callable[[dict, str], dict] = evolve_profile,
+                              commit: Callable[..., dict] = evolve_profile,
                               checkpoint_scope: str = "") -> EvolutionState:
     date.fromisoformat(source_date)
     require_persist("evolve Go2 traits")

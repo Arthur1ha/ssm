@@ -81,7 +81,7 @@ const contrast = (a, b) => {
       };
     });
     assert.equal(states.idle, 'none'); assert.equal(states.selected, 'solid');
-    assert(states.running.includes('运行中') && states.physical !== 'none', 'Runtime and observed facts remain independently marked');
+    assert(states.running.includes('流程位置') && states.physical.includes('实测'), 'Flow position and observed current state remain independently marked');
     assert.notEqual(states.fixed, states.ai, 'AI must be distinguishable from a fixed decision');
     assert.equal(states.runningOutline, 'none', 'Runtime progress must not imply editing selection');
     for (const width of [1440,1920,390,320]) {

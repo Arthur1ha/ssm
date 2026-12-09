@@ -98,6 +98,21 @@ def test_concurrent_role_writes_do_not_lose_preferences(memory_root):
     assert len(record["history"]) == 24
 
 
+def test_browser_snapshot_revision_is_checked_inside_storage_lock(memory_root):
+    def save(number):
+        try:
+            return remember("go2", key=f"item_{number}", content=f"偏好 {number}",
+                            source=source(f"request-{number}"), expected_revision=0)
+        except store.MemoryRevisionConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(save, range(2)))
+    assert sum(result is not None for result in results) == 1
+    assert long_term_context("go2")["revision"] == 1
+    assert len(long_term_context("go2")["entries"]) == 1
+
+
 @pytest.mark.parametrize("operation", ["remember", "forget"])
 def test_revoked_request_waiting_for_storage_cannot_change_memory(memory_root, operation):
     remember("go2", key="quiet", content="用户喜欢安静。", source=source())

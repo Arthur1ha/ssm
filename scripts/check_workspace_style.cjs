@@ -167,8 +167,9 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
     assert.notEqual(tones.calltrue.border,tones.callfalse.border,'Selection must remain distinct from a behavior reference identity');
     assert.notEqual(tones.decisiontrue.border,tones.decisionfalse.border,'Decision identity and decision selection have different emphasis');
     assert.notEqual(tones.decisiontrue.shadow,tones.decisionfalse.shadow,'Selected decisions have an independent visible focus');
-    assert.equal(tones.running.border,tones.idle.border,'Flow progress does not reuse the selected-object border');
-    assert(tones.running.running.includes('运行中') && tones.running.physical!=='none','Flow progress and physical evidence keep separate markers');
+    assert.notEqual(tones.running.border,tones.idle.border,'Observed current states stand out from resting states');
+    assert.notEqual(tones.running.border,tones.calltrue.border,'Observed current states do not reuse editing-selection color');
+    assert(tones.running.running.includes('流程位置') && tones.running.physical.includes('实测'),'Flow position and physical evidence keep separate markers');
     if(!process.argv.includes('--labels-only') && !process.argv.includes('--audit')){
       const suppliedFixture=process.env.SSM_CHECK_FIXTURE && JSON.parse(fs.readFileSync(process.env.SSM_CHECK_FIXTURE,'utf8'));
       const fixture=suppliedFixture?(suppliedFixture.go2 || suppliedFixture):JSON.parse(execFileSync('uv',['run','python','-c',`

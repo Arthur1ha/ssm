@@ -59,7 +59,7 @@
       <div class="guide-section-heading"><h2 id="components-title">操作与输入</h2><p>默认、悬停、按下、焦点、禁用都使用同一套组件规则。</p></div>
       <div class="guide-panel">
         <div class="guide-actions"><button class="btn btn--accent">保存更改</button><button class="btn">取消</button><button class="btn btn--danger">移除设备</button><button class="btn" disabled>正在保存…</button></div>
-        <div class="guide-form personality-editor"><label>名称<input type="text" value="来访问候" aria-label="示例名称"></label><label>说明<textarea rows="3" aria-label="示例说明">看到来访朋友时，先观察，再选择合适的问候方式。</textarea></label></div>
+        <div class="guide-form"><label>名称<input type="text" value="来访问候" aria-label="示例名称"></label><label>说明<textarea rows="3" aria-label="示例说明">看到来访朋友时，先观察，再选择合适的问候方式。</textarea></label></div>
         <p class="guide-note">使用 Tab 查看键盘焦点。示例按钮不会保存内容或发出设备指令。</p>
         <p class="guide-note">确认弹窗遵循 Apple HIG 的简洁原则：默认只显示一句明确标题和两个等宽、等高按钮，不重复解释按钮，不加关闭图标或独立说明区。取消在左，执行动作在右；按钮组居中、不撑满弹窗，桌面按钮约 72×32px，手机和触控设备点击高度至少 44px。仅失败时补充错误信息，保留键盘取消与焦点返回。</p>
       </div>
@@ -74,7 +74,7 @@
             <div class="behavior-state is-selected" data-guide-node="selected"><strong>移动</strong></div>
             <div class="behavior-state is-flow-current is-physical" data-guide-node="running"><strong>站立</strong></div>
           </div>
-          <p class="guide-note">能力区、基础白板与嵌套编排使用同一套状态图标：姿态、行为状态和灯光状态各有明确图形。紧凑卡片与标准节点共用 1px 边框、8px 圆角和中性前景，通过尺寸适应操作空间，不用加粗侧边或底边区分类别。绿色轮廓表示当前编辑对象。“运行中”表示流程进度，实测标记只来自可信设备观察。</p>
+          <p class="guide-note">能力区、基础白板与嵌套编排使用同一套状态图标。节点沿用 1px 边框和 8px 圆角；实测当前状态以明亮表面、状态绿边界突出，基础图标注“当前”，编排标注“实测”，编辑选中使用独立的品牌绿外轮廓。“流程位置”只定位编排进度。可执行路径与动作卡片同步提亮；请求中的原生转换保留静态强调，服务端确认执行中时使用有方向的流动亮线，成功回执触发一次有限的完成扫过，失败或未知结果不播放完成效果。提示不增加执行文字，不延迟实测状态；减少动态效果时保留短暂静态提示。实测状态与执行提示分别由可信设备观察和确切运行事实驱动。</p>
         </article>
         <article class="guide-panel"><h3>决策方式</h3>
           <div class="behavior-workspace guide-decisions"><div><button class="behavior-shared-decision" data-decision-mode="fixed" aria-label="固定条件分支"></button><span>固定条件分支</span></div><div><button class="behavior-shared-decision" data-decision-mode="agent" aria-label="AI 智能选择"></button><span>AI 智能选择</span></div></div>

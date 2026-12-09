@@ -173,6 +173,7 @@
   --shadow-selection-compact: 0 0 0 1px var(--color-accent-border);
   --shadow-port-connected: 0 0 0 2px color-mix(in srgb, var(--color-text-muted) 12%, transparent);
   --motion-fast: 120ms;
+  --opacity-disabled: .5;
   --motion-normal: 180ms;
   --motion-slow: 240ms;
   /* Repeating feedback is distinct from short interface transitions. */

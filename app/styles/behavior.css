@@ -143,9 +143,24 @@
 .behavior-board__connections { position: absolute; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none; }
 .behavior-board__connections .behavior-connection-line { stroke: var(--color-text-dim); fill: none; stroke-width: 1.2px; }
 .behavior-board__connections marker path { fill: var(--color-text-dim); stroke: none; }
+/* Availability stays neutral; editing selection keeps the brand emphasis. */
+.behavior-board__connections :is(.is-available,.is-requested) .behavior-connection-line { stroke: var(--color-text); stroke-width: 2px; }
+.behavior-board__connections .behavior-arrow--available path { fill: var(--color-text); stroke: none; }
 .behavior-board__connections .is-selected .behavior-connection-line { stroke: var(--color-accent); stroke-width: 2.2px; }
 .behavior-board__connections .behavior-arrow--selected path { fill: var(--color-accent); stroke: none; }
 .behavior-board__connections .behavior-port-preview { fill: none; stroke: var(--color-accent); stroke-width: 1.2px; stroke-dasharray: 5 4; }
+/* The solid route stays visible; only confirmed running paths carry motion. */
+:is(.behavior-board__connections,.statechart-parent-connections) .behavior-connection-flow {
+  fill: none;
+  stroke: var(--color-text-heading);
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-dasharray: 10 38;
+  pointer-events: none;
+  animation: behavior-connection-travel var(--motion-connect) linear infinite;
+}
+@keyframes behavior-connection-travel { to { stroke-dashoffset: -48; } }
+:is(.behavior-board__connections,.statechart-parent-connections) .behavior-connection-flow--completed { animation-iteration-count: 1; }
 .behavior-state {
   position: absolute;
   z-index: 2;
@@ -171,11 +186,12 @@
 .behavior-workspace .behavior-state__glyph .behavior-state-mark { display: block; width: 20px; height: 20px; flex: 0 0 20px; }
 .behavior-state__group { font-size: var(--text-caption); line-height: var(--leading-tight); color: var(--color-text-dim); }
 .behavior-state__label { min-width: 0; color: inherit; font-size: var(--text-title); font-weight: var(--weight-title); line-height: var(--leading-title); }
-.behavior-state.is-live { border-color: var(--color-border-strong); background: var(--color-surface-2); color: var(--color-text); }
-.behavior-state.is-live .behavior-state__glyph { color: var(--color-text-muted); }
+.behavior-state:is(.is-live,.is-physical) { border-color: var(--color-success); background: var(--color-surface-3); color: var(--color-text); }
+.behavior-state:is(.is-live,.is-physical) .behavior-state__glyph { color: var(--color-success); }
+.behavior-state:is(.is-live,.is-physical) .behavior-state__content { transform: translateY(-6px); }
 .behavior-board__region-label { position: absolute; color: var(--color-text-dim); font-size: var(--text-secondary); line-height: var(--leading-caption); white-space: nowrap; pointer-events: none; user-select: none; }
 .behavior-state.is-selected { background: var(--color-accent-dim); outline: 2px solid var(--color-accent); outline-offset: 3px; }
-.behavior-state:not(.is-selected):not(.is-live):hover { background: var(--color-surface-2); }
+.behavior-state:not(.is-selected):not(.is-live):not(.is-physical):hover { background: var(--color-surface-2); }
 .behavior-state:active { cursor: grabbing; }
 .behavior-state__live, .behavior-state__preview, .behavior-state__footer { display: none; }
 .behavior-state__menu { position: absolute; right: 0; top: -25px; min-width: 24px; min-height: 22px; padding: 0; border: 0; background: transparent; color: inherit; font-size: var(--text-caption) !important; line-height: var(--leading-control); }
@@ -455,6 +471,7 @@
   background: var(--color-surface-1);
 }
 .behavior-transition.behavior-transition--compact.is-selected { border-color: var(--color-accent); color: var(--color-text); background: var(--color-accent-dim); box-shadow: var(--shadow-selection-compact); }
+.behavior-transition.behavior-transition--compact:is(.is-available,.is-requested):not(.is-selected) { border-color: var(--color-text-muted); color: var(--color-text); background: var(--color-surface-2); }
 .behavior-transition__summary { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; font-size: var(--text-caption); line-height: var(--leading-caption); white-space: nowrap; }
 .behavior-transition__event, .behavior-transition__action { min-width: 0; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .behavior-transition__event { flex: 0 1 auto; }
@@ -487,8 +504,9 @@
 .behavior-graph-choice .response-field > span { flex:0 0 96px; }
 .behavior-graph-choice :is(select,textarea) { flex:1; min-width:0; width:100%; padding:var(--space-1) var(--space-2); border:1px solid var(--color-border-strong); border-radius: var(--radius-btn); background:var(--color-surface-2); color:var(--color-text); font:var(--text-caption)/var(--leading-caption) var(--font-sans); }
 .behavior-decision-chip { padding:calc(var(--space-1) / 2) var(--space-1); border:1px solid var(--color-border-strong); border-radius: var(--radius-sm); color:var(--color-text-muted); font:var(--text-caption)/var(--leading-title) var(--font-sans); }
-.behavior-state.is-flow-current::before { content:'● 运行中'; position:absolute; top:-10px; right:7px; padding:0 var(--space-1); border-radius: var(--radius-sm); background:var(--color-surface-1); color:var(--color-text-muted); font:var(--text-caption)/var(--leading-title) var(--font-sans); white-space:nowrap; }
-.behavior-state.is-physical::after { content:''; position:absolute; bottom:5px; right:6px; width:6px; height:6px; border-radius:var(--radius-pill); background:var(--color-success); }
+.behavior-state.is-flow-current::before { content:'流程位置'; position:absolute; top:-10px; right:7px; padding:0 var(--space-1); border-radius: var(--radius-sm); background:var(--color-surface-1); color:var(--color-text); font:var(--text-caption)/var(--leading-title) var(--font-sans); white-space:nowrap; }
+.behavior-state:is(.is-live,.is-physical)::after { content:'● 当前'; position:absolute; bottom:3px; right:6px; color:var(--color-success); font:var(--text-caption)/var(--leading-caption) var(--font-sans); white-space:nowrap; }
+.behavior-state.is-physical::after { content:'● 实测'; }
 .behavior-call-summary { display:flex; flex-direction:column; gap:var(--space-1); padding:var(--space-1) calc(var(--space-1) / 2); color:var(--color-text-dim); font:var(--text-caption)/var(--leading-caption) var(--font-sans); }
 .behavior-call-summary button { padding:calc(var(--space-1) / 2) 0; border:0; background:transparent; color:var(--color-accent); font:inherit; text-align:left; cursor:pointer; }
 .behavior-transition.behavior-transition--call.behavior-transition--compact { flex-direction:column; align-items:stretch; width:260px; height:auto; min-height:94px; padding:var(--space-2) 29px var(--space-2) var(--space-3); white-space:normal; }

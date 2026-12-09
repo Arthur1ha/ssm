@@ -118,7 +118,7 @@ async function checkCommandResults() {
   payload = {accepted:true};
   assert.equal((await sandbox.bus.command('esp32_desk_led','OFF')).result,'accepted');
   assert.equal(sandbox.bus.describe({result:'accepted',dispatch_only:true}), '指令已发送');
-  assert.equal(sandbox.bus.describe({result:'blocked',error:'training_blocked',reasons:[{code:'cooldown',remaining_s:2.2}]}),'冷却中，还需等待 3 秒');
+  assert.equal(sandbox.bus.describe({result:'blocked',error:'training_blocked',reasons:[{code:'condition_unknown'}]}),'无法确认行为条件');
   let taskWaits = [];
   sandbox.bus.waitForGo2Task = async id => { taskWaits.push(id); return {result:'accepted',dispatch_only:true}; };
   for (const wrapped of [false,true]) {
@@ -144,7 +144,7 @@ async function checkCommandResults() {
 }
 
 async function checkInteractions() {
-  const hooks=[],calls=[],requests=[],sources=[],listeners=new Map();let index=0,effects=[];
+  const hooks=[],calls=[],requests=[],sources=[],listeners=new Map(),subscriptions=new Map();let index=0,effects=[];
   const training={catalog:{hash:'current',transitions:[]},records:[],proposals:[],proposal:null,
     resetVersion:0,confirm(){},cancel(){},
     async saveDraft(payload){calls.push({kind:'save',payload});return training.records[0] || training.proposals[0]?.after;}};
@@ -162,15 +162,21 @@ async function checkInteractions() {
     console,setTimeout,clearTimeout,setInterval,clearInterval,crypto:{randomUUID},AbortController,ChatPanel,BehaviorWorkspace,WorkboardWorkspace:()=>null,Icon:()=>null,
     sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},
     apiClient:{eventsConnected:true,devicesSynced:true,
-      addEventListener(name,callback){listeners.set(name,callback);},
-      removeEventListener(name,callback){if(listeners.get(name)===callback)listeners.delete(name);},
+      addEventListener(name,callback){
+        if(!subscriptions.has(name))subscriptions.set(name,new Set());
+        subscriptions.get(name).add(callback);
+        listeners.set(name,event=>{for(const listener of subscriptions.get(name) || [])listener(event);});
+      },
+      removeEventListener(name,callback){subscriptions.get(name)?.delete(callback);},
       async request(url){requests.push(url);return {records:[]};}},
     commandBus:{describe:result=>result?.error || result?.result || 'unknown',
       async command(unitId,action,params){calls.push({kind:'command',unitId,action,params});return {result:'accepted'};},
       async executeBehavior(unitId,payload){calls.push({kind:'behavior',unitId,payload});return {result:'ok'};}},
     EventSource:function(){sources.push(this);this.close=()=>{};},
-    Go2AssetsDrawer:()=>null,apiErrorText:error=>error.message});
+    AgentWorkspace:()=>null,apiErrorText:error=>error.message});
   for(const file of files)vm.runInContext(compile(file),ui,{filename:file});
+  vm.runInContext(read('app/src/utils/behaviorDraft.js'),ui);
+  ui.BehaviorDraft=ui.window.BehaviorDraft;
   vm.runInContext(read('app/src/utils/runProcess.js'),ui);
   ui.useTraining=()=>training;
   const originalRows=[{type:'user',text:'重复要求',runId:'run-old',requestId:'old'},
@@ -222,7 +228,7 @@ async function checkInteractions() {
   completeBehavior({result:'ok',reply:'动作已完成'});await executing;
   assert.equal(board(render()).props.liveState.body_state,'standing','A receipt fabricated physical state');
   board(render()).props.onDraftChange({dirty:true,complete:true,definition,name:'当前草案'});
-  board(render()).props.onSelection({id:'greet',teaching_id:'not-saved-yet',proposal_id:'proposal-new'});
+  board(render()).props.onSelection({id:'greet',proposal_id:'proposal-new'});
   find(render(),ChatPanel).props.onSend('把当前草案继续修改');
   await new Promise(resolve=>setImmediate(resolve));
   const chat=calls.findLast(call=>call.action==='chat');
@@ -232,12 +238,29 @@ async function checkInteractions() {
   assert.equal(Object.hasOwn(chat.params.selection,'teaching_id'),false,
     'An unsaved proposal was incorrectly bound to an existing saved teaching');
   const record={unit_id:'go2',teaching_id:'saved-rule',revision:2,desired_status:'enabled',name:'已保存行为',definition};
-  training.proposals=[{unit_id:'go2',proposal_id:'confirmed-board',teaching_id:record.teaching_id,
-    confirmed:true,after:record,expected_revision:1}];
+  training.proposals=[{unit_id:'go2',proposal_id:'confirmed-board',confirmed:true,
+    behaviors:[{operation:'update',expected_revision:1,after:record}],policies:[]}];
   training.records=[record];
   await board(render()).props.onSave({definition,name:'新草案'});tree=render();
   assert.equal(board(tree).props.proposal,null,'A confirmed proposal remained editable as a new proposal');
   assert.equal(board(tree).props.record.revision,2,'The saved server revision was lost after confirmation');
+  const findView=(node,view)=>!node || typeof node!=='object'?null:Array.isArray(node)
+    ? node.map(item=>findView(item,view)).find(Boolean)
+    : node.props?.['data-device-view']===view?node:findView(node.props?.children,view);
+  const originalFocus=find(tree,ChatPanel).props.focusKey;
+  findView(tree,'agent').props.onClick();tree=render();
+  assert.equal(board(tree).props.active,false,'The hidden graph remained interactive');
+  assert.ok(find(tree,ui.AgentWorkspace),'Agent view must mount the shared workspace');
+  assert.equal(find(tree,ChatPanel).props.focusKey,null,'Hidden teaching focus leaked into agent chat');
+  find(tree,ChatPanel).props.onSend('普通聊天不应编辑隐藏的编排');
+  await new Promise(resolve=>setImmediate(resolve));
+  const unscoped=calls.findLast(call=>call.action==='chat');
+  assert.equal(Object.hasOwn(unscoped.params,'selection'),false);
+  assert.equal(Object.hasOwn(unscoped.params,'behavior_draft'),false);
+  findView(render(),'orchestration').props.onClick();tree=render();
+  assert.equal(board(tree).props.active,true);
+  assert.equal(board(tree).props.record.revision,2);
+  assert.deepEqual(find(tree,ChatPanel).props.focusKey,originalFocus,'View switching discarded the selected teaching');
   training.records=[record];render();
   sources[0].onmessage({data:JSON.stringify({...initial,epoch:'b',revision:1,body_state:null})});
   assert.equal(board(render()).props.liveState.body_state,null);
@@ -257,12 +280,12 @@ async function checkInteractions() {
     'The lamp remained stuck after its physical clock reset');
   const modeCard={...card,modes:[{id:'autonomy',get:'/api/go2/autonomy',options:[]},
     {id:'other',get:'/api/go2/other-mode',options:[]}]};
-  const settings=find(render(modeCard),ui.DeviceSettingsMenu);
+  const settings=find(render(modeCard),ui.DeviceModeControls);
   assert.deepEqual(Array.from(settings.props.modes,axis=>axis.id),['other']);
   assert.equal(requests.includes('/api/go2/autonomy'),false,'Hidden autonomy management still loaded state');
   assert.equal(requests.includes('/api/go2/other-mode'),true,'Other declared settings stopped loading');
   hooks.forEach(hook=>hook?.cleanup?.());
-  console.log('PASS: triangle identity and duplicate guard, draft context, confirmed revisions, child facts, SSE/device isolation, and settings.');
+  console.log('PASS: triangle identity, draft isolation across agent views, confirmed revisions, child facts, SSE/device isolation, and Card modes.');
 }
 
 (async()=>{

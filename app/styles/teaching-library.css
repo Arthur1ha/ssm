@@ -36,7 +36,10 @@
 .teaching-library__relation:disabled { color: var(--color-text-dim); cursor: default; }
 .teaching-library__delete:disabled { cursor: default; opacity: .5; }
 .teaching-library__error { flex: 0 0 auto; max-height: 100px; overflow-y: auto; margin: var(--space-1) var(--space-1); color: var(--color-danger); font: var(--text-caption)/var(--leading-caption) var(--font-sans); overflow-wrap: anywhere; }
-.teaching-library__new { margin-bottom: var(--space-2); color: var(--color-accent); }
+.teaching-library__new { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-2); color: var(--color-text-muted); }
+.teaching-library__new > .teaching-library__new-icon { display: inline-block; flex: 0 0 auto; color: var(--color-accent); }
+.teaching-library__new:hover { color: var(--color-text); }
+.teaching-library__new:active { background: var(--color-surface-2); }
 .teaching-library__group-label { display: flex; justify-content: space-between; margin: var(--space-2) var(--space-3) var(--space-1); color: var(--color-text-dim); font-size: var(--text-caption); }
 .teaching-library__group-label > span { font-variant-numeric: tabular-nums; }
 .workbench-breadcrumb { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); font: var(--text-caption)/var(--leading-caption) var(--font-sans); }

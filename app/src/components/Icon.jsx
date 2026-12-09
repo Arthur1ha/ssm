@@ -4,7 +4,7 @@ const ICONS = {
   arrow:    "M5 12h14M12 5l7 7-7 7",
   check:    "M20 6L9 17l-5-5",
   copy:     "M9 9h11v11H9zM15 5V3H3v12h2",
-  refresh:  "M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 18 17",
+  refresh:  "M3 11a9 9 0 0 1 15.5-6.4L21 7M21 3v4h-4M21 13a9 9 0 0 1-15.5 6.4L3 17M3 21v-4h4",
   more:     "M5 12h.01M12 12h.01M19 12h.01",
   robot:    "M12 3v3M9 3h6M5 7h14v13H5zM2 11v5M22 11v5M9 11v2M15 11v2M9 17h6",
   edit:     "M16 3l5 5M4 20l4.5-1L21 6.5 17.5 3 5 15.5 4 20z",

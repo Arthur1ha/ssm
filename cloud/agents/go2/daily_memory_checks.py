@@ -145,7 +145,7 @@ async def test_yesterday_dialogue_reaches_trait_decision(tmp_path, monkeypatch):
     state = {"traits": {"curiosity": 70, "extraversion": 80, "boldness": 60},
              "last_evolved": ""}
 
-    def commit(delta, day):
+    def commit(delta, day, **_kwargs):
         state["traits"]["extraversion"] += delta["extraversion"]
         state["last_evolved"] = day
         return {"traits": dict(state["traits"])}

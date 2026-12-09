@@ -36,7 +36,7 @@ function useToast() {
   return { toast, showToast };
 }
 
-function Toast({ notice, anchorRef }) {
+function Toast({ notice, anchorRef, containerRef }) {
   const [bottom, setBottom] = React.useState(null);
   React.useLayoutEffect(() => {
     const anchor = anchorRef?.current;
@@ -63,7 +63,7 @@ function Toast({ notice, anchorRef }) {
           {notice.busy ? '处理中…' : notice.action.label}
         </button>}
       </div>
-    </div>, document.body
+    </div>, containerRef?.current || document.body
   );
 }
 
