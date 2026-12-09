@@ -515,6 +515,12 @@ def _selected_application(records, card, catalog, current, action, params, conte
         if behavior_edge['trigger'] is not None:
             try:
                 from cloud.agents.common.training.events import validate_trigger_event
+                if behavior_edge['trigger']['event_id'] == 'user.request':
+                    from cloud.agents.common.training.events import validate_user_request_context
+                    occurrence = getattr(context, 'training_graph_event', None)
+                    validate_user_request_context(occurrence, context, card['unit_id'])
+                    if occurrence.get('requested_transition_id') not in (None, behavior_edge['id']):
+                        raise ValueError('user_transition_request_mismatch')
                 validate_trigger_event(behavior_edge['trigger'], getattr(context, 'training_graph_event', None),
                     catalog, now=time.time(), require_fresh=not (navigation_started or context.response_action_started))
             except ValueError as exc:

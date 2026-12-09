@@ -33,7 +33,7 @@ const BehaviorMaterials = (() => {
     'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {
     const action=item?.action || item?.invoke?.action;
-    if(item?.startSource || item?.id==='manual')return '用户请求';
+    if(item?.startSource || ['manual','user.request'].includes(item?.id))return '用户请求';
     if(item?.kind==='behavior')return item.label || item.name || '已有行为';
     if(names[action])return names[action];
     if(eventNames[item?.id])return eventNames[item.id];
@@ -274,7 +274,7 @@ function BehaviorMaterialParameters(props) {
   return <>{behaviorMaterialParameterElements(props)}</>;
 }
 
-function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
+function BehaviorCapabilityCard({item,value,stateView,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
   const {variant,params}=behaviorMaterialView(item,value),name=BehaviorMaterials.label(item);
   const material=()=>({...variant,kind:item.kind,params,...(variant.id==='peer.message'?{situation:value?.situation || null}:{})});
   return <div className={`behavior-capability behavior-material behavior-capability--${item.startSource?'event':item.kind}${loose?' behavior-capability--loose':''}`}
@@ -283,7 +283,9 @@ function BehaviorCapabilityCard({item,value,onChange,onChoose,onDragStart,disabl
     data-behavior-capability={item.id || item.key} onDragStart={event=>{if(disabled)event.preventDefault();else onDragStart?.(event,material());}}
     onClick={event=>{if(!disabled && !event.target.closest('input,select,summary,details,button'))onChoose?.(material());}}
     onKeyDown={event=>{if(!disabled && event.target===event.currentTarget && ['Enter',' '].includes(event.key)){event.preventDefault();onChoose?.(material());}}}>
-    <span className="behavior-material__heading"><BehaviorKindIcon kind={item.startSource?'event':item.kind}/>
+    <span className="behavior-material__heading">{item.kind==='state'
+      ?<BehaviorStateMark field={item.field} value={item.value} view={stateView}/>
+      :<BehaviorKindIcon kind={item.startSource?'event':item.kind}/>}
       <span className="behavior-capability__label">{name}</span>
     </span>
     {behaviorMaterialParameterElements({item,value,onChange,disabled})}

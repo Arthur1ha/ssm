@@ -40,7 +40,7 @@ const Statechart = (() => {
       || (record?.teaching_id || null)!==(payload.teaching_id || null))throw new Error('这条转换已有新版本，请重新打开后编辑。');
     const allowed=new Set([graph.entry,...(graph.entries || [])]),groups=new Map();
     const add=(source,trigger)=>{
-      if(!trigger || !allowed.has(source))return;
+      if(!trigger || trigger.event_id==='user.request' || !allowed.has(source))return;
       const key=B.decisionKey(source,trigger);if(groups.has(key))return;
       const prior=policies.find(policy=>B.decisionKey('',policy.definition.trigger)===B.decisionKey('',trigger));
       groups.set(key,{policy_id:prior?.policy_id || null,expected_revision:prior?.revision || 0,

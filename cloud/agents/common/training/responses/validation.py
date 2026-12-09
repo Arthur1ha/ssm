@@ -41,6 +41,8 @@ def resolve_policy_references(policy, records):
 def validate_policy_definition(definition, records, catalog):
     definition = ResponseDefinition.model_validate(definition).model_dump()
     trigger = definition['trigger']
+    if trigger['event_id'] == 'user.request':
+        raise ResponsePolicyError('user_request_is_not_automatic_start')
     indexed = records if isinstance(records, dict) else {row['teaching_id']: row for row in records}
     for candidate in definition['candidates']:
         record = indexed.get(candidate['teaching_id'])

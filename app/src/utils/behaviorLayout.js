@@ -746,6 +746,13 @@ function behaviorBoardProject(graph,sizes,cache,nodeWidth,nodeHeight) {
   cache.sceneNodes ||= new Map();
   const originalNodes=new Map((graph.nodes || []).map(node=>[node.id,node]));
   const next={...graph,nodes:(graph.nodes || []).map(node=>({...node})),edges:(graph.edges || []).map(edge=>({...edge})),links:(graph.links || []).map(edge=>({...edge}))};
+  if(graph.behaviorGraph)for(const edge of graph.edges || []){
+    if(!edge.completionTarget || edge.completionTarget===edge.target)continue;
+    let id='@execution-return:'+edge.id;
+    while(next.links.some(link=>link.id===id) || next.edges.some(row=>row.id===id))id='@'+id;
+    next.links.push({id,source:edge.target,target:edge.completionTarget,
+      label:'任务完成并确认停稳后返回',executionCompletion:true});
+  }
   const primary=graph.entry || [...(graph.nodes || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id))).find(node=>!(graph.edges || []).some(edge=>edge.target===node.id && edge.source!==node.id))?.id || [...(graph.nodes || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id)))[0]?.id;
   const ranks=new Map(primary?[[primary,0]]:[]);
   for(let pass=0;pass<next.nodes.length;pass++)for(const edge of graph.edges || [])

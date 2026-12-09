@@ -36,7 +36,8 @@ _OCCURRENCE_KEYS = ('id', 'event_id', 'source_unit_id', 'ts', 'deadline', 'value
                     'source_epoch', 'source_revision', 'source_request_id',
                     'goal_revision', 'root_event_id', 'parent_event_id',
                     'target_unit_id', 'teaching_id', 'teaching_revision', 'due_at',
-                    'response_policy_id', 'response_policy_revision')
+                    'response_policy_id', 'response_policy_revision', 'session_id',
+                    'requested_transition_id')
 
 
 def event_cause(event, *, unit_id=None, action=None, params=None):
@@ -258,6 +259,11 @@ def event_matches(trigger, event):
 
 def validate_trigger_event(trigger, event, catalog, *, now, require_fresh=True, record=None):
     validate_shared_trigger(trigger, catalog)
+    if trigger.get('event_id') == 'user.request':
+        if (trigger.get('where') != {} or not isinstance(event, dict)
+                or not event.get('session_id') or not event.get('target_unit_id')
+                or event.get('simulation') is True):
+            raise ValueError('trusted_user_request_required')
     if trigger.get('event_id') == 'system.timer':
         from cloud.agents.common.training.timers import validate_timer_occurrence
         validate_timer_occurrence(trigger, event, record=record, now=now, require_fresh=require_fresh)
@@ -272,3 +278,13 @@ def validate_trigger_event(trigger, event, catalog, *, now, require_fresh=True, 
                 or deadline <= now or deadline < ts):
             raise ValueError('trigger_event_expired')
     event_cause(event)
+
+
+def validate_user_request_context(event, context, unit_id):
+    """Manual events derive authority from the authenticated original user."""
+    if (not isinstance(event, dict) or event.get('id') != 'user.request'
+            or context.origin_kind != 'user_delegated'
+            or event.get('session_id') != context.session_id
+            or event.get('target_unit_id') != unit_id
+            or event.get('goal_revision') != context.goal_revision):
+        raise ValueError('trusted_user_request_required')

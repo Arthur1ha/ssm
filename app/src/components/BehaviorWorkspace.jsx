@@ -51,11 +51,21 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
   let target=original.target,via=original.via || [],completionTarget=original.completionTarget;
   if(structural && source && graph.behaviorGraph){
     const end=B.stepEnd(definition.steps[definition.steps.length-1],catalog);
+    const running=B.stepExecution(definition.steps[definition.steps.length-1],catalog);
     const existing=nodes.find(node=>node.id===original.target);
-    if(end && (!existing || existing.field!==end.field || existing.value!==end.value)){
+    const displayRunning=existing && running && end && existing.field===running.field && existing.value===running.value
+      && (running.field!==end.field || running.value!==end.value);
+    if(!end && original.completionTarget && original.completionTarget!==original.target){
+      target=original.completionTarget;completionTarget=target;
+    }else if(displayRunning){
+      completionTarget=findState(end,source)?.id || original.completionTarget;
+    }else if(end && (!existing || existing.field!==end.field || existing.value!==end.value)){
       target=findState(end,source)?.id || original.target;
+      completionTarget=target;
+    }else{
+      completionTarget=target;
     }
-    via=[];completionTarget=target;
+    via=[];
   }else if(structural && source){
     const path=[source];
     for(const step of definition.steps){const node=findState(B.stepEnd(step,catalog),path[path.length-1]);
@@ -77,7 +87,8 @@ function behaviorBoardUpdateDefinition(graph,id,definition,{B,card,catalog,uid})
     && graph.entry!==original.target && !graph.entries?.includes(original.target);
   if(displacedTerminal && !edited.behavior)edited.completion='finish';
   return {...graph,nodes:nodes.filter(node=>(node.editorOwner!==id || used.has(node.id))
-      && (!displacedTerminal || node.id!==original.target)),edges,
+      && (!displacedTerminal || node.id!==original.target)
+      && (!(original.completionTarget && original.completionTarget!==original.target && node.id===original.target) || used.has(node.id))),edges,
     ...(displacedTerminal?{terminals:graph.terminals.filter(key=>key!==original.target)}:{}),
     ...(graph.behaviorGraph && !graph.entry && source?{entry:source.id}:{}),
     kind:graph.kind==='base'?'base':'draft',dirty:true};
@@ -270,7 +281,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(graph.nodes.some(node=>!connected.has(node.id)))issues.push('还有未连接的状态，请连接到当前状态图或删除。');
     return issues;
   };
-  const issuesFor = item => item?.readOnly ? ['这是设备反馈，不能作为动作执行。'] : item?.behavior?['请启动完整行为，以保留子行为的返回位置和执行归属。'] : [
+  const issuesFor = item => item?.readOnly ? ['这是设备反馈，不能作为动作执行。'] : item?.behavior?['引用行为不能单独执行此转换。'] : [
     ...(pendingActions[item?.id]?['请选择新增动作，或移除空白动作行。']:[]),
     ...(item?.awaitingEventSelection?['请选择要等待的事件。']:[]),
     ...B.definitionIssues(item?.response_trigger?{...item.definition,trigger:item.response_trigger}:item?.definition,catalog),
@@ -281,7 +292,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       return {nodes:current.nodes.map(({id,field,value,x,y})=>({id,field,value,x,y})),
         edges:current.edges.filter(row=>row.definition && !row.readOnly).map(row=>{
           const placement=layoutCache.current.cards.get(row.id) || {};
-          const result={id:row.id};
+          const result={id:row.id,...(row.completionTarget && row.completionTarget!==row.target?{executionTarget:row.target}:{})};
           for(const key of ['sourcePort','targetPort','sourceAnchor','targetAnchor','inputSide','outputSide','position']){
             const value=row[key] || (key==='position' && placement.x!=null?{x:placement.x,y:placement.y}:placement[key]);
             if(value)result[key]=B.copy(value);
@@ -569,7 +580,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const geometries=scene.geometries;
   const decisionGroups=useMemo(()=>scene.decisions.map(group=>{
     const trigger=group.decision.trigger || group.branches[0]?.external_trigger;
-    return {...group,event:trigger?behaviorTransitionEventLabel(null,{trigger},catalog):'自动衔接'};
+    return {...group,event:trigger?behaviorTransitionEventLabel(null,{trigger},catalog):'自动继续'};
   }),[scene.decisions,catalog]);
   const connectionGeometries=useMemo(()=>{
     return [...geometries.filter(item=>item.id!==selected),...geometries.filter(item=>item.id===selected)];
@@ -712,6 +723,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const id=uid('edge');
     changeGraph(previous=>{
       previous.edges.push({id,source:item.source,target:item.target,via:[],
+        ...(item.completionTarget?{completionTarget:item.completionTarget}:{}),
         definition:B.definitionFor([],item.definition?.trigger || null),
         external_trigger:B.copy(item.external_trigger || null),conditions:[],situation:'',
         completion:item.completion==='finish' || item.behavior?.completion==='finish'
@@ -804,7 +816,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   const applyMaterial=(material,target,point)=>{
     if(!canEdit)return;
     try {
-      if(material.manual || material.startSource)throw new Error('用户请求用于启动整个流程，不能作为内部等待事件。');
+      if(material.manual || material.startSource)material={...material,id:'user.request',kind:'event',manual:false,startSource:false,fields:{},schema:{type:'object',properties:{}}};
       const baseTarget=graphRef.current.kind==='base' && target?.edge
         ?baseEditorItem(graphRef.current.edges.find(row=>row.id===target.edge)):null;
       if(graphRef.current.kind==='base' && !baseTarget && ['state','event'].includes(material.kind))return;
@@ -865,7 +877,6 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       } else if(target?.material) {
         const loose=graphRef.current.materials.find(row=>row.id===target.material);
         if(!loose || (loose.kind==='event')===(material.kind==='event'))throw new Error('请把事件与动作组合，或放到兼容的状态、转换上。');
-        if(loose.manual || loose.startSource)throw new Error('用户请求用于启动整个流程，不能作为内部等待事件。');
         const event=loose.kind==='event' ? loose : material,action=loose.kind==='event' ? material : loose;
         if(graphRef.current.behaviorGraph && event.id==='system.timer')throw new Error('请先选择已连接输入状态的入口转换，再设置定时启动。');
         const first=action.transitions?.[0];
@@ -943,6 +954,10 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       setArmed(null);cancelConnection();return;
     }
     if(!showBehavior){setError('请先展开一个行为，再编辑它的状态与动作。');return;}
+    if(material.kind==='state'){
+      setExpandedEdge(null);setSelectedDecision(null);
+      applyMaterial(material,{},worldPoint(event.clientX,event.clientY));return;
+    }
     if(selectedDecision){
       if(material.kind==='event' && decisionFocusId)applyMaterial(material,{edge:decisionFocusId});
       else setError('请先选择候选响应，再编辑它的执行内容。');
@@ -966,7 +981,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       const options=B.optionsBetween(catalog,source,target,{base:current.kind==='base',states:current.nodes});
       const calls=current.behaviorGraph?behaviorRecords.filter(record=>record.teaching_id!==current.behaviorIdentity?.teaching_id
         && record.desired_status==='enabled' && record.definition?.reusable && B.callableBetween(record,source,target,catalog)):[];
-      if(!structural && !options.length && !calls.length){setError('这两个状态之间没有可编排的合法转换或已有行为。');return;}
+      if(!structural && !options.length && !calls.length){setError(B.connectionReason(catalog,source,target));return;}
       if(current.kind==='base'){
         const spec=options[0];if(spec){
           const existing=current.edges.find(item=>(item.sources || [item.source]).includes(from.id) && item.target===to.id && !item.editing
@@ -982,12 +997,16 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       }
       changeGraph(previous=>{
         const spec=options[0],id=uid('edge');
+        const end=spec?{field:spec.state_field,value:B.endState(spec)}:null;
+        const completionTarget=end && (end.field!==target.field || end.value!==target.value)
+          ?endNodeFor(previous,end.field,end.value,target).id:to.id;
         previous.edges.push({id,source:from.id,target:to.id,...endpoints,via:[],
-          ...(from.id===to.id?{completion:'finish'}:{}),
+          ...(completionTarget!==to.id?{completionTarget}:{}),
+          ...(from.id===completionTarget?{completion:'finish'}:{}),
           ...(structural || {definition:B.definitionFor(spec?[B.stepFor(spec)]:[]),
             ...(!spec?{behavior:{teaching_id:calls[0].teaching_id,completion:'return'}}:{}),name:previous.name || '新的行为'}),dirty:true,base:false});
-        if(workboardRoot){previous.terminals=(previous.terminals || []).filter(key=>key!==from.id);
-          if(to.id!==previous.entry && !previous.edges.some(edge=>edge.source===to.id) && !previous.terminals.includes(to.id))previous.terminals.push(to.id);}
+        if(workboardRoot){previous.terminals=(previous.terminals || []).filter(key=>key!==from.id && (completionTarget===to.id || key!==to.id));
+          if(completionTarget!==previous.entry && !previous.edges.some(edge=>edge.source===completionTarget) && !previous.terminals.includes(completionTarget))previous.terminals.push(completionTarget);}
         setSelected(id);setExpandedEdge(id);return previous;
       });
     } else {
@@ -996,19 +1015,35 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       if(!state || !event){setError('事件需要通过输入或输出端口连接状态，动作请嵌入事件。');return;}
       const item=current.edges.find(row=>row.id===event.id);if(!item || !node(state.id))return;
       const next=behaviorBoardEventConnection(item,state,event);if(!next)return;
+      let completionNode=null;
+      if(next.target && next.definition?.steps?.length){
+        const last=next.definition.steps.at(-1),running=B.stepExecution(last,catalog),end=B.stepEnd(last,catalog),display=node(next.target);
+        if(display && running && end && display.field===running.field && display.value===running.value
+          && (running.field!==end.field || running.value!==end.value)){
+          completionNode=current.nodes.find(candidate=>candidate.field===end.field && candidate.value===end.value)
+            || B.nodeFor(card,catalog,end.field,end.value,uid('state'),display.x+280,display.y);
+          next.completionTarget=completionNode.id;
+        }else next.completionTarget=next.target;
+      }
       if(item.structural){
         if(next.source && next.target){setError('阶段入口或出口需要连接对应的准备状态。');return;}
       } else if(next.source && next.target && next.definition?.steps?.length) {
-        const invalid=endpointIssues(next,current.nodes);if(invalid.length){setError(invalid.join('；'));return;}
+        const invalid=endpointIssues(next,completionNode && !node(completionNode.id)?[...current.nodes,completionNode]:current.nodes);if(invalid.length){setError(invalid.join('；'));return;}
       }else if(next.source && next.definition?.steps?.length){
         const source=B.admissionState(node(next.source));
         if(!B.stepEdges(next.definition.steps[0],catalog).some(row=>row.state_field===source?.field && row.src===source.value)){
           setError('这个动作不能从所选输入状态执行。');return;
         }
       }
-      updateEdge(item.id,{source:next.source,target:next.target,sourcePort:next.sourcePort,targetPort:next.targetPort,
-        sourceAnchor:next.sourceAnchor,targetAnchor:next.targetAnchor,
-        inputSide:next.inputSide,outputSide:next.outputSide,manualEndpoints:true});
+      changeGraph(previous=>{
+        if(completionNode && !previous.nodes.some(row=>row.id===completionNode.id))previous.nodes.push(completionNode);
+        Object.assign(previous.edges.find(row=>row.id===item.id),{source:next.source,target:next.target,
+          completionTarget:next.completionTarget,sourcePort:next.sourcePort,targetPort:next.targetPort,
+          sourceAnchor:next.sourceAnchor,targetAnchor:next.targetAnchor,inputSide:next.inputSide,outputSide:next.outputSide,
+          ...(next.source===(next.completionTarget || next.target)?{completion:'finish'}:{}),manualEndpoints:true,dirty:true,editing:true,base:false});
+        previous.terminals=(previous.terminals || []).filter(id=>id!==next.source && (next.completionTarget===next.target || id!==next.target));
+        return previous;
+      });
       setSelected(item.id);
     }
     setConnection(null);setDragPreview(null);setNotice('');setError('');
@@ -1132,7 +1167,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
   };
   const removeNode=node=>{
     changeGraph(previous=>({...previous,nodes:previous.nodes.filter(row=>row.id!==node.id),
-      edges:previous.edges.filter(row=>row.source!==node.id && row.target!==node.id && !row.via?.includes(node.id)),
+      edges:previous.edges.filter(row=>row.source!==node.id && row.target!==node.id && row.completionTarget!==node.id && !row.via?.includes(node.id)),
       ...(previous.behaviorGraph?{entry:previous.entry===node.id?'':previous.entry,entries:(previous.entries || []).filter(id=>id!==node.id),terminals:(previous.terminals || []).filter(id=>id!==node.id),
         decisions:(previous.decisions || []).filter(decision=>decision.source!==node.id && previous.edges.some(edge=>edge.source!==node.id && edge.target!==node.id
           && B.decisionKey(edge.source,edge.definition?.trigger)===B.decisionKey(decision.source,decision.trigger)))}:{})}));
@@ -1184,20 +1219,15 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     if(issues.length){setError(issues.join('；'));return;}
     setError('');selectEdge(item,{expand:false});setSubmitting(true);
     try{
-      const result=await callbacks.current.onExecute(payloadFor(item));
+      const manual=graphRef.current.behaviorGraph && item.definition?.trigger?.event_id==='user.request';
+      const payload=manual?{...wholePayload(),user_transition_id:item.id,
+        ...(graphRef.current.runtime_graph_run_id && graphRef.current.runtime_graph_waiting?{resume_graph_run_id:graphRef.current.runtime_graph_run_id}:{})}:payloadFor(item);
+      if(manual && !payload.complete)throw new Error(payload.issues.join('；') || '请先完成当前编排。');
+      const result=await callbacks.current.onExecute(payload);
+      if(result?.training_graph_run_id)setGraph(previous=>({...previous,runtime_graph_run_id:result.training_graph_run_id,runtime_graph_waiting:!!result.behavior_graph_waiting}));
       const runId=result?.run_id || result?.task?.run_id;
       if(runId)setGraph(previous=>({...previous,edges:previous.edges.map(row=>row.id===item.id?{...row,runtime_run_id:runId}:row)}));
     }catch(e){setError(e.message || '执行未完成，请查看真实任务结果。');}
-    finally{setSubmitting(false);}
-  };
-  const executeWhole=async()=>{
-    if(busy || submitting || !callbacks.current.onExecute)return;
-    const payload=wholePayload();
-    if(payload.issues.length){setError(payload.issues.join('；'));return;}
-    setSubmitting(true);setError('');
-    try{const result=await callbacks.current.onExecute(payload);
-      if(result?.training_graph_run_id)setGraph(previous=>({...previous,runtime_graph_run_id:result.training_graph_run_id}));
-    }catch(error){setError(error.message || '行为未完成，请查看真实任务结果。');}
     finally{setSubmitting(false);}
   };
   const save=async()=>{
@@ -1403,33 +1433,35 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       ['target_type','x','y'].includes(key)));
   };
   const renderStateGlyph=node=>{
-    const view=card?.state_machine?.regions?.find(region=>region.state_field===node.field)?.views?.[node.value];
-    return <span className="behavior-state__glyph" aria-hidden="true"><BehaviorStateMark view={view}/></span>;
+    const single=node.sourceAlternatives?.length>1?null:node;
+    return <span className="behavior-state__glyph" aria-hidden="true"><BehaviorStateMark
+      field={single?.field} value={single?.value} view={behaviorStateView(card,single?.field,single?.value)}/></span>;
   };
   const triggerFor=item=>graph.behaviorGraph?(workboardRoot && item.external_trigger || item.definition?.trigger):item.response_trigger;
   const eventLabelFor=item=>{
     const trigger=triggerFor(item);
     if(item.awaitingEventSelection)return '待选择事件';
-    if(!trigger)return graph.behaviorGraph?'自动衔接':'用户请求';
+    if(!trigger)return graph.kind==='base' && !item.editing && !item.base_source_transition_id?'用户请求':'自动继续';
+    if(trigger.event_id==='user.request')return '用户请求';
     const label=behaviorTransitionEventLabel(null,{trigger},catalog);
     const entry=workboardRoot && [graph.entry,...(graph.entries || [])].includes(item.source);
     return graph.behaviorGraph && !entry?`等待：${label}`:label;
   };
   const renderTriggerFields=(item,definition)=>{
     if(!definition)return null;
-    const trigger=triggerFor(item),declared=capabilities.events.find(row=>row.id===trigger?.event_id);
+    const trigger=triggerFor(item),declared=trigger?.event_id==='user.request'?{id:'user.request',fields:{},schema:{properties:{}}}:capabilities.events.find(row=>row.id===trigger?.event_id);
     const event=B.eventSpec(declared,trigger?.where);
-    const {events:eventOptions,eventCards}=B.eventOptions(capabilities,{internal:graph.behaviorGraph && !workboardRoot});
+    const {events:eventOptions,eventCards}=B.eventOptions(capabilities,{internal:graph.behaviorGraph && !workboardRoot,includeUserRequest:true});
     const selectedGroup=eventCards.find(group=>group.id===event?.id || group.variants?.some(option=>option.id===event?.id));
     const paused=workboardRoot && composition?.transitionStatus?.({item,graph})==='自动启动已暂停';
     return <div className="behavior-trigger-inline">
       {paused && <span className="behavior-event-unavailable" title="可在画布顶部恢复自动响应">自动启动已暂停</span>}
       <select aria-label="触发事件" data-field="event" title="触发时机"
-        value={selectedGroup?.id || (trigger?'unavailable':'')} disabled={!canEdit || graph.kind==='base' && !baseControlsReady}
+        value={selectedGroup?.id || (trigger?'unavailable':graph.kind==='base' && !item.editing?'user.request':'')} disabled={!canEdit || graph.kind==='base' && !baseControlsReady}
         onChange={event=>{const group=eventCards.find(row=>row.id===event.target.value);try{
           updateTrigger({...item,definition},group?.variants?.[0] || group || null);
         }catch(error){setError(error.message);}}}>
-        <option value="" disabled={!!item.response_policy_pending_create}>{graph.behaviorGraph?'自动衔接':'用户请求'}</option>
+        <option value="" disabled={!!item.response_policy_pending_create}>自动继续</option>
         {trigger && !selectedGroup && <option value="unavailable" disabled>原事件已不可用</option>}
         {eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
       </select>
@@ -1536,7 +1568,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           :BehaviorMaterials.label({action:selected.controlTransition.action,label:selected.label})}/>}
       <div className="behavior-transition__fields behavior-editor-body" hidden={!expanded}>
       <div className="behavior-editor-section-label">执行动作</div>
-      <div className="behavior-sequence" aria-label="直接控制动作"><div className={`behavior-step${spec?.skill_id?' behavior-step--skill':''}`} data-behavior-step={0} data-step-index={0}>
+      <div className="behavior-sequence" aria-label="直接控制动作" tabIndex={0}><div className={`behavior-step${spec?.skill_id?' behavior-step--skill':''}`} data-behavior-step={0} data-step-index={0}>
         <BehaviorKindIcon kind={spec?.skill_id?'skill':'action'}/>
         <select aria-label="第 1 步动作" data-field="action" value={isNavigation?'control:navigation':selected.id}
           disabled={velocityActive}
@@ -1601,7 +1633,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const expanded=focused && expandedEdge===item.id;
     const nativeButton=item.base_source_transition_id && !item.editing && !item.base_record && !item.dirty && !pendingActions[item.id]
       ?renderControlTransition(item.controlOriginal || item,geometry,{focused,executionOnly:true}):null;
-    const executeButton=nativeButton || <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`${graph.behaviorGraph?'测试转换':'执行转换'}：${item.name}`} title={!onExecute?'请先保存，再测试动作。':issuesFor(item)[0] || (graph.behaviorGraph?'仅测试此转换的动作，不启动整个行为':'手动执行这条转换的全部动作')}
+    const userRequested=graph.behaviorGraph && definition.trigger?.event_id==='user.request';
+    const executeButton=nativeButton || <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`${userRequested?'请求转换':graph.behaviorGraph?'测试转换':'执行转换'}：${item.name}`} title={!onExecute?'请先保存，再测试动作。':issuesFor(item)[0] || (userRequested?'请求执行此转换，按编排继续；等待中的原运行将从这里续接':graph.behaviorGraph?'仅测试此转换的动作，不启动整个行为':'手动执行这条转换的全部动作')}
         disabled={busy || submitting || !onExecute || issuesFor(item).length>0}
         onClick={event=>{event.stopPropagation();execute(item);}}>{graph.behaviorGraph?'▷':'▶'}</button>;
     if(executionOnly)return executeButton;
@@ -1647,6 +1680,9 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         label="本响应的条件" mode="conditions" disabled={!editable} onChange={conditions=>updateEdge(item.id,{conditions})}/>}
       {decision?.mode==='agent' && <label className="response-field"><span>本响应适用情境</span><textarea aria-label="本响应适用情境" rows={2} maxLength={2000} value={item.situation || ''} disabled={!editable} onChange={event=>updateEdge(item.id,{situation:event.target.value})}/></label>}
       <section className="behavior-execution" aria-label="执行">
+        {item.completionTarget && item.completionTarget!==item.target && <span className="behavior-execution-caption" data-execution-return={item.id}>
+          执行中：{graph.nodes.find(node=>node.id===item.target)?.label}；任务完成并确认停稳后回到{graph.nodes.find(node=>node.id===item.completionTarget)?.label}
+        </span>}
         <div className="behavior-execution-type"><span className="behavior-execution-label">执行{addActionButton}</span>
           {graph.behaviorGraph?<div role="group" aria-label="转换执行内容">
             <button type="button" aria-pressed={!item.behavior} disabled={!editable} onClick={()=>{if(item.behavior)changeExecution('steps');}}>直接动作</button>
@@ -1667,7 +1703,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           {childRecord && onOpenBehavior && <button type="button" className="response-text-button" aria-label="展开引用行为"
             onClick={()=>{setExpandedEdge(null);onOpenBehavior(childRecord.teaching_id,{transition_id:item.id});}}>展开行为 ↘</button>}
         </>}
-      {!item.behavior && <div className="behavior-sequence" aria-label="按顺序执行的动作">
+      {!item.behavior && <div className="behavior-sequence" aria-label="按顺序执行的动作" tabIndex={0}>
         {!definition.steps.length && <span className="behavior-sequence__empty">拖入动作</span>}
         {definition.steps.map((step,index)=>{
           const spec=B.stepEdges(step,catalog)[0],group=B.stepGroup(card,catalog,step);
@@ -1750,6 +1786,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     // Parameter selection only prepares shelf material. chooseMaterial and
     // startMaterialDrag enforce where it may be applied to the current graph.
     return <BehaviorCapabilityCard key={item.id || item.key} item={normalized} value={value} disabled={!canEdit}
+      stateView={type==='states'?behaviorStateView(card,item.field,item.value):undefined}
       onChange={next=>setShelfValues(previous=>({...previous,[item.id || item.key]:next}))}
       onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>;
   };
@@ -1757,13 +1794,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     disabled={busy || submitting || !saveEdge || !selectedPayload?.complete || !!saveIssues.length || !!graph.materials.length || (graph.kind==='base'?!baseControlsReady || !onSaveBaseControl:!onSave)}
     title={saveIssues[0] || selectedPayload?.issues?.[0] || (proposal?.proposal_id?'一起保存本次建议中的编排与行为，不执行动作。':'')}
     onClick={save}>{submitting?'保存中…':proposal?.proposal_id?'确认并保存':'保存'}</button>;
-  const startBehavior=graph.behaviorGraph && <button type="button" className="btn behavior-run" aria-label="启动完整行为" disabled={busy || submitting || !onExecute || !selectedPayload?.complete}
-    title={selectedPayload?.issues?.[0] || '从行为起点启动，内部按事件与条件继续'} onClick={executeWhole}>▶ 启动行为</button>;
   const workspaceName=graph.kind==='base'?'基础状态机':graph.name || saveEdge?.name || '新的行为';
   const renameBehavior=name=>changeGraph(previous=>({...previous,name,
     edges:previous.edges.map(item=>item.definition?{...item,name,dirty:true}:item)}));
   const stateCount=<span className="behavior-board__count">{graph.nodes.length} 个状态 · {graph.edges.reduce((sum,item)=>sum+(item.sources?.length || 1),0)} 条转换</span>;
-  const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,startBehavior,
+  const compositionContext={graphBounds,graphOrigin,layout:compositionLayout,view,viewport,saveBehavior,
     workspaceName,renameBehavior,stateCount,
     scenePoint,worldPoint,fit,keepView:()=>{manualView.current=true;}};
   const compositionHeader=typeof composition?.header==='function'?composition.header(compositionContext):composition?.header;
@@ -1788,6 +1823,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     :graph.nodes.find(node=>node.id===focusedItem?.source)?.label;
   const focusedTarget=focusedControl?B.stateSpec(card,catalog,focusedControl.controlSpec.state_field,focusedControl.controlTransition.dst).label
     :graph.nodes.find(node=>node.id===focusedItem?.target)?.label;
+  const executionOnly=B.executionOnlyNodes(graph);
   const nodeIsCurrent=node=>!B.isPhaseNode(node) && !controlContext.offline && !controlContext.stale
     && (!card?.state_machine?.connection_field || liveState?.[card.state_machine.connection_field]!==false)
     && (node.field!==card?.state_machine?.regions?.find(region=>region.id===card.state_machine.primary_region)?.state_field || !card?.state_machine?.freshness_field
@@ -1804,12 +1840,18 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           setTab(tabs[next].id);event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
         }}>{tabs.map(item=><button key={item.id} id={`behavior-tab-${viewId}-${item.id}`} type="button" role="tab"
           data-capability-tab={item.id} tabIndex={tab===item.id?0:-1} aria-selected={tab===item.id} aria-controls={`behavior-panel-${viewId}-${item.id}`} onClick={()=>setTab(item.id)}>{item.label}</button>)}</div>
-        {tabs.map(type=><div key={type.id} id={`behavior-panel-${viewId}-${type.id}`} className={`behavior-shelf__items${type.id==='events'?' behavior-shelf__items--events':type.id==='actions'?' behavior-shelf__items--actions':''}`} role="tabpanel"
+        {tabs.map(type=><div key={type.id} id={`behavior-panel-${viewId}-${type.id}`} className={`behavior-shelf__items${type.id==='events'?' behavior-shelf__items--events':type.id==='actions'?' behavior-shelf__items--actions':type.id==='states'?' behavior-shelf__items--states':''}`} role="tabpanel"
           aria-labelledby={`behavior-tab-${viewId}-${type.id}`} hidden={tab!==type.id}>
           {type.id==='events'?B.eventGroups(B.eventOptions(capabilities,{internal:graph.behaviorGraph && !workboardRoot,includeStartSources:true}).eventCards).map(group=><div className="behavior-event-group" key={group.id} role="group" aria-label={group.label}>
             <span className="behavior-event-group__title">{group.label}</span>
             <div className="behavior-event-group__items">{group.items.map(item=>renderShelfCard(item,type.id))}</div>
-          </div>):(type.id==='actions'?actionMaterials:capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
+          </div>):type.id==='states' && new Set((capabilities.states || []).map(item=>item.region || item.field)).size>1
+            ? [...new Set(capabilities.states.map(item=>item.region || item.field))].map(region=>{
+              const items=capabilities.states.filter(item=>(item.region || item.field)===region);
+              return <div key={region} className="behavior-state-group" data-state-region={region} role="group" aria-label={items[0].group || '状态'}>
+                <div className="behavior-state-group__items">{items.map(item=>renderShelfCard(item,type.id))}</div>
+              </div>;
+            }):(type.id==='actions'?actionMaterials:capabilities[type.id] || []).map(item=>renderShelfCard(item,type.id))}
           {!(type.id==='actions'?actionMaterials:capabilities[type.id] || []).length && <span className="behavior-empty-capabilities">{catalog?'暂无':'加载中…'}</span>}
         </div>)}
       </div>
@@ -1820,12 +1862,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       <header className="behavior-board__heading">{compositionHeader || <>
         <div className="workspace-heading-title">{graph.kind==='base'?<span className="workspace-title workspace-title--readonly">基础状态机</span>:<WorkspaceTitle name={workspaceName} onRename={renameBehavior}
           disabled={!canEdit || busy || submitting}/>} {stateCount}</div>
-        <div className="workspace-heading-actions">{startBehavior}{saveBehavior}</div></>}
+        <div className="workspace-heading-actions">{saveBehavior}</div></>}
       </header>
-      {graph.behaviorGraph && !workboardRoot && <div className="behavior-start-sources" aria-label="流程启动来源">
-        {(graph.behaviorDefinition?.origins || ['user_delegated','agent_autonomous']).includes('user_delegated') && (capabilities.startSources || []).map(source=><span key={source.id} title={source.description}>{source.label}：启动整个流程</span>)}
-        {(graph.behaviorDefinition?.origins || ['user_delegated','agent_autonomous']).includes('agent_autonomous') && <span>{workboardRoot?'事件：通过自动响应入口启动':'由任务编排或其他行为调用'}</span>}
-      </div>}
       {incoming && <div className="behavior-incoming" role="status">新的编排建议已生成，当前修改仍保留。
         <button type="button" onClick={()=>loadSource(incoming)}>查看新草案</button><button type="button" onClick={()=>setIncoming(null)}>继续编辑</button>
       </div>}
@@ -1914,7 +1952,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               else if(armed)applyMaterial(armed,{node:node.id},{x:node.x,y:node.y});
               else selectState(node);
             }} onDragOver={event=>event.preventDefault()} onDrop={dropMaterial}>
-            {graph.behaviorGraph && (graph.entry===node.id || graph.entries?.includes(node.id) || graph.terminals?.includes(node.id)) && <span className="behavior-state__role" data-behavior-node-role={graph.entry===node.id || graph.entries?.includes(node.id)?'entry':'terminal'}>{graph.entry===node.id?'起点':graph.entries?.includes(node.id)?'外部入口':'结束'}</span>}
+            {executionOnly.has(node.id)?<span className="behavior-state__role" data-behavior-node-role="execution">执行中</span>:
+              graph.behaviorGraph && (graph.entry===node.id || graph.entries?.includes(node.id) || graph.terminals?.includes(node.id)) && <span className="behavior-state__role" data-behavior-node-role={graph.entry===node.id || graph.entries?.includes(node.id)?'entry':'terminal'}>{graph.entry===node.id?'起点':graph.entries?.includes(node.id)?'外部入口':'结束'}</span>}
             {node.sourceAlternatives?.length>1 && <span className="behavior-state__group">起始姿态</span>}
             <span className="behavior-state__content">
             {renderStateGlyph(node)}
@@ -1923,7 +1962,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
             </span>
             {canEdit && graph.kind!=='base' && <button type="button" className="behavior-state__menu" aria-label={`${node.label}状态菜单`} onClick={event=>{event.stopPropagation();setMenu(menu===node.id?null:node.id);}}>…</button>}
             {menu===node.id && <div className="behavior-state__popover">
-              {graph.behaviorGraph && <><button type="button" onClick={()=>{changeGraph(previous=>({...previous,entry:node.id,terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);}}>设为起点</button>
+              {graph.behaviorGraph && !executionOnly.has(node.id) && <><button type="button" onClick={()=>{changeGraph(previous=>({...previous,entry:node.id,terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);}}>设为起点</button>
                 {workboardRoot && graph.entry!==node.id && <button type="button" onClick={()=>{
                   if(graph.entries?.includes(node.id) && graph.edges.some(edge=>edge.source===node.id && edge.external_trigger?.event_id==='system.timer')){setError('请先移除此阶段的定时启动；定时不能改为内部等待。');setMenu(null);return;}
                   changeGraph(previous=>({...previous,entries:previous.entries?.includes(node.id)?previous.entries.filter(id=>id!==node.id):[...(previous.entries || []),node.id],terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);}}>{graph.entries?.includes(node.id)?'取消外部入口':'设为外部入口'}</button>}

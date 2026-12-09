@@ -155,6 +155,8 @@ class BoardAnchor(StrictModel):
 
 class BoardEdge(StrictModel):
     id: Identifier
+    executionTarget: Identifier | None = Field(default=None,
+        description='仅显示最后一步执行中的Card状态，引用layout.nodes；运行终点仍由graph.transitions.target及真实完成回执确定')
     sourcePort: Literal['top', 'right', 'bottom', 'left'] | None = None
     targetPort: Literal['top', 'right', 'bottom', 'left'] | None = None
     sourceAnchor: BoardAnchor | None = None
@@ -241,6 +243,10 @@ class BehaviorDraft(StrictModel):
     capability_hash: CapabilityHash
     name: StrictStr = Field(default='行为编排', min_length=1, max_length=120)
     layout: BoardLayout | None = None
+    user_transition_id: Identifier | None = Field(default=None,
+        description='仅显式执行时选择图内用户请求转换，后端根据其源状态定位；不授予权限。')
+    resume_graph_run_id: Annotated[StrictStr, Field(min_length=1, max_length=200)] | None = Field(default=None,
+        description='仅显式续接原等待图；须匹配原会话、目标代次、确切定义及所选用户请求转换。')
 
 
 class ConfirmRequest(StrictModel):

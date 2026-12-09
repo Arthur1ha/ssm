@@ -1,10 +1,11 @@
 /* Half-step insets are reserved for compact canvas controls and title optical
  * alignment. State/port positions, hit areas and play-button reservations are
  * layout geometry, not alternate application spacing scales. */
-/* Neutral shapes distinguish state, event and action. Selection is brand green;
- * only explicitly intelligent decisions receive the AI palette. */
+/* Materials share one neutral card treatment; their icons and shelf groups
+ * identify state, event and action. Selection is brand green, while only
+ * explicitly intelligent decisions receive the AI palette. */
 .behavior-workspace {
-  --behavior-state: var(--color-text-muted);
+  --behavior-state: var(--color-text);
   --behavior-state-line: var(--color-border-strong);
   --behavior-state-surface: var(--color-surface-1);
   --behavior-event: var(--color-text-muted);
@@ -27,7 +28,7 @@
   font-size: var(--text-body);
 }
 .behavior-workspace :is(button,input,select,textarea),
-.behavior-state,.behavior-transition,.behavior-shared-decision {
+.behavior-capability,.behavior-state,.behavior-transition,.behavior-shared-decision {
   transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 .behavior-workspace button { cursor: pointer; }
@@ -85,18 +86,17 @@
   min-height: 34px;
   max-width: 100%;
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--behavior-action);
-  border-left-width: 3px;
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--behavior-action-line);
+  border-radius: var(--radius-btn);
   color: var(--behavior-action);
   background: var(--behavior-action-surface);
   font-size: var(--text-body);
   cursor: grab;
 }
-.behavior-capability:active { cursor: grabbing; }
-.behavior-capability--state { color: var(--behavior-state); background: var(--behavior-state-surface); border-color: var(--behavior-state); border-left-width: 1px; border-radius: var(--radius-btn); }
-.behavior-capability--event { color: var(--behavior-event); background: var(--behavior-event-surface); border-color: color-mix(in srgb, var(--behavior-event) 65%, transparent); border-left-width: 1px; border-radius: var(--radius-sm) var(--radius-card) var(--radius-card) var(--radius-sm); }
-.behavior-capability--skill { border-style: dashed; border-left-width: 1px; border-radius: var(--radius-btn); }
+.behavior-capability:not([aria-disabled="true"]):active { cursor: grabbing; }
+.behavior-capability--state { color: var(--behavior-state); background: var(--behavior-state-surface); border-color: var(--behavior-state-line); }
+.behavior-capability--event { color: var(--behavior-event); background: var(--behavior-event-surface); border-color: var(--behavior-event-line); }
+.behavior-capability--skill { border-style: solid; }
 .behavior-capability__label { white-space: nowrap; }
 .behavior-kind-icon { display: inline-block; flex: 0 0 auto; line-height: var(--leading-control); font-size: var(--text-input); }
 .behavior-capability select, .behavior-transition select {
@@ -157,7 +157,7 @@
   width: 120px;
   height: 56px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-btn);
   background: var(--color-surface-1);
   color: var(--color-text);
   user-select: none;
@@ -166,6 +166,8 @@
 }
 .behavior-state__content { display: flex; align-items: center; justify-content: center; gap: var(--space-2); max-width: 104px; }
 .behavior-state__glyph { display: flex; align-items: center; justify-content: center; flex: 0 0 20px; width: 20px; height: 20px; color: var(--color-text-muted); }
+.behavior-workspace .behavior-state-mark { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; color: var(--color-text-muted); }
+.behavior-workspace .behavior-state-mark > svg { display: block; width: 100%; height: 100%; }
 .behavior-workspace .behavior-state__glyph .behavior-state-mark { display: block; width: 20px; height: 20px; flex: 0 0 20px; }
 .behavior-state__group { font-size: var(--text-caption); line-height: var(--leading-tight); color: var(--color-text-dim); }
 .behavior-state__label { min-width: 0; color: inherit; font-size: var(--text-title); font-weight: var(--weight-title); line-height: var(--leading-title); }
@@ -173,9 +175,11 @@
 .behavior-state.is-live .behavior-state__glyph { color: var(--color-text-muted); }
 .behavior-board__region-label { position: absolute; color: var(--color-text-dim); font-size: var(--text-secondary); line-height: var(--leading-caption); white-space: nowrap; pointer-events: none; user-select: none; }
 .behavior-state.is-selected { background: var(--color-accent-dim); outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.behavior-state:not(.is-selected):not(.is-live):hover { background: var(--color-surface-2); }
+.behavior-state:active { cursor: grabbing; }
 .behavior-state__live, .behavior-state__preview, .behavior-state__footer { display: none; }
 .behavior-state__menu { position: absolute; right: 0; top: -25px; min-width: 24px; min-height: 22px; padding: 0; border: 0; background: transparent; color: inherit; font-size: var(--text-caption) !important; line-height: var(--leading-control); }
-.behavior-state__popover { position: absolute; right: 0; top: 29px; z-index: 10; min-width: 88px; padding: var(--space-1); background: var(--color-surface-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); }
+.behavior-state__popover { position: absolute; right: 0; top: 29px; z-index: 10; min-width: 88px; padding: var(--space-1); background: var(--color-surface-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-btn); box-shadow: var(--shadow-popover); }
 .behavior-state__popover button { width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-danger); }
 .behavior-state__popover button:hover { background: var(--color-surface-3); }
 .behavior-state__connect { position: absolute; top: calc(50% - 14px); left: calc(100% + 8px); z-index: 5; min-height: 28px; padding: var(--space-1) var(--space-2); border: 1px solid var(--behavior-state); border-radius: var(--radius-sm); background: var(--behavior-state-surface); color: var(--behavior-state); white-space: nowrap; font-size: var(--text-caption) !important; }
@@ -203,7 +207,7 @@
   min-height: 41px;
   padding: var(--space-1) 33px var(--space-1) var(--space-1);
   border: 1px solid var(--behavior-event-line);
-  border-radius: var(--radius-sm) var(--radius-card) var(--radius-card) var(--radius-sm);
+  border-radius: var(--radius-btn);
   color: var(--behavior-event);
   background: var(--behavior-event-surface);
   white-space: nowrap;
@@ -266,13 +270,12 @@
   min-height: 29px;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--behavior-action-line);
-  border-left-width: 3px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-btn);
   background: var(--behavior-action-surface);
   color: var(--behavior-action);
   white-space: nowrap;
 }
-.behavior-step--skill { border-left-width: 1px; border-style: dashed; border-radius: var(--radius-sm); }
+.behavior-step--skill { border-style: solid; }
 .behavior-step > select {
   flex: 0 1 auto;
   min-width: 0;
@@ -310,7 +313,7 @@
 .behavior-conditions > div { display: flex; align-items: center; gap: var(--space-1); }
 .behavior-transition__result { flex: 1 0 100%; font-size: var(--text-caption); color: var(--color-text-muted); }
 .behavior-loose { position: absolute; z-index: 5; min-width: 160px; max-width: 370px; }
-.behavior-capability--loose { box-shadow: var(--shadow-popover); }
+.behavior-capability--loose { box-shadow: none; }
 .behavior-notice, .behavior-incoming { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--device-content-padding); min-height: 29px; color: var(--color-text-muted); font-size: var(--text-caption); }
 .behavior-notice > span { flex: 1; }
 .behavior-board__canvas > .behavior-notice { position: absolute; top: 8px; left: 8px; z-index: 25; max-width: calc(100% - 16px); min-height: 28px; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-2); box-shadow: var(--shadow-card); }
@@ -447,7 +450,7 @@
   min-height: 30px;
   padding: var(--space-1) 30px var(--space-1) var(--space-2);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-btn);
   color: var(--color-text-muted);
   background: var(--color-surface-1);
 }
@@ -476,8 +479,6 @@
 .behavior-transition--focused .behavior-step { flex-wrap: wrap; max-width: 100%; }
 .behavior-transition--focused .behavior-trigger { flex-wrap: wrap; max-width: 100%; }
 .behavior-state__role { position: absolute; left: 7px; top: -9px; padding: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--color-surface-1); color: var(--color-text-muted); font-size: var(--text-caption); line-height: var(--leading-caption); }
-.behavior-run { margin-left: auto; min-height: 28px; padding: var(--space-1) var(--space-2); font-size: var(--text-caption); }
-.behavior-run + .behavior-save { margin-left: 0; }
 .behavior-transition-conditions { flex-basis: 100%; max-width: 360px; color: var(--color-text-muted); font-size: var(--text-caption); }
 .behavior-transition-conditions .response-conditions { margin-top: 0; padding-top: var(--space-2); }
 .behavior-transition .behavior-add-condition { padding: var(--space-1) var(--space-1); color: var(--color-text-muted); font-size: var(--text-caption); }

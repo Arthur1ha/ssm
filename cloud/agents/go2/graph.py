@@ -359,7 +359,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 runtime.finish_life(interaction_token)
                 interaction_token = None
             result = await run_training_behavior(
-                prepared, prepared.get('execution_context', context), run_id=run.run_id + ':' + step_id,
+                prepared, prepared.get('execution_context', context), run_id=prepared.get('graph_execution_run_id', run.run_id + ':' + step_id),
                 **({"availability": training_availability} if training_availability is not None else {}))
             motion_unconfirmed = result.get('result') in {'accepted', 'executing', 'unknown', 'timeout'}
             return {**result, 'final': True} if context.manual_behavior else result

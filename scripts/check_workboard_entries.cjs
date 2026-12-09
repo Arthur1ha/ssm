@@ -13,7 +13,7 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
     for(const file of [process.env.SSM_CHECK_REACT,process.env.SSM_CHECK_REACT_DOM]){
       assert(file,'Set local React UMD paths');await page.addScriptTag({path:file});
     }
-    for(const file of ['app/src/utils/behaviorDraft.js','app/src/utils/statechart.js','app/src/hooks/useTraining.js','app/src/components/WorkboardWorkspace.jsx'])
+    for(const file of ['app/src/utils/behaviorDraft.js','app/src/utils/statechart.js','app/src/hooks/useTraining.js','app/src/components/ConfirmationDialog.jsx','app/src/components/WorkboardWorkspace.jsx'])
       await page.addScriptTag({content:transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code});
     await page.evaluate(()=>{
       const E=React.createElement,trigger={event_id:'sensor.signal',where:{detected:true}};

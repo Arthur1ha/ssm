@@ -80,6 +80,10 @@ def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dic
 def validate_trigger_definition(trigger, catalog):
     if trigger is None:
         return None
+    if trigger['event_id'] == 'user.request':
+        if trigger.get('where') != {}:
+            raise ValueError('user_request_has_no_observation_fields')
+        return trigger
     if trigger['event_id'] == 'system.timer':
         from cloud.agents.common.training.timers import normalize_timer
         trigger['where'] = normalize_timer(trigger['where'])
@@ -126,7 +130,7 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
         trigger['where'] = normalize_timer(trigger['where'])
     if trigger and definition.get('emotion') is not None:
         raise ValueError('emotion_cannot_be_observation_trigger')
-    if trigger and 'agent_autonomous' not in definition['origins']:
+    if trigger and trigger['event_id'] != 'user.request' and 'agent_autonomous' not in definition['origins']:
         raise ValueError('event_trigger_requires_agent_autonomous')
     if not trigger and definition.get('situation') and any(
             condition['field'] == 'requester_is_owner'

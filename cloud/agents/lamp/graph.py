@@ -282,7 +282,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             if prepared["unit_id"] != unit_id:
                 return {"result": "rejected", "error": "training_target_mismatch"}
             result = await run_training_behavior(prepared, prepared.get('execution_context', context),
-                run_id=run.run_id + ':' + step_id, agent=agent, dispatch=dispatch)
+                run_id=prepared.get('graph_execution_run_id', run.run_id + ':' + step_id), agent=agent, dispatch=dispatch)
             return {**result, 'final': True} if context.manual_behavior else result
         if name in {"list_training", "propose_training"}:
             from dataclasses import asdict

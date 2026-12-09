@@ -1,4 +1,5 @@
-/* Capability shapes use the neutral workspace tokens defined in behavior.css. */
+/* Shelf materials and canvas nodes share a quiet, even border and radius.
+ * Compact materials keep their own density; type is carried by icons/labels. */
 /* Native popup menus need their own opaque colors; a transparent select only
  * styles the closed control and otherwise leaves light OS menus underneath. */
 .behavior-workspace select {
@@ -21,19 +22,22 @@
 .behavior-workspace .behavior-capability {
   display: inline-flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: center; justify-content: flex-start;
   gap: var(--space-1) var(--space-2); min-height: 32px; width: max-content; max-width: none; padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--behavior-action-line); border-left-width: 3px; border-radius: var(--radius-sm);
+  border: 1px solid var(--behavior-action-line); border-radius: var(--radius-btn); box-shadow: none;
   color: var(--behavior-action); background: var(--behavior-action-surface);
   font: var(--text-secondary)/var(--leading-caption) var(--font-sans); white-space: nowrap;
 }
 .behavior-workspace .behavior-capability--state {
-  border-color: var(--behavior-state-line); border-left-width: 1px; border-bottom-width: 3px;
-  border-radius: var(--radius-btn); color: var(--behavior-state); background: var(--behavior-state-surface);
+  border-color: var(--behavior-state-line); color: var(--behavior-state); background: var(--behavior-state-surface);
 }
 .behavior-workspace .behavior-capability--event {
-  border-color: var(--behavior-event-line); border-left-width: 1px; border-radius: var(--radius-sm) var(--radius-card) var(--radius-card) var(--radius-sm);
+  border-color: var(--behavior-event-line);
   color: var(--behavior-event); background: var(--behavior-event-surface);
 }
-.behavior-workspace .behavior-capability--skill { border-style: solid; border-radius: var(--radius-sm); }
+.behavior-workspace .behavior-capability--skill { border-style: solid; }
+.behavior-workspace .behavior-capability:not([aria-disabled="true"]):hover { background: var(--color-surface-2); }
+.behavior-workspace .behavior-capability:not([aria-disabled="true"]):active { background: var(--color-surface-3); }
+.behavior-workspace .behavior-capability[aria-disabled="true"] { cursor: default; }
+.behavior-workspace .behavior-capability .behavior-kind-icon { color: var(--color-text-muted); }
 .behavior-material__heading { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--space-1); min-height: 25px; white-space: nowrap; }
 .behavior-workspace .behavior-capability__label { font-size: var(--text-secondary); line-height: var(--leading-caption); }
 .behavior-workspace .behavior-material__variant,
@@ -63,7 +67,7 @@
 }
 .behavior-workspace .behavior-step {
   gap: var(--space-1) var(--space-1); padding: var(--space-1) var(--space-2); border-color: var(--behavior-action-line);
-  border-left-width: 3px; border-radius: var(--radius-sm); color: var(--behavior-action); background: var(--behavior-action-surface);
+  border-radius: var(--radius-btn); color: var(--behavior-action); background: var(--behavior-action-surface);
 }
 .behavior-workspace .behavior-step--skill { border-style: solid; }
 .behavior-workspace .behavior-step > select {

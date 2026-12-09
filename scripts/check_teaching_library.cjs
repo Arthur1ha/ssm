@@ -6,7 +6,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),{transform}=require('sucrase');
 const context=vm.createContext({window:{innerWidth:900,innerHeight:600},document:{body:{}},React,
   ReactDOM:{createPortal:child=>child}});
-for(const file of ['app/src/utils/responsePolicies.js','app/src/hooks/useTraining.js','app/src/components/TeachingLibrary.jsx']){
+for(const file of ['app/src/utils/responsePolicies.js','app/src/hooks/useTraining.js','app/src/components/ConfirmationDialog.jsx', 'app/src/components/TeachingLibrary.jsx']){
   vm.runInContext(transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code,context);
   Object.assign(context,context.window);
 }

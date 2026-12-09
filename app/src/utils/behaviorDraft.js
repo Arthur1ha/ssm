@@ -89,6 +89,16 @@
     const edge = stepEdges(step, catalog)[0];
     return edge ? {field: edge.state_field, value: endState(edge)} : null;
   }
+  function stepExecution(step,catalog) {
+    const edge=stepEdges(step,catalog)[0];
+    return edge?{field:edge.state_field,value:edge.dst}:null;
+  }
+  function executionOnlyNodes(board) {
+    const running=new Set((board.edges || []).filter(edge=>edge.completionTarget && edge.completionTarget!==edge.target).map(edge=>edge.target));
+    const flow=new Set([board.entry,...(board.entries || []),...(board.terminals || []),
+      ...(board.edges || []).flatMap(edge=>[edge.source,edge.completionTarget || edge.target])]);
+    return new Set([...running].filter(id=>!flow.has(id)));
+  }
   function capabilities(card, catalog) {
     const grouped = new Map();
     const declaredIds = new Set(getRegions(card).flatMap(region => region.transitions || []).map(edge => edge.id));
@@ -134,10 +144,10 @@
           availabilityReason:event.available===false ? event.unavailable_reason || event.reason || '识别服务未配置或暂不可用，当前不能自动触发' : '',
           parameterLabels:{target:'目标',...(event.parameter_labels || {})}};
       });
-    // Starting a run is separate from waiting for an event inside that run.
-    // In particular, a user request must never turn into an automatic edge.
+    // Keep the existing shelf card; dropdowns may also use it for an explicit
+    // user-triggered transition, separately from automatic continuation.
     const startSources=[{id:'manual',kind:'start',startSource:true,label:'用户请求',
-      description:'用户通过对话请求或点击启动整个流程；不作为内部等待事件。'}];
+      description:'用户明确请求执行所选状态转换。'}];
     const eventCards=[...startSources], used=new Set();
     const visualOrder=['vision.person_presence','vision.owner_recognized','vision.stranger_recognized','vision.target_presence'];
     const family=visualOrder.map(id=>events.find(event=>event.id===id)).filter(Boolean);
@@ -153,13 +163,17 @@
     eventCards.push(...events.filter(event=>!used.has(event.id)));
     return {states: [...new Map([...states(card,catalog),...controls.nodes].map(node=>[node.key,stateSpec(card,catalog,node.field,node.value)])).values()], startSources,events,eventCards, actions: entries.filter(item => item.kind === 'action'), skills: entries.filter(item => item.kind === 'skill')};
   }
-  function eventOptions(capabilities, {internal=false,includeStartSources=false} = {}) {
+  function eventOptions(capabilities, {internal=false,includeStartSources=false,includeUserRequest=false} = {}) {
     const events=(capabilities?.events || []).filter(event=>!event.manual && !event.startSource && event.id!=='manual'
       && (!internal || event.id!=='system.timer'));
     const ids=new Set(events.map(event=>event.id));
     const eventCards=(capabilities?.eventCards || []).filter(group=>includeStartSources || !group.manual && !group.startSource && group.id!=='manual')
       .map(group=>group.variants?{...group,variants:group.variants.filter(event=>ids.has(event.id))}:group)
       .filter(group=>group.variants?group.variants.length:ids.has(group.id) || includeStartSources && (group.startSource || group.manual || group.id==='manual'));
+    if(includeUserRequest){
+      const manual={id:'user.request',kind:'event',label:'用户请求',schema:{type:'object',properties:{},additionalProperties:false},fields:{}};
+      events.unshift(manual);eventCards.unshift(manual);
+    }
     return {events,eventCards};
   }
   function eventDefaults(event) {
@@ -303,7 +317,7 @@
       entry:board.entry || '',terminals:copy(board.terminals || []),
       ...((board.entries || board.behaviorDefinition?.graph?.entries)?.length?{entries:copy(board.entries || board.behaviorDefinition.graph.entries)}:{}),
       ...(decisions.length?{decisions:decisions.map(decision=>({...copy(decision),instructions:decision.mode==='agent'?decision.instructions || '':''}))}:{}),
-      nodes:(board.nodes || []).filter(node=>!node.editorOwner || endpoints.has(node.id)).map(({id,field,value})=>({id,field,value})),
+      nodes:(board.nodes || []).filter(node=>!executionOnlyNodes(board).has(node.id) && (!node.editorOwner || endpoints.has(node.id))).map(({id,field,value})=>({id,field,value})),
       transitions:edges.map(edge=>({
         id:edge.id,source:edge.source,target:edge.completionTarget || edge.target,
         trigger:copy(edge.definition.trigger || null),conditions:copy(edge.conditions || []),steps:copy(edge.definition.steps || []),
@@ -325,7 +339,16 @@
     const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
       ? edge.dst : endState(edge);
     return (catalog?.transitions || []).filter(edge => edge.trainable && edge.state_field === source.field
-      && edge.src === source.value && edge.state_field === target.field && destination(edge) === target.value);
+      && edge.src === source.value && edge.state_field === target.field
+      && (destination(edge) === target.value || !base && edge.dst===target.value));
+  }
+  function connectionReason(catalog,source,target) {
+    if(source?.field!==target?.field)return '身体与行为是并行状态，请在同一状态类型内连线；其他状态要求可设置为执行条件。';
+    const declared=(catalog?.transitions || []).filter(edge=>edge.state_field===source?.field && edge.src===source?.value && edge.dst===target?.value);
+    if(declared.some(edge=>edge.action==='StopMove'))return '停止移动属于即时手动控制；距离移动或导航会在真实停稳后回到站立，无需再编排停止动作。';
+    if(declared.some(edge=>edge.action==='LIFE' && !edge.trainable))return '开启和停止探索目前仅支持手动控制，尚未提供可编排的任务完成回执。';
+    if(declared.some(edge=>!edge.action))return '这是设备遥测确认的状态变化，不能作为主动执行动作。';
+    return '这两个状态之间没有设备声明的可编排动作或匹配的已有行为。';
   }
   function nodeFor(card, catalog, field, value, id, x, y) {
     return {id, ...stateSpec(card, catalog, field, value), x, y};
@@ -407,13 +430,22 @@
     return item.sources?choices.find(choice=>state[choice.controlSpec.state_field]===choice.controlSpec.src)
       :choices.find(choice=>choice.id===item.controlTransition?.id) || choices[0];
   }
-  function restoreLayout(graph, layout) {
+  function restoreLayout(graph, layout, card, catalog) {
     if (!layout || !Array.isArray(layout.nodes)) return graph;
     const finite=value=>typeof value==='number' && Number.isFinite(value) && Math.abs(value)<=100000;
     const sides=new Set(['top','right','bottom','left']);
     const anchor=value=>value && Object.keys(value).length===2
       && finite(value.x) && finite(value.y) && value.x>=0 && value.x<=1 && value.y>=0 && value.y<=1
       && (value.x===0 || value.x===1 || value.y===0 || value.y===1);
+    for(const saved of layout.edges || []) {
+      if(!saved.executionTarget)continue;
+      const edge=graph.edges.find(item=>item.id===saved.id),placed=layout.nodes.find(node=>node.id===saved.executionTarget);
+      const step=edge?.definition?.steps?.at(-1),running=stepExecution(step,catalog),completed=stepEnd(step,catalog);
+      if(!edge || edge.behavior || !placed || !running || running.field!==placed.field || running.value!==placed.value
+        || running.field===completed?.field && running.value===completed?.value)continue;
+      if(!graph.nodes.some(node=>node.id===placed.id))graph.nodes.push(nodeFor(card,catalog,placed.field,placed.value,placed.id,placed.x,placed.y));
+      edge.completionTarget=edge.target;edge.target=placed.id;
+    }
     for (const node of graph.nodes) {
       const saved=layout.nodes.find(item=>item.id===node.id && item.field===node.field && item.value===node.value);
       if (saved && finite(saved.x) && finite(saved.y)) {node.x=saved.x;node.y=saved.y;}
@@ -452,7 +484,7 @@
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
         external_entries:copy(record.external_entries || []),
-        entry:spec.entry,entries:copy(spec.entries || []),terminals:copy(spec.terminals || []),decisions:copy(spec.decisions || []),dirty:!!record.draft_dirty},layout);
+        entry:spec.entry,entries:copy(spec.entries || []),terminals:copy(spec.terminals || []),decisions:copy(spec.decisions || []),dirty:!!record.draft_dirty},layout,card,catalog);
     }
     const definition = copy(record?.definition || record?.after?.definition);
     if (!definition?.steps?.length) return baseGraph(card, catalog);
@@ -519,15 +551,14 @@
     return {...copy(definition), steps: [...copy(definition.steps), step]};
   }
   function setTrigger(definition, event, where, catalog) {
-    if(event?.manual || event?.startSource || event?.id==='manual')
-      throw new Error('用户请求用于启动整个流程，不能作为内部等待事件；自动继续请选择“自动衔接”。');
+    const manual=event?.manual || event?.startSource || ['manual','user.request'].includes(event?.id);
     // Event schema/source and transition legality are validated separately.
     // null explicitly means automatic continuation for an internal transition.
     const result = copy(definition);
     if(event)result.reusable=false;
-    result.trigger = event ? {event_id: event.id, where: eventSelection(event,where || eventDefaults(event))} : null;
+    result.trigger = event ? {event_id: manual?'user.request':event.id, where:manual?{}:eventSelection(event,where || eventDefaults(event))} : null;
     if(event?.id==='peer.message' && event.situation!==undefined)result.situation=event.situation || null;
-    if (event && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
+    if (event && !manual && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
     return result;
   }
   function parameterIssues(schema, params, fixed = {}, prefix = '') {
@@ -640,7 +671,8 @@
       known[first.state_field] = endState(first);
     }
     if (definition.trigger) {
-      const event = (catalog?.events || []).find(item => item.id === definition.trigger.event_id);
+      const event = definition.trigger.event_id==='user.request'?{id:'user.request',fields:{}}
+        :(catalog?.events || []).find(item => item.id === definition.trigger.event_id);
       if (!event) issues.push('触发事件已变化，请重新选择。');
       else {
         const declaredSchema = event.params_schema || {properties: Object.fromEntries(Object.entries(event.fields || {}).map(([key, type]) => [key, {type}])), required: Object.keys(event.fields || {})};
@@ -774,7 +806,7 @@
       dirty: !!edge?.dirty, complete: !issues.length, issues};
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
-    isPhaseNode,admissionState,restoreLayout,
+    isPhaseNode,admissionState,restoreLayout,stepExecution,executionOnlyNodes,connectionReason,
     capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,callableEndpoints,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};

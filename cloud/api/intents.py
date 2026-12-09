@@ -844,7 +844,7 @@ def _run_lamp_chat(agent, unit_id: str, message: str, session: dict[str, Any],
         from cloud.agents.common.training.board import prepare_manual
         from dataclasses import replace
         context = replace(context, manual_behavior=prepare_manual(
-            session['_manual_behavior_input'], _configured_card(unit_id), context))
+            session['_manual_behavior_input'], _configured_card(unit_id), context, request_id=run_id))
     def dispatch(uid, action, params, _context, source, *, task_id=None):
         return _dispatch_mqtt_task(uid, action, params, session, source=source,
                                    task_id=task_id)
@@ -880,6 +880,14 @@ async def execute_lamp_chat(unit_id: str, message: str, session: dict[str, Any],
         previous = load_run(run_id, session["session_id"], unit_id)
         if previous is None:
             raise HTTPException(status_code=404, detail="run not found")
+    if session.get('_manual_behavior_input', {}).get('resume_graph_run_id'):
+        from cloud.agents.common.training.board import manual_continuation
+        from types import SimpleNamespace
+        try:
+            state = manual_continuation(session['_manual_behavior_input'], card, session)
+            previous = SimpleNamespace(goal_revision=state['context']['goal_revision'])
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
     session = await begin_user_goal(session, run_id, resume_run=previous)
     device_chat_logger.info(
         "[DeviceChat/User] unit=%s session=%s text=%s",
@@ -1004,7 +1012,16 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         task_id = str(request_id or params.get("task_id") or ("go2_" + uuid.uuid4().hex))
         if len(task_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
             raise HTTPException(status_code=400, detail="invalid task_id")
-        session = await begin_user_goal(session, task_id)
+        previous = None
+        if behavior and behavior.get('resume_graph_run_id'):
+            from cloud.agents.common.training.board import manual_continuation
+            from types import SimpleNamespace
+            try:
+                state = manual_continuation(behavior, _configured_card('go2'), session)
+                previous = SimpleNamespace(goal_revision=state['context']['goal_revision'])
+            except ValueError as exc:
+                raise HTTPException(409, detail=str(exc)) from exc
+        session = await begin_user_goal(session, task_id, resume_run=previous)
         result = await _internal_request("/api/go2/chat", "POST", session, {
             "message": message, "task_id": task_id,
             "selection": validate_training_selection(params.get("selection"), session, unit_id="go2"),

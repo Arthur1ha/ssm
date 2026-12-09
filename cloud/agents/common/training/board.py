@@ -27,6 +27,37 @@ def validate_layout(value, card):
     return layout
 
 
+def validate_graph_layout(layout, definition, catalog):
+    """Layout may explain a declared running state, never alter execution."""
+    if not layout:
+        return
+    graph = definition['graph']
+    nodes = {node['id']: node for node in graph['nodes']}
+    placed = {node['id']: node for node in layout['nodes']}
+    edges = {edge['id']: edge for edge in graph['transitions']}
+    transitions = {edge['id']: edge for edge in catalog['transitions']}
+    execution_nodes = set()
+    for display in layout['edges']:
+        target_id = display.get('executionTarget')
+        if target_id is None:
+            continue
+        edge, target = edges.get(display['id']), placed.get(target_id)
+        if edge is None or target is None or edge.get('behavior') or not edge.get('steps'):
+            raise ValueError('invalid_behavior_execution_layout')
+        last = [transitions[key] for key in edge['steps'][-1]['transition_ids']]
+        if any((spec['state_field'], spec['dst']) != (target['field'], target['value'])
+               or spec['dst'] == spec.get('completion_state', spec['dst']) for spec in last):
+            raise ValueError('behavior_execution_layout_state_mismatch')
+        execution_nodes.add(target_id)
+    for node in layout['nodes']:
+        expected = nodes.get(node['id'])
+        if expected is None:
+            if node['id'] not in execution_nodes:
+                raise ValueError('behavior_layout_state_mismatch')
+        elif (node['field'], node['value']) != (expected['field'], expected['value']):
+            raise ValueError('behavior_layout_state_mismatch')
+
+
 def validate_draft(value, card, *, actor='admin'):
     if actor != 'admin':
         raise ValueError('administrator_required')
@@ -39,6 +70,14 @@ def validate_draft(value, card, *, actor='admin'):
     if any(definition.get(key) is not None for key in ('trigger', 'situation', 'emotion', 'cooldown_s')):
         raise ValueError('behavior_start_requires_response_policy')
     draft['definition'] = behavior_definition(authored_definition(definition), catalog)
+    selected = draft.get('user_transition_id')
+    graph = draft['definition'].get('graph')
+    if draft.get('resume_graph_run_id') and not selected:
+        raise ValueError('manual_continuation_requires_transition')
+    if selected:
+        edge = next((edge for edge in (graph or {}).get('transitions', []) if edge['id'] == selected), None)
+        if not edge or (edge.get('trigger') or {}).get('event_id') != 'user.request':
+            raise ValueError('user_transition_requires_user_request')
     draft['layout'] = validate_layout(draft.get('layout'), card)
     # A visual definition is complete before it can enter a proposal or run.
     if is_graph(draft['definition']):
@@ -48,11 +87,7 @@ def validate_draft(value, card, *, actor='admin'):
             projected = project_transition({'definition': draft['definition']}, edge['id'])
             for index in range(len(projected['definition']['steps'])):
                 step_parameters(projected, catalog, index)
-        if draft['layout']:
-            nodes = {node['id']: node for node in draft['definition']['graph']['nodes']}
-            if any(node['id'] not in nodes or (node['field'], node['value'])
-                   != (nodes[node['id']]['field'], nodes[node['id']]['value']) for node in draft['layout']['nodes']):
-                raise ValueError('behavior_layout_state_mismatch')
+        validate_graph_layout(draft['layout'], draft['definition'], catalog)
     else:
         for index in range(len(draft['definition']['steps'])):
             step_parameters({'definition': draft['definition']}, catalog, index)
@@ -77,7 +112,46 @@ def save_visual(value, session):
     return service.confirm(proposal_id, 0, session, capability_hash=request.capability_hash)['behaviors'][0]
 
 
-def prepare_manual(value, card, context):
+def _manual_identity(draft):
+    # Requests select a transition in the same immutable graph; the selection
+    # and a continuation token do not create a different behavior identity.
+    content = {key: value for key, value in draft.items()
+               if key not in {'user_transition_id', 'resume_graph_run_id'}}
+    return 'board_' + sha256(json.dumps(content, sort_keys=True, ensure_ascii=False,
+                                      separators=(',', ':')).encode()).hexdigest()[:32]
+
+
+def manual_continuation(value, card, session):
+    """Resolve an explicit continuation from the server's original checkpoint."""
+    if not value.get('resume_graph_run_id'):
+        return None
+    from cloud.agents.common.run_index import FileRunIndex
+    from cloud.agents.common.training.graph_runtime import _head
+    from cloud.space.user_goals import get_goal_registry
+    draft = validate_draft(value, card, actor='admin')
+    pointer = FileRunIndex().active_behavior(card['unit_id'], session.get('space_id', 'main'))
+    state = _head(pointer)
+    saved = (state or {}).get('context', {})
+    root = state['frames'][0]['prepared'] if state and state.get('frames') else (state or {}).get('prepared', {})
+    if (not state or state.get('done') or not state.get('waiting')
+            or state['run_id'] != draft['resume_graph_run_id']
+            or not draft.get('user_transition_id') or state.get('frames')
+            or saved.get('origin_kind') != 'user_delegated'
+            or saved.get('session_id') != session['session_id']
+            or saved.get('actor') != session['actor']
+            or root.get('training_ref') != _manual_identity(draft)
+            or not get_goal_registry().is_current(saved.get('goal_revision', 0))
+            or saved.get('expires_at', 0) <= time.time()):
+        raise ValueError('manual_behavior_continuation_changed')
+    edge = next((edge for edge in root['record']['definition']['graph']['transitions']
+                 if edge['id'] == draft['user_transition_id']), None)
+    if (not edge or edge['source'] != state['node']
+            or (edge.get('trigger') or {}).get('event_id') != 'user.request'):
+        raise ValueError('user_transition_not_waiting')
+    return state
+
+
+def prepare_manual(value, card, context, *, request_id=None):
     if context.origin_kind != 'user_delegated':
         raise ValueError('direct_user_request_required')
     # Visitors retain the original per-tool permission checks. They can play
@@ -86,19 +160,48 @@ def prepare_manual(value, card, context):
     definition = deepcopy(draft['definition'])
     definition.update(reusable=True, origins=['user_delegated'])
     definition = validate_definition(definition, catalog_for(card))
-    digest = sha256(json.dumps(draft, sort_keys=True, ensure_ascii=False,
-                               separators=(',', ':')).encode()).hexdigest()
+    identity = _manual_identity(draft)
     now = time.time()
     record = {'schema_version': 2, 'unit_id': card['unit_id'],
-        'space_id': context.space_id, 'teaching_id': 'board_' + digest[:32],
+        'space_id': context.space_id, 'teaching_id': identity,
         'revision': 1, 'definition': definition, 'name': draft['name'],
         'source_text': '手动执行行为白板', 'effect_text': None,
         'capability_hash': draft['capability_hash'], 'desired_status': 'enabled',
         'loaded_revision': None, 'created_at': now, 'updated_at': now, 'history': []}
-    return {'unit_id': card['unit_id'], 'training_ref': record['teaching_id'],
+    prepared = {'unit_id': card['unit_id'], 'catalog': catalog_for(card), 'training_ref': record['teaching_id'],
         'training_revision': 1, 'training_overrides': {}, 'record': record,
         'steps': [step_parameters(record, catalog_for(card), index)
                   for index in range(len(definition['steps']))], 'transient': True}
+    if not is_graph(definition):
+        if draft.get('user_transition_id') or draft.get('resume_graph_run_id'):
+            raise ValueError('user_transition_requires_graph')
+        return prepared
+    selected = draft.get('user_transition_id')
+    edge = next((edge for edge in definition['graph']['transitions'] if edge['id'] == selected), None)
+    if selected and (not edge or (edge.get('trigger') or {}).get('event_id') != 'user.request'):
+        raise ValueError('user_transition_requires_user_request')
+    token = str(request_id or context.goal_revision or identity)
+    now = time.time()
+    occurrence = {'id': 'user.request', 'event_id': 'user_' + sha256(
+        (context.session_id + '\0' + token).encode()).hexdigest(),
+        'session_id': context.session_id, 'target_unit_id': card['unit_id'],
+        'goal_revision': context.goal_revision, 'ts': now,
+        'deadline': min(float(context.expires_at or now + 300), now + 300),
+        'values': {}, **({'requested_transition_id': selected} if selected else {})}
+    if draft.get('resume_graph_run_id'):
+        state = manual_continuation(draft, card, {'session_id': context.session_id,
+            'actor': context.actor, 'space_id': context.space_id})
+        if state['context']['goal_revision'] != context.goal_revision:
+            raise ValueError('manual_behavior_continuation_changed')
+        from cloud.agents.common.training.graph_runtime import prepare_event_resume
+        resumed, trusted, original_run_id = prepare_event_resume(
+            {'state': state, 'event': occurrence, 'resume_depth': 0}, context)
+        resumed.update(execution_context=trusted, graph_execution_run_id=original_run_id)
+        return resumed
+    prepared['trigger_event'] = occurrence
+    if edge:
+        prepared['manual_entry_node'] = edge['source']
+    return prepared
 
 
 def draft_context(value):

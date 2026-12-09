@@ -1,7 +1,7 @@
 /* Quiet execution rails share the existing mobile type scale and color tokens. */
 .agent-speech { --speaker-color:var(--color-accent); max-width:88%; min-width:0; margin-bottom:var(--space-2); }
 .agent-speech__name { color:var(--color-text-muted); font: var(--text-caption) var(--font-sans); padding:0 var(--space-1) var(--space-1); overflow-wrap:anywhere; }
-.agent-speech__bubble { color:var(--color-text); background:color-mix(in srgb,var(--speaker-color) 6%,transparent); border:1px solid color-mix(in srgb,var(--speaker-color) 15%,transparent); border-radius:var(--radius-card); padding:10px 14px; font-size: var(--text-body); line-height: var(--leading-body); white-space:pre-wrap; overflow-wrap:anywhere; }
+.agent-speech__bubble { width:fit-content; max-width:100%; color:var(--color-text); background:color-mix(in srgb,var(--speaker-color) 6%,transparent); border:1px solid color-mix(in srgb,var(--speaker-color) 15%,transparent); border-radius:var(--radius-card); padding:10px 14px; font-size: var(--text-body); line-height: var(--leading-body); white-space:pre-wrap; overflow-wrap:anywhere; }
 .agent-speech--compact { max-width:100%; }
 .agent-speech--compact .agent-speech__bubble { font-size: var(--text-body); padding:9px var(--space-3); }
 .run-process { min-width:0; margin:5px 0 var(--space-3); font-size: var(--text-body); }

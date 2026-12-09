@@ -37,22 +37,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const [workspaceView,setWorkspaceView]=useState('behavior');
   const [responseSelection,setResponseSelection]=useState(null);
   const [responseDirty,setResponseDirty]=useState(false),[pendingResponseExit,setPendingResponseExit]=useState(false);
-  const responseExitDialog=useRef(null);
-  useEffect(()=>{
-    if(!pendingResponseExit)return;
-    const previous=document.activeElement;
-    responseExitDialog.current?.querySelector('button')?.focus({preventScroll:true});
-    const trap=event=>{
-      if(event.key==='Escape'){event.preventDefault();setPendingResponseExit(false);return;}
-      if(event.key!=='Tab')return;
-      const buttons=responseExitDialog.current?.querySelectorAll('button');
-      if(!buttons?.length)return;
-      if(event.shiftKey && document.activeElement===buttons[0]){event.preventDefault();buttons[buttons.length-1].focus();}
-      else if(!event.shiftKey && document.activeElement===buttons[buttons.length-1]){event.preventDefault();buttons[0].focus();}
-    };
-    window.addEventListener('keydown',trap);
-    return()=>{window.removeEventListener('keydown',trap);if(previous?.isConnected)previous.focus({preventScroll:true});};
-  },[pendingResponseExit]);
   const [trainingSelection, setTrainingSelection] = useState(null);
   const updateTrainingSelection=React.useCallback(selection=>setTrainingSelection(previous=>{
     const transition=selection?.transition_id || selection?.id;
@@ -67,25 +51,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const [workspacePath,setWorkspacePath]=useState([]);
   const openedTeaching = useRef(null);
   const [currentDraftName,setCurrentDraftName] = useState('新的行为');
+  const [boardDraftName,setBoardDraftName] = useState('新的编排');
   const [workspaceDirty,setWorkspaceDirty] = useState(false);
   const [workspaceRequest,setWorkspaceRequest] = useState(null);
   const [pendingNavigation,setPendingNavigation] = useState(null);
   const navigationSequence = useRef(0);
-  const navigationDialog = useRef(null);
-  useEffect(()=>{
-    if(!pendingNavigation)return;
-    const previous=document.activeElement;
-    navigationDialog.current?.querySelector('button')?.focus({preventScroll:true});
-    const trap=event=>{
-      if(event.key!=='Tab')return;
-      const buttons=navigationDialog.current?.querySelectorAll('button');
-      if(!buttons?.length)return;
-      if(event.shiftKey && document.activeElement===buttons[0]){event.preventDefault();buttons[buttons.length-1].focus();}
-      else if(!event.shiftKey && document.activeElement===buttons[buttons.length-1]){event.preventDefault();buttons[0].focus();}
-    };
-    window.addEventListener('keydown',trap);
-    return()=>{window.removeEventListener('keydown',trap);if(previous?.isConnected)previous.focus({preventScroll:true});};
-  },[pendingNavigation]);
   const behaviorDraftRef = useRef(null);
   const openWorkspace = navigation => {
     setPendingNavigation(null);
@@ -94,6 +64,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       setWorkspacePath([]);setWorkspaceDirty(false);
       behaviorDraftRef.current=null;
       if(!navigation.resume){
+        setWorkspaceTarget(null);setCurrentDraftName('新的行为');
+        setWorkspaceRequest({kind:'base',discard:true,request:++navigationSequence.current});
+        setBoardDraftName('新的编排');
         setResponseDirty(false);
         const policyId=navigation.policyId;
         const boardId=navigation.id;
@@ -104,6 +77,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     }
     setWorkspaceView('behavior');
     setResponseDirty(false);
+    setResponseSelection(null);
     setWorkspacePath(navigation.behaviorPath || []);
     if(navigation.resume)return;
     const selected=navigation.kind==='record' ? training.records.find(item=>item.teaching_id===navigation.id)
@@ -796,7 +770,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           <div className="teaching-workspace-shell">
           <TeachingLibrary training={training} policies={responsePolicies} workboards={workboards} canEdit={actor==='admin'}
             target={workspaceTarget} responseSelection={responseSelection} activeView={workspaceView}
-            draftName={currentDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}
+            draftName={currentDraftName} boardDraftName={boardDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}
             onRename={renameTeaching} onRemoveDraft={removeDraft}/>
           <div className="device-workspace-content">
           <div className="device-workspace-panel" aria-label={workspaceTarget?'行为编辑':'基础状态机'} hidden={workspaceView!=='behavior'}>
@@ -832,6 +806,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             <WorkboardWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
               active={workspaceView==='response'}
               policies={responsePolicies} workboards={workboards} selection={responseSelection} canEdit={actor==='admin'} onDirtyChange={setResponseDirty}
+              onNameChange={setBoardDraftName}
               liveState={runtimeState} runFacts={behaviorFacts} executionBusy={controlBusy}
               controlContext={{offline,stale:stateHealth!=='live',actor}}
               onSaveBehavior={training.saveDraft} onExecuteBehavior={executeBehavior}
@@ -842,13 +817,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
               />
           </div>}
           </div>
-          {pendingNavigation && <div className="teaching-navigation-confirm" onKeyDown={event=>{
-            if(event.key==='Escape'){event.stopPropagation();setPendingNavigation(null);}
-          }}><section ref={navigationDialog} role="dialog" aria-modal="true" aria-labelledby="teaching-navigation-title">
-            <h3 id="teaching-navigation-title">当前编排尚未保存</h3>
-            <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPendingNavigation(null)}>继续编辑</button>
-              <button type="button" className="btn" onClick={()=>openWorkspace(pendingNavigation)}>放弃修改并切换</button></div>
-          </section></div>}
+          {pendingNavigation && <ConfirmationDialog title="放弃未保存的修改？" titleId="teaching-navigation-title"
+            danger confirmLabel="放弃"
+            onCancel={()=>setPendingNavigation(null)} onConfirm={()=>openWorkspace(pendingNavigation)}/>}
           </div>
         </div>
       )}
@@ -875,6 +846,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         busy={sending}
         busyProgress={busyProgress}
         suggestions={!hasUserMsg && !sending && !offline ? suggestions : []}
+        suggestionsPlacement="welcome"
         onSend={handleSend} onStop={handleStop} stopping={stopping} canStop={Boolean(pendingRunId)}
         clarification={pendingRunId ? {runId:pendingRunId,text:pendingQuestion} : null}
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
@@ -895,11 +867,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       {actor === 'admin' && isGo2 && <Go2AssetsDrawer open={go2AssetsOpen} onClose={() => setGo2AssetsOpen(false)}/>}
       {actor === 'admin' && isLamp && <LampAssetsDrawer unitId={unitId} open={lampAssetsOpen}
         onClose={() => setLampAssetsOpen(false)}/>}
-      {pendingResponseExit && <div className="teaching-navigation-confirm"><section ref={responseExitDialog} role="dialog" aria-modal="true" aria-label="当前编排尚未保存">
-        <h3>当前编排尚未保存</h3><p>返回空间不会自动保存当前修改。</p>
-        <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" autoFocus onClick={()=>setPendingResponseExit(false)}>继续编辑</button>
-          <button type="button" className="btn" onClick={onBack}>放弃修改并返回</button></div>
-      </section></div>}
+      {pendingResponseExit && <ConfirmationDialog title="放弃未保存的修改？"
+        danger confirmLabel="放弃"
+        onCancel={()=>setPendingResponseExit(false)} onConfirm={onBack}/>}
     </div>
   );
 }

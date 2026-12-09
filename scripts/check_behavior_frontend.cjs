@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
-const scenarios=['--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
+const scenarios=['--creation','--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
 scenarios.push('--capabilities','--orthogonal');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
@@ -87,6 +87,73 @@ const html = fs.readFileSync('app/index.html','utf8');
       return '[data-behavior-focus-edge="behavior_main"]';
     };
     const errors=[];
+    const checkStateVisuals=async key=>{
+      const appearance=await page.evaluate(key=>{
+        const {card,catalog}=__fixtures[key],graph=BehaviorDraft.baseGraph(card,catalog);
+        const read=node=>{
+          if(!node)return null;
+          const style=getComputedStyle(node),mark=node.querySelector('[data-state-icon]'),svg=mark?.querySelector('svg');
+          return {borders:['Top','Right','Bottom','Left'].map(side=>style[`border${side}Width`]),
+            radii:['TopLeft','TopRight','BottomRight','BottomLeft'].map(corner=>style[`border${corner}Radius`]),
+            shadow:style.boxShadow,color:style.color,icon:mark?.dataset.stateIcon,svg:svg?.outerHTML,
+            iconSize:svg?getComputedStyle(svg).width:null};
+        };
+        return BehaviorDraft.capabilities(card,catalog).states.map(state=>({key:state.key,
+          shelf:read(document.querySelector(`.behavior-shelf [data-behavior-capability="${state.key}"]`)),
+          board:read(document.querySelector(`[data-behavior-node="${graph.nodes.find(node=>node.field===state.field&&node.value===state.value)?.id}"]`))}));
+      },key);
+      assert.equal(appearance.length,key==='go2'?8:3,'The visual check covers every declared base state');
+      for(const state of appearance){
+        assert(state.shelf && state.board,`Both presentations exist for ${state.key}`);
+        assert(state.shelf.icon && state.shelf.icon!=='generic',`${state.key} has a semantic glyph`);
+        assert.equal(state.shelf.svg,state.board.svg,`${state.key} keeps the same SVG across shelf and canvas`);
+        assert.deepEqual(state.shelf.radii,state.board.radii,`${state.key} shares the state-card corner treatment`);
+        assert.equal(state.shelf.color,state.board.color,`${state.key} shares the state foreground`);
+        for(const variant of [state.shelf,state.board]){
+          assert.deepEqual(variant.borders,['1px','1px','1px','1px'],`${state.key} has no directional heavy edge`);
+          assert.equal(new Set(variant.radii).size,1,`${state.key} has symmetric corners`);
+          assert.equal(variant.shadow,'none',`${state.key} is a resting card rather than a floating popover`);
+        }
+        assert.equal(state.shelf.iconSize,'16px','Compact shelf glyphs have a consistent size');
+        assert.equal(state.board.iconSize,'20px','Standard canvas glyphs retain a readable size');
+      }
+      assert.equal(new Set(appearance.map(state=>state.shelf.svg)).size,appearance.length,
+        'State differences are readable without relying on color or animation');
+    };
+    const checkMaterialEdges=async()=>{
+      const shapes=await page.$$eval('.behavior-shelf [role="tabpanel"]:not([hidden]) [data-behavior-capability]',nodes=>nodes.map(node=>{
+        const style=getComputedStyle(node);
+        return {id:node.dataset.behaviorCapability,borders:['Top','Right','Bottom','Left'].map(side=>style[`border${side}Width`]),
+          radii:['TopLeft','TopRight','BottomRight','BottomLeft'].map(corner=>style[`border${corner}Radius`]),shadow:style.boxShadow};
+      }));
+      assert(shapes.length,'The category contains materials to inspect');
+      for(const shape of shapes){
+        assert.deepEqual(shape.borders,['1px','1px','1px','1px'],`${shape.id} has a uniform border`);
+        assert.equal(new Set(shape.radii).size,1,`${shape.id} has symmetric corners`);
+        assert.equal(shape.shadow,'none',`${shape.id} has no resting directional shadow`);
+      }
+    };
+    const checkActionRows=async selector=>{
+      const layout=await page.$eval(selector,node=>{
+        const sequence=node.querySelector('.behavior-sequence'),box=sequence.getBoundingClientRect();
+        return {overflow:getComputedStyle(sequence).overflowX,width:box.width,parent:sequence.parentElement.clientWidth,
+          rows:[...sequence.querySelectorAll('.behavior-step')].map(row=>{
+            const rect=row.getBoundingClientRect(),controls=[...row.querySelectorAll(':scope > select,.behavior-step__parameters input,.behavior-step__parameters select,.behavior-color-field > button')];
+            return {wrap:getComputedStyle(row).flexWrap,height:rect.height,
+              controls:controls.map(control=>{const r=control.getBoundingClientRect();return {center:r.top+r.height/2,inside:r.top>=rect.top && r.bottom<=rect.bottom};})};
+          })};
+      });
+      assert.equal(layout.overflow,'auto','A long action scrolls within the execution sequence');
+      assert(layout.width<=layout.parent+1,'The execution sequence stays inside its editor');
+      assert(layout.rows.length,'The editor exposes at least one action row');
+      for(const row of layout.rows){
+        assert.equal(row.wrap,'nowrap','Each action and its parameters remain on one row');
+        assert(row.height<=52,'An action does not become a multirow parameter form');
+        assert(row.controls.every(control=>control.inside),'Controls fit within their action row');
+        assert(Math.max(...row.controls.map(control=>control.center))-Math.min(...row.controls.map(control=>control.center))<=1,
+          'The action selector and all parameter controls share one baseline');
+      }
+    };
     page.on('pageerror',error=>{errors.push(error.message);console.error('Workspace:',error.message);});
     page.on('console',message=>{if(process.env.SSM_CHECK_VERBOSE && message.type()==='warning')console.log(message.text());if(message.type()==='error' && !message.text().startsWith('Failed to load resource:'))console.error('Browser:',message.text());});
     await page.setRequestInterception(true);
@@ -314,10 +381,29 @@ const html = fs.readFileSync('app/index.html','utf8');
         await page.waitForFunction(()=>document.querySelector('[data-capability-tab="states"][aria-selected="true"]'));
         const toggle='.behavior-shelf__heading button';
         if(await page.$eval(toggle,node=>node.getAttribute('aria-expanded')==='false'))await page.click(toggle);
+        await checkStateVisuals(key);
+        const stateGroups=await page.$$eval('.behavior-state-group',nodes=>nodes.map(node=>({
+          region:node.dataset.stateRegion,label:node.getAttribute('aria-label'),separator:getComputedStyle(node).borderLeftStyle,
+          top:node.getBoundingClientRect().top,
+          cardTops:[...node.querySelectorAll('[data-behavior-capability]')].map(item=>item.getBoundingClientRect().top),
+          fields:[...node.querySelectorAll('[data-behavior-capability]')].map(item=>item.dataset.behaviorCapability.split(':')[0])})));
+        if(key==='go2'){
+          assert.deepEqual(stateGroups.map(group=>group.region),['body','life']);
+          assert.deepEqual(stateGroups.map(group=>group.label),['身体','行为']);
+          assert.equal(stateGroups[1].separator,'dashed','Parallel state dimensions have a quiet dashed boundary');
+          assert(Math.abs(stateGroups[0].top-stateGroups[1].top)<1,'State groups share one row with a vertical divider');
+          const cardTops=stateGroups.flatMap(group=>group.cardTops);
+          assert(Math.max(...cardTops)-Math.min(...cardTops)<1,'All state cards stay on the same row at desktop and mobile widths');
+          assert(stateGroups.every(group=>new Set(group.fields).size===1),'A state group never mixes physical and behavior facts');
+        }else assert.deepEqual(stateGroups,[],'A single device state dimension needs no extra group divider');
+        await checkMaterialEdges();
+        if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+          await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`capabilities-${key}-${width}.png`)});}
         await page.click('[data-capability-tab="events"]');
         const target=key==='go2'?'.behavior-shelf [data-behavior-capability="group:vision"] select'
           :'.behavior-shelf [data-behavior-capability="system.timer"] select[data-field="kind"]';
         await page.waitForSelector(target,{visible:true});
+        await checkMaterialEdges();
         assert.deepEqual(await page.$$eval('.behavior-shelf [role="tabpanel"]:not([hidden]) select',nodes=>
           nodes.filter(node=>node.disabled).map(node=>node.getAttribute('aria-label'))),[],
           'Base event parameters stay editable before selecting a transition');
@@ -329,12 +415,13 @@ const html = fs.readFileSync('app/index.html','utf8');
         assert.equal(await page.$('[aria-label="保存状态机"],.behavior-notice--error'),null,
           'Preparing event parameters does not modify the base state machine');
         await page.click('[data-capability-tab="actions"]');
+        await checkMaterialEdges();
         assert.deepEqual(await page.$$eval('.behavior-shelf [role="tabpanel"]:not([hidden]) select',nodes=>
           nodes.filter(node=>node.disabled).map(node=>node.getAttribute('aria-label'))),[]);
         assert.equal(await page.evaluate(()=>__writes.length),0,'Browsing capabilities never saves or executes');
       }
       assert.deepEqual(errors,[]);
-      console.log('PASS: robot/lamp first entry shows states; desktop/mobile event dropdowns respond before transition selection without writes.');
+      console.log('PASS: robot/lamp state glyphs match shelf and canvas; desktop/mobile materials have uniform borders/corners without resting shadows; event dropdowns respond without writes.');
       return;
     }
     await page.click('[data-capability-tab="actions"]');
@@ -547,6 +634,15 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.waitForSelector(`${canvas} [data-statechart-composite="wave"]`);
       assert((await page.$$(`${canvas} [data-parent-state]`)).length>=3,
         'Expanding a shared child retains its outer states and connections in the same canvas');
+      const parentIcons=await page.$$eval(`${canvas} [data-parent-state]`,nodes=>nodes.map(node=>({
+        id:node.dataset.parentState,icon:node.querySelector('[data-state-icon]')?.dataset.stateIcon,
+        borders:['Top','Right','Bottom','Left'].map(side=>getComputedStyle(node)[`border${side}Width`]),
+        shadow:getComputedStyle(node).boxShadow})));
+      for(const node of parentIcons){
+        assert(node.icon && node.icon!=='generic',`The nested parent retains the declared state icon: ${node.id}`);
+        assert.deepEqual(node.borders,['1px','1px','1px','1px']);
+        assert.equal(node.shadow,'none');
+      }
       await page.waitForFunction(()=>!document.querySelector('.device-workspace-panel:not([hidden]) .behavior-board[aria-busy="true"]'));
       if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'statechart-child.png')});
       assert.equal(await page.evaluate(()=>__writes.length),0,'Expanding a child never executes or rewrites it');
@@ -625,7 +721,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       });
       await page.click('[data-workboard-delete="policy:greeting"]');
       await page.waitForSelector('[role="dialog"][aria-labelledby="teaching-navigation-title"]');
-      await page.$$eval('[role="dialog"][aria-labelledby="teaching-navigation-title"] button',nodes=>nodes.find(node=>node.textContent==='放弃修改并切换').click());
+      await page.$$eval('[role="dialog"][aria-labelledby="teaching-navigation-title"] button',nodes=>nodes.find(node=>node.textContent==='放弃').click());
       await page.waitForSelector('[role="dialog"][aria-label="删除编排"]');
       assert.equal(await page.evaluate(()=>__writes.filter(write=>write.url.startsWith('/api/response-policies/')).length),0,
         'Opening the deletion confirmation does not delete anything');
@@ -1212,6 +1308,91 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: generated state graphs with partial prior layouts, reserved action space, real state/action dragging, automatic side updates and no device side effects.');
       return;
     }
+    if(process.argv.includes('--creation')) {
+      await page.setViewport({width:1440,height:1000});
+      for(const kind of ['编排','行为']) {
+        const board=kind==='编排',draft=board?'[data-workboard-library-draft="true"]':'[data-teaching-library-draft="true"]';
+        const save=board?'[aria-label="保存编排"]':'[aria-label="保存状态机"]';
+        const panel=board?'.statechart-workspace':'.device-workspace-panel:not([hidden])';
+        const before=await page.evaluate(()=>__writes.length);
+        await page.click(`[aria-label="新建${kind}"]`);
+        await page.waitForSelector(draft);await page.waitForSelector(save,{visible:true});
+        assert.equal(await page.$('.behavior-start-sources,[aria-label="启动完整行为"]'),null,'New editors omit fixed startup explanations and the whole-behavior run button');
+        assert.equal(await page.$eval(save,node=>node.disabled),true,'An empty '+kind+' draft cannot be saved');
+        assert.equal(await page.$(draft+' small'),null,'Draft entries keep their original name-only appearance');
+        await page.click('.teaching-library__base');await page.waitForSelector('.confirmation-dialog[open]');
+        await page.click('.confirmation-dialog__actions button:first-child');
+        assert(await page.$(draft),'Even an untouched new '+kind+' is an unsaved draft');
+        await page.click(`${panel} [aria-label="${kind}名称"]`,{clickCount:3});
+        await page.type(`${panel} [aria-label="${kind}名称"]`,'草稿'+kind);await page.keyboard.press('Enter');
+        await page.waitForFunction(({draft,kind})=>document.querySelector(draft).textContent.includes('草稿'+kind),{},{draft,kind});
+        await page.click('.teaching-library__base');await page.waitForSelector('.confirmation-dialog[open]');
+        await page.click('.confirmation-dialog__actions button:first-child');
+        assert(await page.$(draft),'Canceling navigation retains the '+kind+' draft');
+        await page.click('.teaching-library__base');await page.click('.confirmation-dialog__actions button:last-child');
+        await page.waitForFunction(draft=>!document.querySelector(draft),{},draft);
+        await page.click(`[aria-label="新建${kind}"]`);await page.waitForSelector(draft);
+        await page.click(`[aria-label="新建${board?'行为':'编排'}"]`);await page.waitForSelector('.confirmation-dialog[open]');
+        await page.click('.confirmation-dialog__actions button:last-child');
+        const otherDraft=board?'[data-teaching-library-draft="true"]':'[data-workboard-library-draft="true"]';
+        await page.waitForSelector(otherDraft);
+        assert.equal(await page.$(draft),null,'Switching authoring type removes the discarded draft');
+        await page.click('.teaching-library__base');await page.waitForSelector('.confirmation-dialog[open]');
+        await page.click('.confirmation-dialog__actions button:last-child');
+        await page.waitForFunction(()=>!document.querySelector('[data-workboard-library-draft],[data-teaching-library-draft]'));
+        await page.click(`[aria-label="新建${kind}"]`);await page.waitForSelector(draft);
+        assert.match(await page.$eval(draft,node=>node.textContent),new RegExp('新的'+kind),'A discarded draft does not leak into the next creation');
+        await page.click(draft);
+        assert.equal(await page.$('.confirmation-dialog'),null,'Selecting the active draft simply continues editing');
+        const point=await page.$eval(draft,node=>{const r=node.getBoundingClientRect();return {x:r.right-15,y:r.top+r.height/2};});
+        await page.mouse.move(point.x,point.y);await page.mouse.down();
+        await page.mouse.move(point.x-70,point.y,{steps:8});await page.mouse.up();
+        const row=board?'[data-workboard-library-row="draft"]':'[data-teaching-library-row="draft"]';
+        await page.waitForSelector(row+'.is-open');
+        await page.focus(`${row} .teaching-library__delete`);await page.keyboard.press('Enter');
+        await page.waitForSelector('.confirmation-dialog[open]');
+        assert.equal(await page.$eval('.confirmation-dialog',node=>node.getAttribute('aria-label')),'删除'+kind);
+        await page.click('.confirmation-dialog__actions button:first-child');
+        assert(await page.$(draft),'Canceling deletion preserves the draft');
+        await page.focus(`${row} .teaching-library__entry`);await page.keyboard.press('Delete');
+        await page.focus(`${row} .teaching-library__delete`);await page.keyboard.press('Enter');
+        await page.click('.confirmation-dialog .btn--danger');
+        await page.waitForFunction(draft=>!document.querySelector(draft),{},draft);
+        assert.equal(await page.evaluate(()=>__writes.length),before,'Creating, renaming, discarding and deleting drafts never writes');
+
+        await page.click(`[aria-label="新建${kind}"]`);await page.waitForSelector(draft);
+        await page.click(`${panel} [data-capability-tab="states"]`);
+        await page.$eval(`${panel} [data-behavior-capability="body_state:standing"]`,node=>node.click());
+        const position=await page.$eval(`${panel} .behavior-board__canvas`,node=>{const r=node.getBoundingClientRect();return {x:r.left+180,y:r.top+150};});
+        await page.mouse.click(position.x,position.y);
+        await page.waitForSelector(`${panel} [data-behavior-node]`);
+        await page.click(`${panel} [data-capability-tab="actions"]`);
+        const hello=await page.evaluate(()=>BehaviorDraft.capabilities(__fixtures.go2.card,__fixtures.go2.catalog).actions
+          .flatMap(item=>item.variants || [item]).find(item=>item.action==='Hello').id);
+        await page.$eval(`${panel} [data-behavior-capability="${hello}"]`,node=>node.click());
+        await page.$eval(`${panel} [data-behavior-node] .behavior-state__content`,node=>node.click());
+        await page.waitForSelector(`${panel} [data-behavior-edge]`);
+        await page.$eval(`${panel} [data-behavior-edge]`,node=>node.click());
+        const editor=`${panel} [data-behavior-focus-edge]`;
+        await page.waitForSelector(editor,{visible:true});
+        await page.click(`${editor} .behavior-add-step`);
+        const action=await page.$$eval(`${editor} [data-field="pending_action"] option`,nodes=>nodes.find(node=>node.textContent==='挥手').value);
+        await page.select(`${editor} [data-field="pending_action"]`,action);await page.keyboard.press('Escape');
+        await page.waitForSelector(save+':not([disabled])');
+        assert.equal(await page.evaluate(()=>__writes.length),before,'Completing the graph still requires an explicit save');
+        await page.click(save);
+        const saved=board?'[data-workboard-library-item="workboard_1"]':'[data-teaching-library-item="saved_1"]';
+        await page.waitForSelector(saved);
+        await page.waitForFunction(draft=>!document.querySelector(draft),{},draft);
+        await page.waitForFunction(save=>!document.querySelector(save),{},save);
+        const writes=await page.evaluate(before=>__writes.slice(before),before);
+        assert.equal(writes.length,1,'One explicit save creates one '+kind);
+        assert.equal(writes[0].url,board?'/api/training/workboards/save':'/api/training/board/save');
+      }
+      assert.deepEqual(errors,[]);
+      console.log('PASS: consistent board/behavior drafts, disabled empty saves, renaming, navigation guards, swipe deletion, cancellation and explicit one-time fixture saves without execution.');
+      return;
+    }
     if(process.argv.includes('--behavior-graph')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{
@@ -1231,6 +1412,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[data-teaching-library-item="graph_interaction"]');
       await page.waitForSelector('[data-behavior-edge="rise"]');
+      assert.equal(await page.$('.behavior-start-sources,[aria-label="启动完整行为"]'),null,'Saved behavior editors omit fixed startup explanations and the whole-behavior run button');
       assert.equal(await page.$('[aria-label="保存状态机"]'),null,'Opening an unchanged library behavior does not show Save');
       assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),3,'Repeated standing states retain independent node identities.');
       assert.equal(await page.$eval('[data-behavior-node="start"] [data-behavior-node-role]',node=>node.textContent),'起点');
@@ -1261,7 +1443,6 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$('[aria-label="保存状态机"]:not([disabled])'),null,'An unfinished action cannot be saved');
       assert.equal(await page.$eval('.workspace-transition-heading .behavior-execute',node=>node.disabled),true,
         'An unfinished action cannot be tested');
-      assert.equal(await page.$eval('[aria-label="启动完整行为"]',node=>node.disabled),true,'An unfinished action cannot start the graph');
       await page.keyboard.press('Escape');
       await page.$eval('[data-behavior-edge="rise"]',node=>node.click());
       await page.waitForSelector(`${editor} [data-pending-step="rise"]`);
@@ -1308,14 +1489,6 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.deepEqual(save.body.definition.graph.transitions[1].trigger.where,{gesture:'Open_Palm'});
       assert.equal(await page.evaluate(()=>__records.length),1);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);
-      await page.click('[aria-label="启动完整行为"]');
-      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
-      const run=await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior'));
-      assert.deepEqual(run.body.params.definition,save.body.definition,'The whole graph is sent through the original execution boundary.');
-      await page.waitForFunction(()=>!document.querySelector('[aria-label="启动完整行为"]').disabled).catch(async error=>{
-        console.error('Graph startup state',await page.evaluate(()=>({buttons:[...document.querySelectorAll('.behavior-board__heading button')].map(node=>({label:node.getAttribute('aria-label'),disabled:node.disabled,title:node.title})),notices:[...document.querySelectorAll('.behavior-notice,.device-page__notice')].map(node=>node.textContent)})));
-        throw error;
-      });
       await page.click('[aria-label="新建行为"]');
       await page.waitForFunction(()=>!document.querySelector('[data-behavior-node]'));
       await page.click('[data-capability-tab="states"]');
@@ -1335,7 +1508,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$eval('[aria-label="保存状态机"]',node=>node.disabled),true,
         'A single native action cannot be saved as an independent library behavior.');
       assert.deepEqual(errors,[]);
-      console.log('PASS: one behavior Record, repeated physical states, internal event editing, explicit entry/terminal markers, whole-graph save and startup.');
+      console.log('PASS: one behavior Record, repeated physical states, internal event editing, explicit entry/terminal markers and whole-graph save without startup explanations or a whole-behavior run button.');
       return;
     }
     if(process.argv.includes('--recognition-events')) {
@@ -1403,6 +1576,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
       await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-behavior-edge]').length===9 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
       assert(await page.$('.behavior-shelf'),'Native lamp controls retain the Card-derived capability shelf');
+      await checkStateVisuals('lamp');
       assert.equal(await page.$('.behavior-state__menu'),null,'Native lamp state definitions stay protected from editing');
       const lampMaterials=await page.evaluate(()=>{
         const capabilities=BehaviorDraft.capabilities(__fixtures.lamp.card,__fixtures.lamp.catalog);
@@ -1415,6 +1589,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         return [...new Set(graph.edges.flatMap(edge=>edge.alternatives.map(choice=>choice.label)))].sort();
       }),['关灯','常亮','闪烁'].sort());
       const steady=await openBaseAction('lamp','SET_STEADY','OFF');
+      await checkActionRows(steady);
       assert.equal(await page.$(`${steady} [data-field="r"],${steady} [data-field="g"],${steady} [data-field="b"]`),null);
       const swatch=`${steady} .behavior-color-swatch`;
       const box=await page.$eval(swatch,node=>{const r=node.getBoundingClientRect();return {width:r.width,height:r.height,radius:getComputedStyle(node).borderRadius};});
@@ -1468,6 +1643,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         await page.waitForFunction(value=>{const graph=BehaviorDraft.baseGraph(__fixtures.lamp.card,__fixtures.lamp.catalog),id=graph.nodes.find(node=>node.value===value).id;return document.querySelector(`[data-behavior-node="${id}"]`)?.classList.contains('is-live');},{},value);
         for(const action of ['SET_STEADY','TURN_OFF','BLINK']) {
           const selector=await openBaseAction('lamp',action,value);
+          await checkActionRows(selector);
           const before=await page.evaluate(()=>__writes.length);
           await page.waitForSelector('.behavior-board__focus-content .behavior-execute:not([disabled])');
           await page.click('.behavior-board__focus-content .behavior-execute');
@@ -1482,6 +1658,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       }
       await page.setViewport({width:390,height:844});
       const mobile=await openBaseAction('lamp','SET_STEADY','BLINKING');
+      await checkActionRows(mobile);
       await page.click(`${mobile} .behavior-color-swatch`);
       const panelFits=await page.$eval('[data-behavior-color-panel]',node=>{const r=node.getBoundingClientRect();return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;});
       assert(panelFits,'The picker remains inside the mobile viewport.');
@@ -1554,11 +1731,11 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.click('[aria-label="新建行为"]');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===0);
       await page.click('[aria-label="打开行为：看到人站起来并打招呼"]');
-      await page.waitForSelector('.teaching-navigation-confirm');
-      await page.click('.teaching-navigation-confirm__actions button:first-child');
+      await page.waitForSelector('.confirmation-dialog');
+      await page.click('.confirmation-dialog__actions button:first-child');
       assert.equal(await page.$$eval('[data-behavior-node]',nodes=>nodes.length),0,'Cancel switching preserves the current unsaved draft');
       await page.click('[aria-label="打开行为：看到人站起来并打招呼"]');
-      await page.click('.teaching-navigation-confirm__actions button:last-child');
+      await page.click('.confirmation-dialog__actions button:last-child');
       await page.waitForSelector('[data-behavior-edge="behavior_main"]');
       if(process.env.SCREENSHOT_DIR) {
         fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
@@ -1596,10 +1773,13 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),opened,'Revealing deletion must not open its behavior');
       await page.evaluate(()=>{window.__deleteFailure=true;});
       await page.click('[data-teaching-delete="paused_greeting"]');
-      await page.waitForSelector('.teaching-library__error');
+      await page.waitForSelector('.confirmation-dialog[open]');
       assert.ok(await page.$('[data-teaching-library-item="paused_greeting"]'),'An unconfirmed deletion retains the record');
+      await page.click('.confirmation-dialog .btn--danger');
+      await page.waitForSelector('.confirmation-dialog__error');
+      assert.ok(await page.$('[data-teaching-library-item="paused_greeting"]'),'A failed deletion retains the record');
       await page.evaluate(()=>{window.__deleteFailure=false;});
-      await page.click('[data-teaching-delete="paused_greeting"]');
+      await page.click('.confirmation-dialog .btn--danger');
       await page.waitForFunction(()=>!document.querySelector('[data-teaching-library-item="paused_greeting"]'));
       assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),opened,'Deleting another record preserves the opened graph');
       const deletes=await page.evaluate(()=>__writes.filter(write=>write.options?.method==='DELETE' || write.url==='/api/training/paused_greeting'));
@@ -1612,7 +1792,10 @@ const html = fs.readFileSync('app/index.html','utf8');
       await page.focus('[data-teaching-library-item="person_greeting"]');await page.keyboard.press('ArrowLeft');
       await page.waitForSelector('[data-teaching-delete="person_greeting"]');
       await page.click('[data-teaching-delete="person_greeting"]');
-      await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===4 && !document.querySelector('[data-teaching-library-item="person_greeting"]'));
+      await page.waitForSelector('.confirmation-dialog[open]');
+      await page.click('.confirmation-dialog .btn--danger');
+      await page.waitForFunction(()=>document.querySelector('.workspace-title--readonly')?.textContent==='基础状态机'
+        && !document.querySelector('[data-teaching-library-item="person_greeting"]'));
       assert.equal(await page.$('.behavior-board__footer .behavior-text-button'),null,
         'Removing the opened teaching discards its unsaved copy rather than offering to restore it');
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior')),false);
@@ -1778,12 +1961,12 @@ const html = fs.readFileSync('app/index.html','utf8');
       await closeEditor();
       if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
       await page.click('[aria-label="新建行为"]');
-      assert.equal(await page.$('.teaching-navigation-confirm'),null,'Viewing unchanged base transitions does not produce an unsaved-teaching navigation prompt');
+      assert.equal(await page.$('.confirmation-dialog'),null,'Viewing unchanged base transitions does not produce an unsaved-teaching navigation prompt');
       await page.waitForFunction(()=>document.querySelectorAll('[data-behavior-node]').length===0);
       assert.equal(await page.$$eval('.behavior-board__footer button',buttons=>buttons.some(button=>button.textContent==='恢复草案')),false,
         'An unchanged base transition is not an independent restorable teaching draft');
       await page.click('.teaching-library__base');
-      await page.click('.teaching-navigation-confirm button:last-child');
+      await page.click('.confirmation-dialog__actions button:last-child');
       await page.waitForSelector(label);
       assert.equal(await page.$eval(label,node=>node.dataset.stepCount),'1','Returning to the unchanged base view keeps its declared topology');
       assert.equal(await page.evaluate(()=>__writes.length),0,'Leaving an unchanged base transition never saves it');
@@ -2085,45 +2268,66 @@ const html = fs.readFileSync('app/index.html','utf8');
     if(process.argv.includes('--inline')) {
       await page.setViewport({width:1440,height:1000});
       const main=await openBehaviorAction('go2','NAVIGATE','standing');
-      assert.equal(await page.$$eval(`${main} [aria-label="第 1 步动作"] option`,nodes=>nodes.filter(node=>node.textContent==='导航').length),1,
-        'Navigation uses one action group with a local destination variant');
+      assert.equal(await page.$$eval(`${main} [aria-label="第 1 步动作"] option`,nodes=>nodes.filter(node=>node.textContent==='导航到目标').length),1,
+        'Navigation uses the single Card-declared skill and its destination schema');
       const diagram=()=>page.evaluate(()=>({
         view:document.querySelector('.behavior-board__world').style.transform,
         nodes:[...document.querySelectorAll('[data-behavior-node]')].map(node=>[node.dataset.behaviorNode,node.style.left,node.style.top]),
         edges:[...document.querySelectorAll('[data-behavior-edge]')].map(node=>[node.dataset.behaviorEdge,node.style.left,node.style.top])}));
       const before=await diagram(),beforeParameterLayoutRuns=await page.evaluate(()=>__layoutRuns);
-      assert.equal(await page.$(`${main} [aria-label="触发事件"]`),null,
-        'A callable sequence does not expose an external startup trigger');
+      const timingOptions=await page.$$eval(`${main} [aria-label="触发事件"] option`,nodes=>nodes.map(node=>node.textContent));
+      assert(timingOptions.includes('用户请求') && timingOptions.includes('自动继续'),
+        'The transition keeps both user requests and automatic continuation available');
       assert.deepEqual(await diagram(),before,'Inspecting behavior parameters preserves graph geometry');
       assert.equal(await page.evaluate(()=>__layoutRuns),beforeParameterLayoutRuns,'Inspection never invokes layout');
-      await page.select(`${main} [aria-label="第 1 步动作"]`,'group:navigation');
-      await page.waitForSelector(`${main} [aria-label="地点"]`);
-      const emptyWidth=await page.$eval(`${main} [aria-label="地点"]`,node=>node.getBoundingClientRect().width);
-      await page.type(`${main} [aria-label="地点"]`,'工作台');
-      assert((await page.$eval(`${main} [aria-label="地点"]`,node=>node.getBoundingClientRect().width))>emptyWidth,
+      assert.deepEqual(await page.$$eval(`${main} [data-field="target_type"] option`,nodes=>nodes.filter(node=>node.value).map(node=>node.value)),
+        ['visual','location','coordinate'],'Destination choices come from the current navigation schema');
+      await page.select(`${main} [data-field="target_type"]`,'location');
+      await page.waitForSelector(`${main} [data-field="target"]`);
+      const emptyWidth=await page.$eval(`${main} [data-field="target"]`,node=>node.getBoundingClientRect().width);
+      await page.type(`${main} [data-field="target"]`,'工作台');
+      assert((await page.$eval(`${main} [data-field="target"]`,node=>node.getBoundingClientRect().width))>emptyWidth,
         'A text field grows with its entered text instead of keeping an oversized fixed width');
-      const variants=await page.$$eval(`${main} [aria-label="第 1 步导航方式"] option`,nodes=>nodes.map(node=>({id:node.value,label:node.textContent})));
-      const named=variants.find(option=>option.label==='地点').id,coordinate=variants.find(option=>option.label==='坐标').id;
-      await page.select(`${main} [aria-label="第 1 步导航方式"]`,coordinate);
+      await page.select(`${main} [data-field="target_type"]`,'coordinate');
+      assert.equal(await page.$(`${main} [data-field="target"]`),null,'Coordinates do not retain an inapplicable text target');
       await page.type(`${main} [data-field="x"]`,'1.5');await page.type(`${main} [data-field="y"]`,'2');
-      await page.select(`${main} [aria-label="第 1 步导航方式"]`,named);
-      assert.equal(await page.$eval(`${main} [aria-label="地点"]`,node=>node.value),'工作台',
-        'Switching back to a named destination retains the user\'s value');
-      await page.select(`${main} [aria-label="第 1 步导航方式"]`,coordinate);
       assert.equal(await page.$eval(`${main} [data-field="x"]`,node=>node.value),'1.5');
       assert.equal(await page.$eval(`${main} [data-field="y"]`,node=>node.value),'2');
+      await checkActionRows(main);
+      await page.setViewport({width:390,height:844});
+      const scrollable=`${main} .behavior-sequence`;
+      assert(await page.$eval(scrollable,node=>node.scrollWidth>node.clientWidth),'Coordinate controls remain fully available through local horizontal scrolling');
+      await page.focus(`${main} [aria-label="第 1 步动作"]`);
+      await page.keyboard.press('Tab');await page.keyboard.press('Tab');await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(()=>document.activeElement?.dataset.field),'y','Tab visits every coordinate input on the same row');
+      assert(await page.$eval(scrollable,node=>node.scrollLeft>0),'Keyboard navigation scrolls the focused coordinate into view');
+      await checkActionRows(main);
+      await page.select(`${main} [data-field="target_type"]`,'visual');
+      assert.equal(await page.$(`${main} [data-field="x"],${main} [data-field="y"]`),null,'Visual targets omit coordinate-only fields');
+      await page.type(`${main} [data-field="target"]`,'放在窗边工作台最右侧的蓝色杯子');
+      await checkActionRows(main);
+      assert(await page.$eval(scrollable,node=>node.scrollWidth>node.clientWidth),'A long visual target never wraps the action into extra rows');
+      await page.focus(scrollable);await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(selector=>document.querySelector(selector).scrollLeft>0,{},scrollable);
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'compact-navigation-mobile.png')});}
       const move=await page.$eval(`${main} [aria-label="第 1 步动作"]`,node=>[...node.options].find(option=>option.textContent==='按距离移动').value);
       await page.select(`${main} [aria-label="第 1 步动作"]`,move);
       await page.type(`${main} [data-field="distance_m"]`,'0.5');
-      await page.click('[aria-label="适应完整状态机"]');
       assert.equal(await page.$(`${main} .behavior-optional`),null);
       await page.type(`${main} [data-field="speed"]`,'0.2');
       assert.equal(await page.$eval(`${main} [data-field="speed"]`,node=>node.value),'0.2');
       assert.equal(await page.$eval(`${main} .behavior-step`,node=>getComputedStyle(node).flexWrap),'nowrap');
+      await checkActionRows(main);
+      await page.click(`${main} [aria-label="接续动作"]`);
+      const hello=await page.evaluate(()=>BehaviorDraft.capabilities(__fixtures.go2.card,__fixtures.go2.catalog).actions.find(item=>item.action==='Hello').id);
+      await page.select(`${main} [data-field="pending_action"]`,hello);
+      await checkActionRows(main);
+      const rows=await page.$$eval(`${main} .behavior-step`,nodes=>nodes.map(node=>node.getBoundingClientRect().top));
+      assert.equal(rows.length,2);assert(rows[1]>rows[0],'Several actions occupy separate single rows');
       assert.equal(await page.$('.behavior-collapse-event'),null);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Inline capability changes edit the draft without dispatching or saving');
       assert.deepEqual(errors,[]);
-      console.log('PASS: callable behavior parameters retain navigation variants and values without external trigger fields or dispatch.');
+      console.log('PASS: Card navigation fields, compact action rows, local scrolling, mobile Tab navigation and multiple action rows without dispatch.');
       return;
     }
     if(process.argv.includes('--surfaces')) {

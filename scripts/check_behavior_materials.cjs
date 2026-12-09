@@ -189,4 +189,50 @@ const messageMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityC
   value:{params:{source_unit_id:'lamp'},situation:'希望我提醒'}}));
 assert.match(messageMarkup,/aria-label="消息适用情境"/);
 assert.match(messageMarkup,/希望我提醒/);
-console.log('PASS shared SVGs, always-visible Chinese parameters, content-sized inputs/selects, event availability hints, read-only material guards, and preservation of hidden saved values.');
+const {BehaviorStateMark}=context.window;
+const stateGroups={body_state:['standing','lying','sitting','moving'],life_state:['idle','play','explore','rest'],ism:['OFF','ON','BLINKING']};
+const svgOf=markup=>markup.match(/<svg\b[\s\S]*?<\/svg>/)?.[0];
+const stateMarkup=props=>renderToStaticMarkup(React.createElement(BehaviorStateMark,props));
+const stateIcons=[];
+for(const [field,values] of Object.entries(stateGroups))for(const value of values){
+  const icon=stateMarkup({field,value}),svg=svgOf(icon);
+  assert(svg,`${field}:${value} has an SVG glyph`);
+  assert.match(svg,/viewBox="0 0 24 24"/);
+  assert.match(svg,/stroke="currentColor"/);
+  assert.match(svg,/stroke-width="1\.5"/);
+  assert.match(icon,/aria-hidden="true"/,'The adjacent state label supplies the accessible name.');
+  assert.doesNotMatch(icon,/data-state-icon="generic"|<animate/,'Known states have static semantic icons.');
+  stateIcons.push(svg);
+  const item={kind:'state',key:`${field}:${value}`,field,value,label:`状态${value}`};
+  const shelf=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item}));
+  assert.equal(svgOf(shelf),svg,`${field}:${value} has the same icon in the shelf and board presentation`);
+}
+assert.equal(new Set(stateIcons).size,11,'All body, life and lamp states remain distinguishable without color or motion.');
+for(const props of [{field:'custom_state',value:'standing'},{field:'body_state',value:'idle'},
+  {field:'ism',value:'idle'},{field:'life_state',value:'future'},{}]){
+  assert.match(stateMarkup(props),/data-state-icon="generic"/,'Unknown states never inherit a familiar icon from another state axis.');
+}
+assert.match(stateMarkup({view:{type:'robot_pose',pose:'standing'}}),/data-state-icon="body-standing"/,
+  'Card-declared posture views remain usable when a compact preview omits the state field.');
+assert.match(stateMarkup({view:{type:'light_ring'},value:'ON'}),/data-state-icon="lamp-on"/);
+assert.match(stateMarkup({view:{type:'robot_pose',pose:'future'}}),/data-state-icon="robot"/);
+const declaredView={type:'robot_pose',pose:'standing'};
+const customState={kind:'state',key:'custom:ready',field:'custom',value:'ready',label:'准备就绪'};
+assert.match(renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:customState,stateView:declaredView})),
+  /data-state-icon="body-standing"/,'The shelf honors the same Card-declared presentation as a canvas node.');
+let draggedState;
+BehaviorCapabilityCard({item:customState,stateView:declaredView,onDragStart:(event,material)=>{draggedState=material;}})
+  .props.onDragStart({});
+assert.deepEqual(JSON.parse(JSON.stringify(draggedState)),{...customState,params:{}},
+  'A display-only view never leaks into a dragged state or saved behavior.');
+vm.runInContext(transform(fs.readFileSync('app/src/components/StatechartParentScene.jsx','utf8'),
+  {transforms:['jsx'],production:true}).code,context);
+for(const [field,values] of Object.entries(stateGroups))for(const value of values){
+  const node={id:'parent',field,value,x:100,y:100};
+  const parent=renderToStaticMarkup(React.createElement(context.window.StatechartParentScene,{
+    layout:{nodes:[node],edges:[],decisions:[],frame:{x:0,y:0,width:400,height:200},bypasses:{}},
+    catalog:{},card:{state_machine:{regions:[]}},records:[],path:[],onBack(){}}));
+  assert.equal(svgOf(parent.match(/<div[^>]*data-parent-state="parent"[\s\S]*/)?.[0] || ''),svgOf(stateMarkup({field,value})),
+    `${field}:${value} retains its icon in the nested parent canvas`);
+}
+console.log('PASS shared SVGs including 11 distinct body/life/lamp states across shelf and parent canvas, safe unknown-state fallback, always-visible Chinese parameters, content-sized controls, read-only guards, and preservation of hidden saved values.');

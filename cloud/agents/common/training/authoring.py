@@ -114,15 +114,11 @@ def _plan(request, data, catalog, source, now, identities=None, *, library=True)
             if not edit['name'].strip():
                 raise training.TrainingError('behavior_name_required')
             normalized['definition'] = behavior_definition(edit['definition'], catalog)
-            from cloud.agents.common.training.board import validate_layout
+            from cloud.agents.common.training.board import validate_layout, validate_graph_layout
             layout = edit['layout'] if edit['layout'] is not None else current.get('layout') if current else None
             normalized['layout'] = validate_layout(layout, training._target(request['unit_id'], data['space_id']))
-            if normalized['definition']['graph'] and normalized['layout']:
-                nodes = {row['id']: row for row in normalized['definition']['graph']['nodes']}
-                if any(row['id'] not in nodes or (row['field'], row['value']) !=
-                       (nodes[row['id']]['field'], nodes[row['id']]['value'])
-                       for row in normalized['layout']['nodes']):
-                    raise training.TrainingError('behavior_layout_state_mismatch')
+            if normalized['definition']['graph']:
+                validate_graph_layout(normalized['layout'], normalized['definition'], catalog)
         after = Record.model_validate(_next_record(current, normalized, request['unit_id'], data['space_id'],
             catalog['hash'], source, now, identity)).model_dump()
         staged[identity] = after

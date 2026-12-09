@@ -1,7 +1,7 @@
 /* Shared conversation hierarchy: speech bubbles and expandable process records.
  * Domain-specific cards are supplied by the surrounding feed. */
 function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator',
-  training, onLocate, renderEntry, busy = false, busyProgress }) {
+  training, onLocate, renderEntry, busy = false, busyProgress, welcomeContent }) {
   const getName = unitId => getAgentDisplayName(agents.find(agent => agent.unit_id === unitId) || unitId);
   const rows = [], groups = new Map();
   entries.forEach((entry,index) => {
@@ -18,6 +18,7 @@ function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator
     ? rows.find(row => row.entry.type === 'process_group' && row.entry.requestId === latestRequest.requestId)?.entry : null;
 
   return <div className="chat-messages" style={{ padding: '0 var(--page-gutter)' }}>
+      {!entries.some(entry=>entry.id==='welcome') && welcomeContent}
       {rows.map(({ entry: e, index: i }) => {
         if (e.type === 'rule') return <div key={e.id} className="chat-rule-message" style={{maxWidth:340,marginBottom:'var(--space-3)'}}>
           <TrainingPreview proposal={e.proposal} error={training?.proposalErrors?.[e.proposal.proposal_id]}
@@ -50,8 +51,11 @@ function ChatMessages({ entries, agents = [], defaultAgent = 'cloud_orchestrator
           const agent = e.sender || e.agent || defaultAgent;
           const prior = rows.slice(0,rows.findIndex(row => row.entry === e)).reverse().find(row => row.entry.type !== 'process_group')?.entry;
           const showName = !prior || !['ai','peer_message'].includes(prior.type) || (prior.sender || prior.agent || defaultAgent) !== agent;
-          return <AgentSpeech showName={showName} key={e.id || e.eventId || `${e.type}-${i}`} agent={agent} name={getName(agent)}
-            target={e.type === 'peer_message' && e.target ? getName(e.target) : ''} text={e.text}/>;
+          return <React.Fragment key={e.id || e.eventId || `${e.type}-${i}`}>
+            <AgentSpeech showName={showName} agent={agent} name={getName(agent)}
+              target={e.type === 'peer_message' && e.target ? getName(e.target) : ''} text={e.text}/>
+            {e.id==='welcome' && welcomeContent}
+          </React.Fragment>;
         }
         return renderEntry?.(e) || null;
       })}

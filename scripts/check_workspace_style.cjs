@@ -181,7 +181,7 @@ print(json.dumps({'card': card, 'catalog': catalog_for(card)}))
       await page.addScriptTag({path:'app/vendor/elk.bundled.js'});
       for(const file of ['app/src/utils/stateMachine.js','app/src/utils/behaviorDraft.js','app/src/utils/behaviorLayout.js',
         'app/src/utils/statechart.js','app/src/utils/responsePolicies.js','app/src/components/BehaviorMaterials.jsx',
-        'app/src/components/BehaviorConditions.jsx','app/src/components/Icon.jsx','app/src/components/WorkboardWorkspace.jsx'])
+        'app/src/components/BehaviorConditions.jsx','app/src/components/Icon.jsx','app/src/components/ConfirmationDialog.jsx','app/src/components/WorkboardWorkspace.jsx'])
         await page.addScriptTag({content:transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code});
       await page.addStyleTag({content:'html,body,#root{height:100%;overflow:hidden}'});
       await page.evaluate(fixture=>{

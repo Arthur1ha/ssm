@@ -2,13 +2,14 @@
  * ChatMessages and ChatInput own all conversation presentation. */
 function ChatPanel({ messages = [], agents, defaultAgent, training,
   onSend, onStop, stopping, canStop, clarification, onLocate, busy, busyProgress, disabled, placeholder, focusKey, suggestions = [],
-  beforeMessages, messageContent, inputAvatar, footerRef, children }) {
+  beforeMessages, messageContent, inputAvatar, footerRef, children, suggestionsPlacement = 'footer' }) {
   const scrollRef = React.useRef(null);
   const contentRef = React.useRef(null);
   const following = React.useRef(true);
   const resumeOnBottom = React.useRef(false);
   const touchY = React.useRef(null);
   const [paused,setPaused] = React.useState(false);
+  const welcomeSuggestions=suggestionsPlacement==='welcome' && suggestions.length>0;
   const followLatest = React.useCallback(() => {
     following.current=true;
     resumeOnBottom.current=false;
@@ -17,13 +18,16 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
     if (scroller) scroller.scrollTop=scroller.scrollHeight;
   },[]);
   const syncScroll = React.useCallback(() => {
+    // The welcome screen starts at its greeting; first-time guidance may be
+    // taller than a compact device chat. Normal replies follow the latest row.
+    if(welcomeSuggestions)return;
     const scroller=scrollRef.current;
     if (!scroller) return;
     const overflow=scroller.scrollHeight-scroller.clientHeight;
     const distance=overflow-scroller.scrollTop;
     if (following.current || overflow<=2 || resumeOnBottom.current && distance<=2) followLatest();
     else setPaused(distance>2);
-  },[followLatest]);
+  },[followLatest,welcomeSuggestions]);
   React.useLayoutEffect(() => { syncScroll(); });
   React.useEffect(() => {
     const observer=typeof ResizeObserver==='function' ? new ResizeObserver(syncScroll) : null;
@@ -32,6 +36,7 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
     return () => observer?.disconnect();
   },[syncScroll]);
   const pauseFollowing = () => {
+    if(welcomeSuggestions)return;
     const scroller=scrollRef.current;
     if (!scroller || scroller.scrollHeight-scroller.clientHeight<=2) return;
     following.current=false;
@@ -61,13 +66,15 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
       <div ref={contentRef} className="chat-panel__content">
       {beforeMessages}
       {messageContent || <ChatMessages entries={messages} agents={agents} defaultAgent={defaultAgent}
-        training={training} onLocate={onLocate} busy={busy && !disabled} busyProgress={busyProgress}/>}
+        training={training} onLocate={onLocate} busy={busy && !disabled} busyProgress={busyProgress}
+        welcomeContent={welcomeSuggestions ? <ChatWelcomeSuggestions
+          suggestions={suggestions} onSend={onSend} disabled={disabled || busy || stopping}/> : null}/>}
       <div style={{ height: 'var(--space-4)' }}/>
       </div>
     </div>
     <div className="chat-panel__footer" ref={footerRef}>
       {paused && <button type="button" className="chat-panel__latest" onClick={followLatest}>回到最新 ↓</button>}
-      {suggestions.length > 0 && <div className="chat-suggestions">
+      {suggestionsPlacement==='footer' && suggestions.length > 0 && <div className="chat-suggestions">
         {suggestions.map(text => <button type="button" key={text}
           disabled={disabled || busy} onClick={() => onSend(text)}>{text}</button>)}
       </div>}
@@ -78,6 +85,14 @@ function ChatPanel({ messages = [], agents, defaultAgent, training,
   </div>;
 }
 window.ChatPanel = ChatPanel;
+
+function ChatWelcomeSuggestions({suggestions,onSend,disabled=false}) {
+  return <section className="chat-welcome-suggestions" aria-label="你可以试试这么问">
+    <p>你可以试试这么问：</p>
+    <ul>{suggestions.map(text=><li key={text}><button type="button" disabled={disabled}
+      onClick={()=>onSend(text)}><span>{text}</span><span className="chat-welcome-suggestions__arrow" aria-hidden="true">↗</span></button></li>)}</ul>
+  </section>;
+}
 
 function ChatInput({ onSend, onStop, stopping, canStopWaiting, clarification, busy, disabled, placeholder, focusKey, avatar }) {
   const inputRef = React.useRef(null);

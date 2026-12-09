@@ -185,8 +185,8 @@ const baseMotionOptions=B.optionsBetween(catalog,standing,moving,{base:true,stat
 assert(baseMotionOptions.some(edge=>edge.action==='MOVE'));
 assert(baseMotionOptions.some(edge=>edge.action==='NAVIGATE'),
   'Connecting the displayed standing and moving ports must offer the same finite tasks as the base relationship.');
-assert.deepEqual(B.optionsBetween(catalog,standing,moving),[],
-  'Teaching connections cannot continue from the unfinished moving phase of a finite task.');
+assert.deepEqual(B.optionsBetween(catalog,standing,moving).map(edge=>edge.id),baseMotionOptions.map(edge=>edge.id),
+  'Authoring offers the same finite movement tasks, while keeping their measured completion separate.');
 const baseSelfOptions=B.optionsBetween(catalog,standing,standing,{base:true,states:initial.nodes});
 assert(baseSelfOptions.some(edge=>edge.action==='Hello'),'Compact transient gestures remain available on the displayed self-loop.');
 assert(!baseSelfOptions.some(edge=>['MOVE','NAVIGATE'].includes(edge.action)),
@@ -283,10 +283,12 @@ const tampered=B.graphFromRecord(card,catalog,{definition:moveDefinition,layout:
 assert.equal(tampered.nodes[0].x,motionGraph.nodes[0].x);
 assert.equal(tampered.edges[0].position,undefined);
 assert.equal(tampered.edges[0].sourcePort,undefined);
-assert.throws(()=>B.setTrigger(definition,items.startSources[0],{},catalog),/用户请求用于启动整个流程/,
-  'User request sources cannot silently become automatic transitions.');
-assert.throws(()=>B.setTrigger(definition,{id:'manual',manual:true},{},catalog),/自动衔接/,
-  'Legacy user request materials cannot silently become automatic transitions.');
+assert.deepEqual(B.setTrigger(definition,items.startSources[0],{},catalog).trigger,{event_id:'user.request',where:{}},
+  'The existing user request material selects an explicit manual transition.');
+assert.deepEqual(B.setTrigger(definition,{id:'manual',manual:true},{},catalog).trigger,{event_id:'user.request',where:{}},
+  'User requests never silently become automatic transitions.');
+assert(B.eventOptions(items,{includeUserRequest:true}).eventCards.some(event=>event.id==='user.request'));
+assert.equal(items.eventCards.filter(event=>event.id==='manual').length,1,'The original shelf card is retained.');
 assert.equal(B.setTrigger(definition,null,{},catalog).trigger,null,'Explicit automatic continuation clears the event trigger.');
 const saved=B.copy(plan);
 const incompatible=B.replaceStep(plan,0,group('Sit'),{},catalog);

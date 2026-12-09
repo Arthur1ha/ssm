@@ -1,25 +1,43 @@
-/* Small board annotations. Card views choose glyphs; runtime and selection
- * styling belong to the state node, never to these presentation helpers. */
-function BehaviorStateMark({view}) {
+/* Shared state identity for capability materials and every canvas. These
+ * presentation helpers never select a runtime state or grant a capability. */
+function behaviorStateView(card,field,value) {
+  return card?.state_machine?.regions?.find(region=>region.state_field===field)?.views?.[value];
+}
+
+function BehaviorStateMark({field,value,view}) {
   const poses={
     standing:'M3 8l2 2h11V8h4v6h-4v1H5v-5M7 15v5M14 15v5',
     lying:'M3 12l2 1h11v-3h4v6h-4v1H5v-4M7 17v2h4M14 17v2h5',
     sitting:'M3 12l4 1V8h9V7h4v6h-4v2H7l-2 4h6M14 15v5',
     moving:'M3 8l2 2h11V8h4v6h-4v1H5v-5M7 15l-3 5M14 15l4 4'
   };
-  let mark;
-  if(view?.type==='light_ring')mark=<Icon name="bulb" size={20} sw={1.5}/>;
-  else if(view?.type==='robot_pose' && Object.prototype.hasOwnProperty.call(poses,view.pose))
-    mark=<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" focusable="false">
-      <path d={poses[view.pose]}/>
-    </svg>;
-  else if(view?.type==='robot_pose')mark=<Icon name="robot" size={20} sw={1.5}/>;
-  else mark=<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" focusable="false">
-    <rect x="4" y="6" width="16" height="12" rx="3"/>
-  </svg>;
-  return <span className="behavior-state-mark" aria-hidden="true">{mark}</span>;
+  const life={
+    idle:<><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></>,
+    play:<><path d="M8 5h8a5 5 0 0 1 5 5v7a2 2 0 0 1-3.4 1.4L15 16H9l-2.6 2.4A2 2 0 0 1 3 17v-7a5 5 0 0 1 5-5Z"/><path d="M7 9v4m-2-2h4m7-1h.01m2 3h.01"/></>,
+    explore:<><circle cx="12" cy="12" r="8"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></>,
+    rest:<path d="M19.5 14A8 8 0 0 1 10 4.5 8 8 0 1 0 19.5 14Z"/>
+  };
+  let mark=<rect x="4" y="6" width="16" height="12" rx="3"/>,identity='generic';
+  const pose=view?.type==='robot_pose'?view.pose:field==='body_state'?value:null;
+  if(field==='life_state' && Object.prototype.hasOwnProperty.call(life,value)) {
+    mark=life[value];identity=`life-${value}`;
+  }else if(view?.type==='light_ring' || field==='ism' && ['OFF','ON','BLINKING'].includes(value)) {
+    mark=<><path d="M9 17v-2.3a6 6 0 1 1 6 0V17H9Zm0 3h6"/>
+      {value==='OFF'?<path d="m3 3 18 18"/>
+        :value==='ON'?<path d="M12 2v-1m8 4 1-1M4 5 3 4m0 8H1m22 0h-2"/>
+        :value==='BLINKING'?<><path d="m19 2-2 3h3l-2 3M3 7 1 6m2 7H1"/><path d="M11 9h2"/></>:null}
+    </>;
+    identity=['OFF','ON','BLINKING'].includes(value)?`lamp-${value.toLowerCase()}`:'lamp';
+  }else if(Object.prototype.hasOwnProperty.call(poses,pose)) {
+    mark=<path d={poses[pose]}/>;identity=`body-${pose}`;
+  }else if(view?.type==='robot_pose') {
+    mark=<><rect x="4" y="6" width="16" height="13" rx="3"/><path d="M12 3v3M8 11h.01M16 11h.01M8 15h8M1 10v5m22-5v5"/></>;
+    identity='robot';
+  }
+  return <span className="behavior-state-mark" data-state-icon={identity} aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" focusable="false">{mark}</svg>
+  </span>;
 }
 
 function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0,showEvent=true}) {
@@ -37,7 +55,8 @@ function BehaviorTransitionLabel({eventLabel,actionLabel,remainingCount=0,showEv
 function behaviorTransitionEventLabel(event,definition,catalog) {
   if(definition?.reusable)return '调用行为';
   const trigger=definition?.trigger;
-  if(!trigger)return '自动衔接';
+  if(!trigger)return '自动继续';
+  if(trigger.event_id==='user.request')return '用户请求';
   const declared=event?.id===trigger.event_id?event:(catalog?.events || []).find(item=>item.id===trigger.event_id);
   if(!declared)return '原事件已不可用';
   const where=trigger.where || {};
@@ -69,5 +88,5 @@ function behaviorTransitionActionLabel(definition,catalog,card) {
   return action?BehaviorMaterials.label(action):'能力已变化';
 }
 
-Object.assign(window,{BehaviorStateMark,BehaviorTransitionLabel,
+Object.assign(window,{behaviorStateView,BehaviorStateMark,BehaviorTransitionLabel,
   behaviorTransitionEventLabel,behaviorTransitionActionLabel});

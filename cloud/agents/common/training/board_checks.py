@@ -44,6 +44,69 @@ def test_finite_skills_have_real_moving_and_completion_declarations(board):
     assert normalize_card(card) == card
 
 
+def _movement_display_draft(board):
+    _, catalog, _, _ = board
+    move = next(edge for edge in catalog['transitions'] if edge['action'] == 'MOVE')
+    return {'name': '前进一米', 'capability_hash': catalog['hash'], 'definition': {
+        'origins': ['user_delegated'], 'graph': {'entry': 'ready', 'terminals': [],
+            'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}],
+            'transitions': [{'id': 'move', 'source': 'ready', 'target': 'ready', 'completion': 'finish',
+                'steps': [{'transition_ids': [move['id']], 'defaults': {'direction': 'forward', 'distance_m': 1}}]}]}},
+        'layout': {'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing', 'x': 0, 'y': 0},
+                             {'id': 'running', 'field': 'body_state', 'value': 'moving', 'x': 300, 'y': 0}],
+                   'edges': [{'id': 'move', 'executionTarget': 'running'}]}}
+
+
+def test_finite_movement_layout_explains_running_state_without_changing_completion(board):
+    draft = validate_draft(_movement_display_draft(board), board[0])
+    assert draft['definition']['graph']['transitions'][0]['target'] == 'ready'
+    assert draft['definition']['graph']['nodes'] == [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}]
+    assert draft['layout']['edges'][0]['executionTarget'] == 'running'
+    assert draft['layout']['nodes'][1]['value'] == 'moving'
+
+
+def test_workboard_save_retains_execution_layout_and_only_the_real_completion_route(board, monkeypatch):
+    from cloud.agents.common.training import workboards
+    monkeypatch.setattr(workboards, '_publish', lambda *_: None)
+    draft = _movement_display_draft(board)
+    session = {'actor': 'admin', 'space_id': 'main', 'session_id': 'movement-layout',
+               'expires_at': time.time() + 300}
+    saved = workboards.save({'unit_id': 'go2', 'capability_hash': draft['capability_hash'],
+        'name': draft['name'], 'expected_revision': 0, 'behavior': {
+            'name': draft['name'], 'expected_revision': 0, 'definition': draft['definition'],
+            'layout': draft['layout']}, 'entries': []}, session)
+    assert saved['executed'] is False
+    record = saved['behavior']
+    reloaded = next(row for row in store.list_records('go2', space_id='main')
+                    if row['teaching_id'] == record['teaching_id'])
+    assert reloaded['layout']['nodes'] == draft['layout']['nodes']
+    assert len(reloaded['layout']['edges']) == 1
+    assert reloaded['layout']['edges'][0]['id'] == 'move'
+    assert reloaded['layout']['edges'][0]['executionTarget'] == 'running'
+    assert reloaded['definition']['graph']['transitions'][0]['target'] == 'ready'
+    assert all(node['value'] != 'moving' for node in reloaded['definition']['graph']['nodes'])
+
+
+@pytest.mark.parametrize('change,error', [
+    ('wrong_state', 'behavior_execution_layout_state_mismatch'),
+    ('missing_state', 'invalid_behavior_execution_layout'),
+    ('unknown_edge', 'invalid_behavior_execution_layout'),
+    ('unreferenced_state', 'behavior_layout_state_mismatch'),
+])
+def test_movement_layout_cannot_invent_execution_or_hide_unconnected_states(board, change, error):
+    draft = _movement_display_draft(board)
+    if change == 'wrong_state':
+        draft['layout']['nodes'][1]['value'] = 'lying'
+    elif change == 'missing_state':
+        draft['layout']['edges'][0]['executionTarget'] = 'missing'
+    elif change == 'unknown_edge':
+        draft['layout']['edges'][0]['id'] = 'unknown'
+    else:
+        draft['layout']['edges'][0].pop('executionTarget')
+    with pytest.raises(ValueError, match=error):
+        validate_draft(draft, board[0])
+
+
 def test_gesture_self_loop_requires_execution_even_when_already_standing(board):
     _, catalog, _, make = board
     edge = next(edge for edge in catalog['transitions'] if edge['action'] == 'Hello')

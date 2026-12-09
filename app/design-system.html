@@ -61,6 +61,7 @@
         <div class="guide-actions"><button class="btn btn--accent">保存更改</button><button class="btn">取消</button><button class="btn btn--danger">移除设备</button><button class="btn" disabled>正在保存…</button></div>
         <div class="guide-form personality-editor"><label>名称<input type="text" value="来访问候" aria-label="示例名称"></label><label>说明<textarea rows="3" aria-label="示例说明">看到来访朋友时，先观察，再选择合适的问候方式。</textarea></label></div>
         <p class="guide-note">使用 Tab 查看键盘焦点。示例按钮不会保存内容或发出设备指令。</p>
+        <p class="guide-note">确认弹窗遵循 Apple HIG 的简洁原则：默认只显示一句明确标题和两个等宽、等高按钮，不重复解释按钮，不加关闭图标或独立说明区。取消在左，执行动作在右；按钮组居中、不撑满弹窗，桌面按钮约 72×32px，手机和触控设备点击高度至少 44px。仅失败时补充错误信息，保留键盘取消与焦点返回。</p>
       </div>
     </section>
 
@@ -73,7 +74,7 @@
             <div class="behavior-state is-selected" data-guide-node="selected"><strong>移动</strong></div>
             <div class="behavior-state is-flow-current is-physical" data-guide-node="running"><strong>站立</strong></div>
           </div>
-          <p class="guide-note">绿色轮廓表示当前编辑对象。“运行中”表示流程进度，实测标记只来自可信设备观察。</p>
+          <p class="guide-note">能力区、基础白板与嵌套编排使用同一套状态图标：姿态、行为状态和灯光状态各有明确图形。紧凑卡片与标准节点共用 1px 边框、8px 圆角和中性前景，通过尺寸适应操作空间，不用加粗侧边或底边区分类别。绿色轮廓表示当前编辑对象。“运行中”表示流程进度，实测标记只来自可信设备观察。</p>
         </article>
         <article class="guide-panel"><h3>决策方式</h3>
           <div class="behavior-workspace guide-decisions"><div><button class="behavior-shared-decision" data-decision-mode="fixed" aria-label="固定条件分支"></button><span>固定条件分支</span></div><div><button class="behavior-shared-decision" data-decision-mode="agent" aria-label="AI 智能选择"></button><span>AI 智能选择</span></div></div>
@@ -87,7 +88,7 @@
     <section aria-labelledby="shape-title">
       <div class="guide-section-heading"><h2 id="shape-title">形状、层级与动效</h2><p>用表面明暗、边界与留白组织内容，用阴影表达浮起关系。</p></div>
       <div class="guide-shapes"><div style="border-radius:var(--radius-sm)">6px · 标签</div><div style="border-radius:var(--radius-btn)">8px · 控件</div><div style="border-radius:var(--radius-card);box-shadow:var(--shadow-card)">12px · 卡片</div><div style="border-radius:var(--radius-dialog);box-shadow:var(--shadow-modal)">16px · 弹窗</div></div>
-      <div class="guide-panel guide-rules"><p><strong>间距：</strong>4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48px，根据内容关系选择。</p><p><strong>层级：</strong>普通内容无阴影；卡片轻阴影；菜单与 Popover 使用浮层阴影；Modal 使用弹窗阴影。</p><p><strong>动效：</strong>120ms 操作反馈 / 180ms 浮层 / 240ms 页面过渡。支持减少动态效果，停止和取消立即响应。</p><p><strong>规则来源：</strong>tokens.css 定义基础值、语义与组件角色；正式组件样式引用这些角色。新增页面复用现有控件，新增颜色必须有明确职责。</p></div>
+      <div class="guide-panel guide-rules"><p><strong>间距：</strong>4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48px，根据内容关系选择。</p><p><strong>层级：</strong>普通内容、能力卡片与白板节点无阴影；独立内容卡片可使用轻阴影；菜单与 Popover 使用浮层阴影；Modal 使用弹窗阴影。</p><p><strong>动效：</strong>120ms 操作反馈 / 180ms 浮层 / 240ms 页面过渡。支持减少动态效果，停止和取消立即响应。</p><p><strong>规则来源：</strong>tokens.css 定义基础值、语义与组件角色；正式组件样式引用这些角色。新增页面复用现有控件，新增颜色必须有明确职责。</p></div>
     </section>
   </main>
   <footer class="guide-footer">SSM Design System · PC 工作台优先 · 兼顾触屏与键盘</footer>

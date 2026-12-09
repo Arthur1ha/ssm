@@ -2,6 +2,7 @@
  * NODE_PATH must expose sucrase. Fixtures are declarations only; no browser,
  * server, model, saved teaching data or device is used.
  * Run: node scripts/check_behavior_event_editor.cjs
+ * User-request handlers only: node scripts/check_behavior_event_editor.cjs --user-requests
  */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
@@ -749,8 +750,8 @@ function decisionSelectionAndTriggerCollision() {
   assert.equal(background.props.inert,'','A decision editor isolates background controls from keyboard focus');
   assert.equal(background.props['aria-hidden'],true);
   assert.deepEqual(plain(ui.graph()),before,'Opening a decision never edits or executes the graph');
-  assert.equal(ui.all(node=>node.props['aria-label']==='流程启动来源')[0].props.children.flat(4).filter(node=>node?.props?.title).length,0,
-    'Autonomous-only behaviors do not advertise user requests as an allowed start source');
+  assert.equal(ui.all(node=>node.props['aria-label']==='流程启动来源').length,0,
+    'Behavior editors omit the fixed startup explanation');
   let focus=ui.find(node=>node.props['data-behavior-focus-decision']===key);
   ui.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'group:vision'}});ui.render();
   assert.deepEqual(plain(ui.graph()),before,'An event edit cannot silently merge two decision groups');
@@ -819,7 +820,138 @@ function editorPlacementKeepsLabelVisible() {
   console.log(`PASS: ${cases} desktop edge/tall-content placements and mobile sheets keep the source label visible.`);
 }
 
+function go2ExecutionStateAuthoring() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
+  const record={teaching_id:'motion-board',revision:1,name:'移动编排',definition:{steps:[],origins:['user_delegated','agent_autonomous'],graph:{
+    entry:'ready',terminals:['moving'],nodes:[{id:'ready',field:'body_state',value:'standing'},
+      {id:'moving',field:'body_state',value:'moving'}],transitions:[]}}};
+  const ui=workspace(fixture,{record,workboardRoot:true});
+  for(const id of ['ready','moving']){
+    ui.find(node=>node.props['data-behavior-node']===id).props.onKeyDown({target:1,currentTarget:1,key:'Enter',shiftKey:true,preventDefault(){},stopPropagation(){}});ui.render();
+  }
+  assert.equal(ui.graph().edges.length,1,'Standing to moving offers a finite Card task.');
+  const edge=ui.graph().edges[0];
+  assert.equal(edge.target,'moving');assert.equal(edge.completionTarget,'ready');
+  assert.equal(edge.completion,'finish','A finite move returning to its source does not become an automatic cycle.');
+  assert(!ui.graph().terminals.includes('moving'),'An execution state cannot become a completed-flow terminal.');
+  const focused=ui.open(edge.id),fields=ui.find(node=>node.type===ui.context.BehaviorParameterFields,focused);
+  fields.props.onChange('distance_m',1);ui.render();
+  const payload=ui.drafts.at(-1);
+  assert.equal(payload.complete,true,payload.issues.join('；'));
+  assert.deepEqual(payload.definition.graph.nodes.map(node=>node.value),['standing']);
+  assert.equal(payload.definition.graph.transitions[0].target,'ready');
+  assert.equal(payload.layout.edges[0].executionTarget,'moving');
+  const scene=ui.context.behaviorBoardSceneLayout(ui.graph(),{}, {cards:new Map(),routes:new Map()},120,56);
+  assert(scene.geometries.some(row=>row.isLink && row.sourceNode.id==='moving' && row.targetNode.id==='ready'),
+    'The canvas explains the measured return with a read-only link, without another executable action.');
+  assert(ui.all(node=>node.props['data-execution-return']===edge.id).length,'The editor explains the running and measured completion states.');
+  const restored=workspace(fixture,{record:{...record,definition:payload.definition,layout:payload.layout},workboardRoot:true});
+  assert.equal(restored.graph().edges[0].target,'moving');assert.equal(restored.graph().edges[0].completionTarget,'ready');
+  assert.equal(restored.drafts.at(-1).complete,true);
+  assert.deepEqual(plain(B.graphDefinition(restored.graph()).graph),payload.definition.graph,'Reload preserves executable topology without giving the display node execution authority.');
+  const canvas=ui.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布');
+  canvas.props.ref.current={focus(){},getBoundingClientRect:()=>({left:0,top:0})};
+  const lying=B.capabilities(fixture.card,fixture.catalog).states.find(node=>node.value==='lying');
+  canvas.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:200,
+    dataTransfer:{getData:()=>JSON.stringify({...lying,kind:'state'})},target:{closest(){return null;}}});ui.render();
+  assert(ui.graph().nodes.some(node=>node.value==='lying'),'Dragging a state onto the canvas closes the unrelated editor and places the state.');
+  assert.equal(ui.all(node=>!!node.props['data-behavior-focus-edge']).length,0);
+  assert.match(B.connectionReason(fixture.catalog,{field:'body_state',value:'moving'},{field:'body_state',value:'standing'}),/即时手动控制/);
+  assert.match(B.connectionReason(fixture.catalog,{field:'life_state',value:'idle'},{field:'life_state',value:'explore'}),/仅支持手动控制/);
+  assert.match(B.connectionReason(fixture.catalog,{field:'body_state',value:'standing'},{field:'life_state',value:'idle'}),/并行状态/);
+  assert.equal(ui.executed.length,0,'Editing and reloading never send a physical action.');
+  console.log('PASS: finite Go2 movement authoring, exact completion, safe save/reload and state drops while editing.');
+}
+
+async function userRequestTransitions() {
+  const fixture=fixtures.dog,B=require('../app/src/utils/behaviorDraft.js');
+  const step=action=>B.stepFor(fixture.catalog.transitions.find(row=>row.action===action && row.src==='standing'));
+  const definition={steps:[],origins:['user_delegated'],graph:{entry:'ready',terminals:['done'],nodes:[
+    {id:'ready',field:'body_state',value:'standing'},
+    {id:'middle',field:'body_state',value:'standing'},
+    {id:'done',field:'body_state',value:'standing'}],transitions:[
+    {id:'first',source:'ready',target:'middle',trigger:null,steps:[step('Hello')]},
+    {id:'second',source:'middle',target:'done',trigger:null,steps:[step('Dance1')]}]}};
+  const manual={event_id:'user.request',where:{}},observation={event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}};
+  const capabilities=B.capabilities(fixture.card,fixture.catalog),shelf=capabilities.eventCards.find(row=>row.id==='manual');
+  assert.equal(shelf.label,'用户请求');assert.equal(shelf.startSource,true);
+  assert(!capabilities.eventCards.some(row=>row.id==='user.request'),'The existing user-request shelf card is retained without a second card.');
+  assert.deepEqual(plain(B.setTrigger(B.definitionFor([step('Hello')]),shelf,{ignored:'not an observation'},fixture.catalog).trigger),manual,
+    'Selecting the existing manual material stores an explicit user request with no fabricated observation fields.');
+  assert.equal(B.setTrigger(B.definitionFor([step('Hello')]),null,{},fixture.catalog).trigger,null);
+  for(const workboardRoot of [false,true]) {
+    const calls=[];
+    const ui=workspace(fixture,{workboardRoot,record:{teaching_id:'manual-requests',revision:1,name:'请求转换',definition:plain(definition)},
+      onExecute:async payload=>{calls.push(plain(payload));return {training_graph_run_id:'manual-graph-1',behavior_graph_waiting:true};}});
+    for(const id of ['first','second']) {
+      const selector=ui.find(node=>node.props['aria-label']==='触发事件',ui.decision(id));
+      const option=value=>ui.find(node=>node.type==='option' && node.props.value===value,selector);
+      assert.equal(option('user.request').props.children.join(''),'用户请求');
+      assert.equal(option('').props.children.join(''),'自动继续');
+      assert(!selector.props.disabled && !option('user.request').props.disabled && !option('').props.disabled,
+        'Both entry and internal transitions offer selectable user requests and automatic continuation.');
+      selector.props.onChange({target:{value:'user.request'}});ui.render();
+      assert.deepEqual(plain(ui.graph().edges.find(row=>row.id===id).definition.trigger),manual);
+      assert.deepEqual(plain(ui.drafts.at(-1).definition.graph.transitions.find(row=>row.id===id).trigger),manual,
+        'The save payload retains user.request instead of turning the selection into an automatic edge.');
+      const manualSelector=ui.find(node=>node.props['aria-label']==='触发事件',ui.decision(id));
+      assert.equal(manualSelector.props.value,'user.request');
+      manualSelector.props.onChange({target:{value:''}});ui.render();
+      assert.equal(ui.drafts.at(-1).definition.graph.transitions.find(row=>row.id===id).trigger,null);
+      ui.find(node=>node.props['aria-label']==='触发事件',ui.decision(id)).props.onChange({target:{value:'user.request'}});ui.render();
+    }
+    assert.equal(ui.drafts.at(-1).complete,true,ui.drafts.at(-1).issues.join('；'));
+    const saveButton=ui.find(node=>node.props['aria-label']==='保存状态机');
+    assert.equal(saveButton.props.disabled,false);
+    await saveButton.props.onClick();ui.render();
+    assert.equal(ui.saved.length,1);
+    assert.deepEqual(ui.saved[0].definition.graph.transitions.map(edge=>edge.trigger),[manual,manual],
+      'The actual save callback receives both explicit user-request transitions.');
+    const execute=async id=>{
+      ui.open(id);
+      const button=ui.find(node=>node.props['data-behavior-play']===id);
+      assert.equal(button.props.disabled,false);
+      button.props.onClick({stopPropagation(){}});await Promise.resolve();await Promise.resolve();ui.render();
+    };
+    await execute('first');
+    assert.equal(calls[0].user_transition_id,'first');
+    assert.equal(calls[0].definition.graph.transitions.length,2,'A user request sends the exact whole graph with its selected transition.');
+    assert.equal(calls[0].resume_graph_run_id,undefined);
+    await execute('second');
+    assert.equal(calls[1].user_transition_id,'second');assert.equal(calls[1].resume_graph_run_id,'manual-graph-1');
+    assert.equal(calls[1].definition.graph.transitions.length,2,'Continuing uses the original graph rather than a detached action chain.');
+    ui.find(node=>node.props['aria-label']==='触发事件',ui.decision('second')).props.onChange({target:{value:observation.event_id}});ui.render();
+    assert.deepEqual(plain(ui.drafts.at(-1).definition.graph.transitions.find(row=>row.id==='second').trigger),observation);
+    await execute('second');
+    assert.equal(calls[2].user_transition_id,undefined);assert.equal(calls[2].resume_graph_run_id,undefined);
+    assert.equal(calls[2].definition.graph,undefined,'Ordinary event action tests retain the existing single-transition payload.');
+  }
+  const ui=workspace(fixture),C=ui.context.Statechart;
+  const graph={entry:'ready',terminals:['done'],nodes:plain(definition.graph.nodes),transitions:[
+    {...plain(definition.graph.transitions[0]),trigger:manual},
+    {...plain(definition.graph.transitions[1]),trigger:null},
+    {...plain(definition.graph.transitions[0]),id:'observed',trigger:observation}]};
+  const payload={name:'请求转换',board_id:null,teaching_id:null,board_revision:0,expected_revision:0,
+    definition:{steps:[],origins:['user_delegated','agent_autonomous'],graph},external_trigger:manual};
+  const base=C.baseControlSave(payload);
+  assert.deepEqual(plain(base.options.entries.map(entry=>entry.trigger)),[observation],
+    'Base-control save binds observations only; user requests and automatic continuation never become subscriptions.');
+  const source=fs.readFileSync('app/src/components/WorkboardWorkspace.jsx','utf8');
+  const start=source.indexOf('const entriesFor=payload=>{'),end=source.indexOf('const authoredEntries=',start);
+  assert(start>=0 && end>start,'The real workboard entry projection must be available for the fixture.');
+  const entriesFor=(value,entryBindings=[])=>vm.runInNewContext(source.slice(start,end)+'\nentriesFor(payload)',{
+    payload:value,B,entryBindings,entryOverrides:{},board:{name:'请求转换'},catalog:fixture.catalog,trainingSharedEventText:()=>''});
+  assert.deepEqual(plain(entriesFor(payload).map(entry=>entry.trigger)),[observation]);
+  const manualBinding={entry_node:'ready',trigger:manual,automatic_start:true,policy_id:'manual-stale',expected_revision:1,desired_status:'enabled'};
+  assert.deepEqual(plain(entriesFor({...payload,definition:{...payload.definition,graph:{...graph,transitions:[graph.transitions[0]]}},
+    external_entries:[{entry_node:'ready',trigger:manual}]},[manualBinding])),[],
+    'Saved external-entry fallback also excludes user requests from automatic subscriptions.');
+  console.log('PASS: user-request and automatic options at entries/internal transitions, unchanged shelf, exact manual execution/resume, observation tests and subscription exclusion.');
+}
+
 (async()=>{
+  if(process.argv.includes('--user-requests')){await userRequestTransitions();return;}
+  if(process.argv.includes('--go2-authoring')){go2ExecutionStateAuthoring();return;}
   editorPlacementKeepsLabelVisible();
   await baseControlTriggerLabels();
   await editableBase('dog','Hello');

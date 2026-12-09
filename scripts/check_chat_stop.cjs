@@ -34,7 +34,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     }
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
       'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','utils/responsePolicies.js','hooks/useTraining.js','hooks/useResponsePolicies.js','hooks/useWorkboards.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
-      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
+      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/ConfirmationDialog.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
     await page.evaluate(() => {

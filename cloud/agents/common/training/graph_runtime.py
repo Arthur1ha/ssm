@@ -71,7 +71,7 @@ def _fresh(event, *, now=None):
     ts, deadline = event.get('ts'), event.get('deadline')
     return (type(ts) in (int, float) and math.isfinite(ts) and ts <= now + 5
         and type(deadline) in (int, float) and math.isfinite(deadline)
-        and deadline > now and now - ts <= 5)
+        and deadline > now and now - ts <= (300 if event.get('id') == 'user.request' else 5))
 
 
 def _head(pointer, saver=None):
@@ -176,6 +176,11 @@ def _matching(state, event, snapshot, *, automatic=False, check_conditions=True)
         if edge['source'] != state['node']:
             continue
         trigger = edge.get('trigger')
+        if trigger and trigger.get('event_id') == 'user.request' and event and event.get('id') == 'user.request':
+            from cloud.agents.common.training.events import validate_user_request_context
+            validate_user_request_context(event, ExecutionContext(**state['context']), state['unit_id'])
+            if event.get('requested_transition_id') not in (None, edge['id']):
+                continue
         if automatic and trigger is not None:
             continue
         if not automatic and (trigger is None or not event or not event_matches(trigger, event)):
@@ -446,6 +451,8 @@ def active_event_intent(unit_id: str, event: dict, snapshot: dict,
     """Resolve internal ownership before global event rules, without executing."""
     if not isinstance(event, dict) or not isinstance(event.get('event_id'), str):
         return None
+    if event.get('id') == 'user.request':
+        return None  # Only the authenticated explicit-request adapter can resume these.
     event_ledger = FileEffectLedger()
     identity = _event_identity(unit_id, event['event_id'])
     consumed = event_ledger.read(*identity) if event_ledger._paths(identity)[0].exists() else None
@@ -558,7 +565,8 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             return {'event': None, 'waiting': True, 'wait_since': time.time(),
                     'result': {'result': 'waiting', 'error': 'behavior_event_expired'}}
         try:
-            parent_event = bool(state.get('composite_exit') and event is not None)
+            parent_event = bool(event is not None and (state.get('composite_exit')
+                or event.get('id') == 'user.request' and event.get('requested_transition_id')))
             available = _matching(state, event if parent_event else None, current,
                                   automatic=not parent_event, check_conditions=False)
             matches = _matching(state, event if parent_event else None, current, automatic=not parent_event)
@@ -807,7 +815,7 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             'event': None, 'entry_event_id': None, 'started': True, 'returning': False, 'waiting': False,
             'decision': None, 'result': {'result': 'ok'}}
 
-    def route_next(state):
+    async def route_next(state):
         if state.get('done'):
             return END
         if state.get('returning'):
@@ -817,6 +825,9 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         edge = next(row for row in state['prepared']['record']['definition']['graph']['transitions']
                     if row['id'] == state['transition_id'])
         return 'enter_child' if edge.get('behavior') is not None else 'transition'
+
+    async def after_stage(state):
+        return END if state.get('done') else 'route'
 
     graph = StateGraph(BehaviorState)
     graph.add_node('route', route)
@@ -828,13 +839,13 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
     graph.add_conditional_edges('route', route_next,
         {END: END, 'wait_event': 'wait_event', 'transition': 'transition',
          'enter_child': 'enter_child', 'return_child': 'return_child'})
-    graph.add_conditional_edges('enter_child', lambda state: END if state.get('done') else 'route',
+    graph.add_conditional_edges('enter_child', after_stage,
                                 {END: END, 'route': 'route'})
-    graph.add_conditional_edges('return_child', lambda state: END if state.get('done') else 'route',
+    graph.add_conditional_edges('return_child', after_stage,
                                 {END: END, 'route': 'route'})
-    graph.add_conditional_edges('wait_event', lambda state: END if state.get('done') else 'route',
+    graph.add_conditional_edges('wait_event', after_stage,
                                 {END: END, 'route': 'route'})
-    graph.add_conditional_edges('transition', lambda state: END if state.get('done') else 'route',
+    graph.add_conditional_edges('transition', after_stage,
                                 {END: END, 'route': 'route'})
     compiled = graph.compile(checkpointer=saver)
     async with saver.async_run_lock(thread_id):
@@ -867,7 +878,7 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                     _current, active_state, await current_snapshot()):
                 return {'result': 'blocked', 'error': 'behavior_graph_busy'}
             graph_def = prepared['record']['definition']['graph']
-            entry_node = graph_def['entry']
+            entry_node = prepared.get('manual_entry_node', graph_def['entry']) if prepared.get('transient') else graph_def['entry']
             if context.response_policy_id:
                 from cloud.agents.common.training import service, store
                 def admit():

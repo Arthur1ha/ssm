@@ -71,13 +71,15 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
 window.TeachingLibrarySwipeRow=TeachingLibrarySwipeRow;
 
 /* The rail exposes device definitions, complete workboards and shared behaviors. */
-function TeachingLibrary({training,policies,workboards,canEdit=false,target,responseSelection,activeView='behavior',draftName,onNavigate,onRemove,onRemoveDraft}) {
+function TeachingLibrary({training,policies,workboards,canEdit=false,target,responseSelection,activeView='behavior',draftName,boardDraftName,onNavigate,onRemove,onRemoveDraft}) {
   const [expanded,setExpanded]=React.useState(true);
   const [removing,setRemoving]=React.useState(null);
   const [removeError,setRemoveError]=React.useState('');
+  const [removeTarget,setRemoveTarget]=React.useState(null);
   const pending=React.useRef(false);
   const contentId=React.useId();
   const responseActive=activeView==='response';
+  const boardDraft=responseActive && responseSelection?.workboard && !responseSelection.board_id && !responseSelection.projection;
   const responses=(policies?.policies || []).filter(item=>item.desired_status!=='removed');
   const boards=workboards?.boards || [];
   const assigned=new Set([...boards,...(workboards?.controlBoards || [])].flatMap(board=>board.policy_ids));
@@ -93,6 +95,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     try{
       const result=entry.teaching_id?await (onRemove || training.remove)(entry):await onRemoveDraft?.(navigation);
       if(result===false)throw new Error('删除失败，请重试');
+      setRemoveTarget(null);
     }catch(error){setRemoveError(error.message || '删除失败，请重试');}
     finally{pending.current=false;setRemoving(null);}
   };
@@ -126,7 +129,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft',label=entry.name || '新的行为';
     return <TeachingLibrarySwipeRow key={key} data-teaching-library-row={key} label={label} kind="behavior"
       canEdit={canEdit} busy={!!removing} deleteProps={{'data-teaching-delete':key}}
-      onRemove={()=>removeEntry(entry,navigation)}>
+      onRemove={()=>{setRemoveError('');setRemoveTarget({entry,navigation});}}>
       <button type="button" className={'teaching-library__entry'+(selected?' is-selected':'')}
         data-teaching-library-item={draft?undefined:key} data-teaching-library-draft={draft?'true':undefined}
         aria-label={'打开行为：'+label} aria-pressed={selected} title={label} disabled={removing===key}
@@ -135,8 +138,8 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
         {entry.desired_status==='disabled' && <small>已停用</small>}</button>
     </TeachingLibrarySwipeRow>;
   };
-  const renderBoard=(board,navigation,selected,projection=false)=>{
-    const key=board.board_id || 'policy:'+navigation.policyId;
+  const renderBoard=(board,navigation,selected,projection=false,draft=false)=>{
+    const key=board.board_id || (draft?'draft':'policy:'+navigation.policyId);
     const references=boardBehaviors(board);
     const relations=references.length>0?<div className="teaching-library__relations" aria-label={board.name+'引用的行为'}>
       {references.map(record=><button type="button" key={record.teaching_id} className="teaching-library__relation"
@@ -145,8 +148,12 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     </div>:null;
     return <TeachingLibrarySwipeRow key={key} data-workboard-library-row={key} label={board.name} kind="board"
       canEdit={canEdit} busy={!!removing} deleteProps={{'data-workboard-delete':key}} relations={relations}
-      onRemove={()=>navigate({...navigation,action:'delete'})}>
+      onRemove={()=>{
+        if(draft){setRemoveError('');setRemoveTarget({entry:{name:board.name},navigation:{kind:'board',draft:true}});}
+        else navigate({...navigation,action:'delete'});
+      }}>
       <button type="button" data-workboard-library-item={key} data-workboard-policy-projection={projection?navigation.policyId:undefined}
+        data-workboard-library-draft={draft?'true':undefined}
         className={'teaching-library__entry'+(selected?' is-selected':'')}
         aria-label={'打开编排：'+board.name} aria-pressed={selected} aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
         onClick={()=>navigate(navigation)}><span>{board.name}</span></button>
@@ -169,7 +176,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
           {boards.map(board=>renderBoard(board,{kind:'board',id:board.board_id},responseActive && responseSelection?.board_id===board.board_id))}
           {projected.map(policy=>renderBoard({...policy,policy_ids:[policy.policy_id]},policyNavigation(policy.policy_id),
             responseActive && !!responseSelection?.projection && responseSelection.policy_id===policy.policy_id,true))}
-          {responseActive && responseSelection?.workboard && !responseSelection.board_id && !responseSelection.projection && <span className="teaching-library__entry is-selected">新的编排</span>}
+          {boardDraft && renderBoard({name:boardDraftName || '新的编排',policy_ids:[]},{kind:'board',resume:true},true,false,true)}
           {workboards?.error && <p className="teaching-library__error" role="alert">{workboards.error}</p>}
           {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建编排"
             onClick={()=>navigate({kind:'board',fresh:true})}>＋ 新建编排</button>}
@@ -191,8 +198,11 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
           onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}>＋ 新建行为</button>}
         </section>
       </div>
-      {removeError && <p className="teaching-library__error" role="alert">{removeError}</p>}
+      {removeError && !removeTarget && <p className="teaching-library__error" role="alert">{removeError}</p>}
     </div>
+    {canEdit && removeTarget && <ConfirmationDialog title={`删除“${removeTarget.entry.name || '新的行为'}”？`} label={removeTarget.navigation.kind==='board'?'删除编排':'删除行为'}
+      danger confirmLabel="删除" pendingLabel="正在删除…" busy={!!removing} error={removeError}
+      onCancel={()=>{setRemoveTarget(null);setRemoveError('');}} onConfirm={()=>removeEntry(removeTarget.entry,removeTarget.navigation)}/>}
   </nav>;
 }
 window.TeachingLibrary=TeachingLibrary;

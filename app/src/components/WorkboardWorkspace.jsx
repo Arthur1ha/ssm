@@ -1,6 +1,6 @@
 /* A workboard authors one statechart. Policies only start its declared phases. */
 function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,selection,canEdit=false,active=true,
-  onSaveBehavior,onExecuteBehavior,onBehaviorSelection,onBehaviorDraftChange,onDirtyChange,onBoardSaved,onBoardRemoved,
+  onSaveBehavior,onExecuteBehavior,onBehaviorSelection,onBehaviorDraftChange,onDirtyChange,onNameChange,onBoardSaved,onBoardRemoved,
   liveState={},runFacts=[],executionBusy=false,controlContext={}}) {
   const {useState,useEffect,useMemo,useRef}=React,B=BehaviorDraft,C=Statechart;
   const catalog=training.catalog || policies.catalog,records=training.records || [];
@@ -16,7 +16,8 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
   const currentBoard=selection.board_id?workboards.boards.find(item=>item.board_id===selection.board_id):null;
   const stale=!!board?.board_id && workboards.loaded && (!currentBoard || currentBoard.revision!==board.revision);
   const metadataDirty=!!board && JSON.stringify([board.name,board.policy_ids])!==JSON.stringify(initialBoard.current && [initialBoard.current.name,initialBoard.current.policy_ids]);
-  const dirty=rootDirty || childDirty || metadataDirty || entryDirty;
+  const newBoard=!!board && !board.board_id && !selection.projection;
+  const dirty=newBoard || rootDirty || childDirty || metadataDirty || entryDirty;
   const sharedRecords=records.filter(record=>!workboards.ownedBehaviorIds?.includes(record.teaching_id));
 
   useEffect(()=>{
@@ -46,6 +47,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     setChildPath([]);setPending(null);setMenu(selection.action==='delete'?'delete':null);setError('');setNotice('');setEditorNonce(value=>value+1);
   },[scope,catalog,workboards.loaded,policies.loaded,currentBoard,records]);
   useEffect(()=>{onDirtyChange?.(dirty);return()=>onDirtyChange?.(false);},[dirty,onDirtyChange]);
+  useEffect(()=>{if(board)onNameChange?.(board.name);},[board?.name,onNameChange]);
   useEffect(()=>{
     if(!notice)return;
     const timer=setTimeout(()=>setNotice(''),2000);return()=>clearTimeout(timer);
@@ -63,7 +65,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     const groups=new Map();
     for(const edge of graph.transitions){
       const external=externalEntries.find(entry=>entry.entry_node===edge.source)?.trigger;
-      const trigger=edge.trigger || external;if(!trigger || !allowed.has(edge.source))continue;
+      const trigger=edge.trigger || external;if(!trigger || trigger.event_id==='user.request' || !allowed.has(edge.source))continue;
       const key=B.decisionKey(edge.source,trigger);if(groups.has(key))continue;
       const exact=entryBindings.find(entry=>entry.entry_node===edge.source && B.decisionKey(edge.source,entry.trigger)===key);
       const sameSource=entryBindings.filter(entry=>entry.entry_node===edge.source);
@@ -74,6 +76,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
         trigger,entry_node:edge.source,desired_status:sameEvent?.desired_status || original?.desired_status || 'enabled',...entryOverrides[triggerKey]});
     }
     for(const binding of entryBindings){
+      if(binding.trigger?.event_id==='user.request')continue;
       if(!binding.automatic_start || !allowed.has(binding.entry_node) || !graph.nodes.some(node=>node.id===binding.entry_node))continue;
       const key=B.decisionKey(binding.entry_node,binding.trigger),triggerKey=B.decisionKey('',binding.trigger);
       if(!externalEntries.some(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key))continue;
@@ -132,6 +135,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     const payload=rootSnapshot.current;if(!board || workboards.busy || childDirty || stale)return;
     if(projectionIssues.length){setError(projectionIssues.join('；'));return;}
     const hasGraph=!!payload?.definition?.graph?.nodes.length;
+    if(newBoard && !hasGraph){setError('请先编排完整流程，再保存。');return;}
     if(board.behavior_id && !hasGraph){setError('已有主状态图不能保存为空；请保留完整流程，或明确删除编排。');return;}
     if(hasGraph && !payload.complete){setError(payload.issues?.join('；') || '状态图尚未完整。');return;}
     if(hasGraph){
@@ -201,20 +205,20 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
                 {canEdit && <button type="button" className="btn workspace-entry-toggle" disabled={workboards.busy || training.busy || executionBusy || stale || !!projectionIssues.length}
                   title={`${automaticStatus}；保存编排后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'恢复自动响应':'暂停自动响应'}</button>}
               </>}
-              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存编排" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || ''} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
+              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存编排" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!projectionIssues.length || newBoard && !rootDraft?.definition?.graph?.nodes.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || (newBoard && !rootDraft?.definition?.graph?.nodes.length?'请先编排完整流程，再保存。':'')} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
             </div></>,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
-          scene:childMode?context=><StatechartParentScene layout={context.layout} catalog={catalog} records={records}
+          scene:childMode?context=><StatechartParentScene layout={context.layout} card={card} catalog={catalog} records={records}
             path={[parent,...childPath.map(item=>records.find(record=>record.teaching_id===item.id))].filter(Boolean)} onBack={goBack}/>:null,
         }}/>
       {(error || notice || stale || projectionIssues.length>0) && <div className="response-canvas-feedback" role={error || stale || projectionIssues.length?'alert':'status'}>{error || (stale?'编排已有新版本，当前草稿已保留，请重新打开。':projectionIssues.join('；')) || notice}</div>}
-      {menu==='delete' && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="删除编排" onKeyDown={event=>{if(event.key==='Escape')setMenu(null);}}>
-        <section><header><strong>删除“{board.name}”？</strong><button type="button" aria-label="关闭配置" onClick={()=>setMenu(null)}>×</button></header>
-          <button type="button" className="btn btn--danger" disabled={workboards.busy || policies.busy} onClick={deleteBoard}>确认删除编排</button>
-        </section>
-      </div>}
-      {pending && <div className="statechart-dialog-layer" role="dialog" aria-modal="true" aria-label="共享行为尚未保存"><section><h3>共享行为尚未保存</h3>
-        <div className="teaching-navigation-confirm__actions"><button type="button" className="btn" onClick={()=>setPending(null)}>继续编辑</button><button type="button" className="btn" onClick={()=>perform(pending)}>放弃修改并继续</button></div></section></div>}
+      {menu==='delete' && <ConfirmationDialog title={`删除“${board.name}”？`} label="删除编排"
+        danger confirmLabel="删除"
+        pendingLabel="正在删除…" busy={workboards.busy || policies.busy} error={error}
+        onCancel={()=>setMenu(null)} onConfirm={deleteBoard}/>}
+      {pending && <ConfirmationDialog title="放弃未保存的修改？" label="共享行为尚未保存"
+        danger confirmLabel="放弃"
+        onCancel={()=>setPending(null)} onConfirm={()=>perform(pending)}/>}
     </>}
   </section>;
 }

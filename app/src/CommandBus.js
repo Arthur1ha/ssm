@@ -5,6 +5,9 @@ const commandBus = {
     const definition={steps:draft.definition.steps || [],graph:draft.definition.graph || null,
       origins:draft.definition.origins || ['user_delegated','agent_autonomous']};
     const params = {definition, capability_hash:draft.capability_hash,
+      ...(draft.layout?{layout:draft.layout}:{}),
+      ...(draft.user_transition_id?{user_transition_id:draft.user_transition_id}:{}),
+      ...(draft.resume_graph_run_id?{resume_graph_run_id:draft.resume_graph_run_id}:{}),
       ...(draft.name ? {name:draft.name} : {})};
     return this.command(unitId, 'run_behavior', params, {...options, requestId});
   },

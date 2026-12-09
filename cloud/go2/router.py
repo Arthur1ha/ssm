@@ -669,7 +669,7 @@ def _training_context(req: ChatRequest, context: ExecutionContext) -> ExecutionC
             context = replace(context,
                 behavior_draft=validate_draft(req.behavior_draft, card, actor=context.actor)
                     if req.behavior_draft is not None else None,
-                manual_behavior=prepare_manual(req.manual_behavior, card, context)
+                manual_behavior=prepare_manual(req.manual_behavior, card, context, request_id=req.task_id)
                     if req.manual_behavior is not None else None)
         except ValueError as exc:
             raise HTTPException(422, detail=str(exc)) from exc

@@ -35,7 +35,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
       'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
       'utils/responsePolicies.js','hooks/useResponsePolicies.js','hooks/useWorkboards.js',
-      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
+      'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/ConfirmationDialog.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
     await page.evaluate(() => {
@@ -58,7 +58,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       };
       window.lamp = {unit_id:'esp32_desk_led', name:'皮皮灯', _online:true, transport:{},
         state_machine:{state_field:'ism',states:['OFF','ON','BLINKING'],transitions:[],views:{}},
-        modes:[],widgets:[],skills:[],suggestions:['调成暖白色']};
+        modes:[],widgets:[],skills:[],suggestions:['调成暖白色','把灯调成适合阅读的亮度和色温','闪烁三次提醒我']};
       window.root = ReactDOM.createRoot(document.getElementById('root'));
       window.device = (online = true, key = 'device') => root.render(React.createElement(FsmDevicePage, {
         key, unitId:lamp.unit_id, device:{...lamp,_online:online}, liveState:{state:{ism:'ON',ts:Date.now()/1000}},
@@ -73,6 +73,14 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       device();
     });
     await page.waitForSelector('.chat-panel [aria-label="聊天消息"]');
+    await page.waitForSelector('.chat-messages .chat-welcome-suggestions');
+    assert.equal(await page.$('.chat-panel__footer .chat-suggestions'),null,
+      'Device starter questions belong with the greeting, not in the input footer');
+    assert.equal(await page.$eval('.chat-welcome-suggestions > p',node=>node.textContent),'你可以试试这么问：');
+    assert.equal(await page.$$('.chat-welcome-suggestions button').then(nodes=>nodes.length),3,
+      'All Card-provided starter questions remain available');
+    assert.equal(await page.$eval('.chat-welcome-suggestions',node=>node.previousElementSibling?.textContent.trim().length>0),true,
+      'Starter questions must follow the welcome speech inside the message stream');
     assert.equal(await page.$('.device-page__header .shape-face'), null, 'The device header must not duplicate the input avatar');
     assert.equal(await page.$$('.chat-input__avatar .shape-face').then(nodes => nodes.length), 1);
     let deviceInputHeight;
@@ -86,6 +94,8 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         board:document.querySelector('.device-state-workspace').getBoundingClientRect().height,
       }));
       deviceInputHeight = before.height;
+      assert.equal(await page.$eval('.chat-panel__scroll',node=>node.scrollTop),0,
+        'The initial welcome view keeps the greeting visible instead of following starter questions to the bottom');
       assert(before.bottom <= height, 'The companion input must remain visible on a short viewport');
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.focus('[aria-label="聊天消息"]');
@@ -111,9 +121,9 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$eval('.chat-messages', node => node.textContent.includes('旧回复')), false,
       'A fresh page must not restore the old sessionStorage transcript');
     // Send through the real device page and observe actual SSE projection.
-    await page.type('.chat-panel [aria-label="聊天消息"]', '调成暖白色');
-    await page.keyboard.press('Enter');
+    await page.click('.chat-welcome-suggestions button');
     await page.waitForFunction(() => sent.length === 1);
+    assert.equal(await page.$('.chat-welcome-suggestions'),null,'The first user request dismisses starter questions');
     assert.equal(await page.$eval('[aria-label="聊天消息"]', node => node.disabled), false,
       'A running goal must allow a new user request');
     await page.evaluate(() => {
