@@ -97,6 +97,7 @@ async def test_navigation_override_and_reconnection_cannot_inherit_a_manual_stre
     assert packets.call_count == count
     assert robot._manual_velocity_handle is None
     robot.move_velocity(0, 0, 0)
+    await robot.prepare_motion()
     robot.manual_velocity(.3, 0, 0, can_continue=lambda: True)
     robot._conn = object()  # A different connection must never receive old targets.
     count = packets.call_count
@@ -170,6 +171,19 @@ async def test_late_or_duplicate_movement_cannot_override_release(velocity_endpo
     assert not robot._velocity_command_active  # Even a higher old sequence stays retired.
     await router.go2_velocity(req(vx=.1, controller_id='new-gesture', sequence=1), context)
     assert robot._velocity_command_active
+
+
+async def test_new_gesture_reselects_gait_after_previous_native_stop(velocity_endpoint):
+    router, robot, packets, context, _, _ = velocity_endpoint
+    req = router.VelocityRequest
+    rpc = robot._conn.datachannel.pub_sub.publish_request_new
+    await router.go2_velocity(req(vx=.2, controller_id='first', sequence=1), context)
+    await router.go2_velocity(req(controller_id='first', sequence=2), context)
+    assert robot.motion_preparation_required
+    await router.go2_velocity(req(vx=.2, controller_id='second', sequence=1), context)
+    assert not robot.motion_preparation_required
+    assert [call.args[1]['api_id'] for call in rpc.await_args_list] == [2049]
+    assert packets.call_args.kwargs['data']['header']['identity']['api_id'] == 1008
 
 
 @pytest.mark.asyncio

@@ -87,8 +87,8 @@ async def test_entry_prepares_sport_channel_without_entering_balance_stand():
     result = await robot.send_command('EnterMoveControl')
     assert result['result'] == 'accepted'
     assert robot.runtime.data['control_mode'] == 'remote'
-    assert publish.await_count == 1
-    prepare = publish.await_args.args[1]
+    assert [call.args[1]['api_id'] for call in publish.await_args_list] == [1003, 2049]
+    prepare = publish.await_args_list[0].args[1]
     assert prepare['api_id'] == 1003
     assert type(prepare['id']) is int and prepare['id'] > 0
     assert all(call.args[0] == RTC_TOPIC['SPORT_MOD'] for call in publish.await_args_list)
@@ -209,9 +209,19 @@ async def test_admitted_move_and_navigation_share_no_reply_packets_without_move_
 @pytest.mark.asyncio
 async def test_admitted_move_has_same_deadman_when_no_navigation_refresh_follows(monkeypatch, caplog):
     from cloud.go2.connection import webrtc
+    from cloud.observability import bind_context
     robot, rpc, packets = robot_at_stand()
+    events = []
+    def capture(event, **fields):
+        if fields.get('phase') == 'velocity_watchdog':
+            # Diagnostics run only after the immediate physical stop write.
+            assert packets.call_args.kwargs['data']['header']['identity']['api_id'] == 1003
+            events.append(fields)
+    monkeypatch.setattr('cloud.observability.emit_agent_event', capture)
+    robot._conn.datachannel.channel = SimpleNamespace(bufferedAmount=1234)
     monkeypatch.setattr(webrtc, 'COMMAND_TTL_S', .02)
-    await robot.send_command('Move', {'x': .2})
+    with bind_context(agent_id='go2', session_id='watchdog-test', run_id='original-run', step_id='original-step'):
+        await robot.send_command('Move', {'x': .2})
     await asyncio.sleep(.05)
     assert [call.kwargs['data']['header']['identity']['api_id']
             for call in packets.call_args_list] == [1008, 1003]
@@ -219,6 +229,10 @@ async def test_admitted_move_has_same_deadman_when_no_navigation_refresh_follows
     assert not robot._velocity_command_active
     assert 'command_gap_s' in caplog.text and 'timer_late_s' in caplog.text
     assert 'odom_age_s' in caplog.text and 'odom_interval_s' in caplog.text
+    assert len(events) == 1 and events[0]['reason'] == 'velocity_refresh_timeout'
+    assert events[0]['run_id'] == 'original-run' and events[0]['step_id'] == 'original-step'
+    assert events[0]['diagnostics']['buffered_bytes'] == 1234
+    assert robot._last_velocity_watchdog['diagnostics'] == events[0]['diagnostics']
     rpc.assert_not_awaited()
 
 

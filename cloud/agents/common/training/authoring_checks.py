@@ -46,6 +46,48 @@ def test_one_confirmation_commits_behavior_and_exact_policy_reference_once(bundl
     assert service.get_proposal(proposal['proposal_id'], env.session)['status'] == 'confirmed'
 
 
+@pytest.mark.parametrize('origins', [None, ['user_delegated'], ['agent_autonomous']])
+def test_saved_behavior_is_callable_from_a_later_confirmed_response(bundle_env, origins):
+    env = bundle_env
+    if origins is None:
+        env.behavior['definition'].pop('origins')
+    else:
+        env.behavior['definition']['origins'] = origins
+    proposal = service.propose({**env.payload, 'policies': []}, env.session)
+    expected = ['user_delegated', 'agent_autonomous']
+    assert proposal['behaviors'][0]['after']['definition']['origins'] == expected
+    assert store.list_records(env.card['unit_id'], space_id='main') == env.records
+    saved = service.confirm(proposal['proposal_id'], 0, env.session)
+    behavior, = saved['behaviors']
+    assert behavior['definition']['origins'] == expected
+    assert saved['policies'] == []
+    env.rule['definition']['candidates'] = [{
+        'teaching_id': behavior['teaching_id'], 'revision': behavior['revision']}]
+    response = service.propose({**env.payload, 'behaviors': []}, env.session)
+    confirmed = service.confirm(response['proposal_id'], 0, env.session)
+    assert confirmed['policies'][0]['definition']['candidates'][0]['teaching_id'] == behavior['teaching_id']
+    assert confirmed['behaviors'] == []
+
+
+def test_revision_repairs_call_sources_without_rewriting_original_history(bundle_env):
+    env = bundle_env
+    original = deepcopy(env.records[0])
+    original['definition']['steps'] = deepcopy(env.behavior['definition']['steps'])
+    original['definition']['origins'] = ['user_delegated']
+    original = store.commit(original, expected_revision=1, proposal_id='manual-only-fixture')
+    env.behavior.update(operation='update', teaching_id=original['teaching_id'],
+                        expected_revision=original['revision'],
+                        definition=authoring.authored_definition(original['definition']))
+    proposal = service.propose(env.payload, env.session)
+    assert next(row for row in store.list_records(env.card['unit_id'], space_id='main')
+                if row['teaching_id'] == original['teaching_id']) == original
+    saved = service.confirm(proposal['proposal_id'], 0, env.session)
+    behavior, = saved['behaviors']
+    assert behavior['teaching_id'] == original['teaching_id']
+    assert behavior['definition']['origins'] == ['user_delegated', 'agent_autonomous']
+    assert behavior['history'][-1]['definition']['origins'] == ['user_delegated']
+
+
 def test_policy_only_bundle_reuses_existing_behaviors_without_copying(bundle_env):
     env = bundle_env
     env.payload['behaviors'] = []

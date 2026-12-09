@@ -156,6 +156,32 @@ const zero=write=>write.action==='velocity'&&!active(write);
   // Editing a native control must not leave a non-trainable transition ID in
   // the next chat's teaching selection; retain normal trainable selections.
   const workspaceSource=fs.readFileSync('app/src/components/BehaviorWorkspace.jsx','utf8');
+  const gateSource=workspaceSource.slice(workspaceSource.indexOf('  const controlExecutionFor=item=>{'),
+    workspaceSource.indexOf('  const nativeControlFor='));
+  const choice={id:transition.id,controlSpec:{params_schema:descriptor.params_schema},
+    controlTransition:transition,controlParams:{direction:'forward',speed:.3}};
+  const gateContext=vm.createContext({window:{},graph:{nodes:[{id:'standing',field:'body_state'}]},
+    card:{state_machine:{...machine,regions:[{...region,views:{standing:{label:'站立'}}}]}},
+    liveState:{body_state:'moving',body_telemetry_fresh:true,available_actions:['Move','StopMove']},
+    velocityControl:{transitionId:transition.id,phase:'running'},controlContext:{actor:'admin'},
+    busy:false,submitting:false,canEdit:true,catalog:{},navigationControl:()=>false,
+    B:{parameterIssues:()=>[]},BehaviorMaterials:{label:item=>item.action},
+    continuousVelocityParams:h.context.window.continuousVelocityParams});
+  vm.runInContext(fs.readFileSync('app/src/utils/stateMachine.js','utf8'),gateContext);
+  vm.runInContext(gateSource+'\nwindow.gate=controlExecutionFor;',gateContext);
+  const controlItem={source:'standing',alternatives:[choice],controlTransition:transition};
+  assert.equal(gateContext.window.gate(controlItem).controlIssue,'',
+    'An active velocity control offers stop; observed walking must not ask the user to stand first.');
+  assert.equal(gateContext.window.gate(controlItem).disabled,false);
+  gateContext.velocityControl.phase='idle';
+  assert.equal(gateContext.window.gate(controlItem).controlIssue,'请先切换到站立',
+    'A new movement still needs its declared entry posture.');
+  assert.equal(gateContext.window.gate(controlItem).disabled,true);
+  gateContext.velocityControl.phase='running';gateContext.liveState.body_state=null;
+  gateContext.liveState.body_telemetry_fresh=false;gateContext.controlContext.stale=true;
+  assert.equal(gateContext.window.gate(controlItem).controlIssue,'');
+  assert.equal(gateContext.window.gate(controlItem).disabled,false,
+    'Missing body feedback cannot require standing before sending stop.');
   const patchSource=workspaceSource.slice(workspaceSource.indexOf('  const patchBaseControl=(item,choice,params)=>{'),
     workspaceSource.indexOf('  const chooseBaseControl='));
   const selections=[],selectionContext=vm.createContext({window:{},B:{copy:value=>JSON.parse(JSON.stringify(value)),

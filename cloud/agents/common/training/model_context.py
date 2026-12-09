@@ -4,7 +4,7 @@ from copy import deepcopy
 
 def behavior_index(record):
     result = {key: deepcopy(record[key]) for key in (
-        'unit_id', 'teaching_id', 'revision', 'name', 'effect_text', 'desired_status',
+        'unit_id', 'space_id', 'teaching_id', 'revision', 'name', 'effect_text', 'desired_status',
         'saved', 'load_status', 'loaded_revision', 'executable', 'execution_reasons') if key in record}
     if 'origins' in (record.get('definition') or {}):
         result['origins'] = deepcopy(record['definition']['origins'])
@@ -13,7 +13,7 @@ def behavior_index(record):
 
 def policy_index(record):
     result = {key: deepcopy(record[key]) for key in (
-        'unit_id', 'policy_id', 'revision', 'name', 'desired_status', 'valid',
+        'unit_id', 'space_id', 'policy_id', 'revision', 'name', 'desired_status', 'valid',
         'validation_reasons') if key in record}
     definition = record.get('definition') or {}
     result.update({key: deepcopy(definition[key]) for key in ('trigger', 'mode') if key in definition})
@@ -46,7 +46,7 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
         ('behaviors', 'teaching_id', teaching_id, behavior_index),
         ('policies', 'policy_id', policy_id, policy_index),
         ('boards', 'board_id', board_id, lambda row: {key: deepcopy(row[key]) for key in (
-            'board_id', 'name', 'revision', 'behavior_id', 'policy_ids', 'source_transition_id', 'desired_status') if key in row}),
+            'unit_id', 'space_id', 'board_id', 'name', 'revision', 'behavior_id', 'policy_ids', 'source_transition_id', 'desired_status') if key in row}),
         ('proposals', 'proposal_id', proposal_id, None),
     ):
         rows = snapshot.get(field, [])
@@ -60,7 +60,7 @@ def training_view(snapshot, *, details=False, teaching_id=None, policy_id=None, 
             result[field] = [indexer(row) for row in page]
         else:
             result[field] = [{key: deepcopy(row[key]) for key in (
-                'proposal_id', 'status', 'confirmation_allowed', 'confirmed', 'reasons', 'summaryText') if key in row}
+                'unit_id', 'proposal_id', 'status', 'confirmation_allowed', 'confirmed', 'reasons', 'summaryText') if key in row}
                 for row in page]
     catalog = snapshot.get('catalog')
     if catalog is not None:

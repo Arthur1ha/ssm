@@ -331,6 +331,8 @@ async def lifespan(app):
     global _esp32_mqtt_client, _agent_messenger, _shared_event_loop, _shared_event_started_at
     _shared_event_loop = asyncio.get_running_loop()
     _shared_event_started_at = time.time()
+    from cloud.agents.common.training.execution_events import configure_event_sink
+    configure_event_sink(_queue_shared_events)
     broker_host = os.getenv("MQTT_BROKER_HOST", "127.0.0.1")
     broker_port = int(os.getenv("MQTT_BROKER_PORT", "1883"))
 
@@ -446,6 +448,7 @@ async def lifespan(app):
         await teaching_timers.stop()
         _shared_event_loop = None
         _shared_event_started_at = None
+        configure_event_sink(None)
         shared_tasks = tuple(_shared_event_tasks)
         for task in shared_tasks:
             task.cancel()

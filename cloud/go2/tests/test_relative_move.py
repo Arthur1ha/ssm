@@ -16,7 +16,10 @@ from cloud.go2.tools.executor import validate_params
 
 
 @pytest.fixture
-def movement(monkeypatch):
+def movement(monkeypatch, tmp_path):
+    from cloud.observability import logging_config
+    monkeypatch.setattr(logging_config, '_event_log_dir', tmp_path)
+    monkeypatch.setenv('SSM_EFFECT_LEDGER_DIR', str(tmp_path / 'effects'))
     from cloud.go2.navigation import navigator as nav_module
     from cloud.go2.tools import tools, executor
     from cloud.go2.control import ControlLease
@@ -167,6 +170,47 @@ async def test_forward_arrival_accepts_small_heading_drift_without_extra_turn(mo
     assert result['stop']['result'] == 'ok'
     assert result['distance_m'] == pytest.approx(1.5, abs=.05)
     assert not any(vy or yaw for _, vy, yaw in movement.commands)
+
+
+@pytest.mark.parametrize('direction', ['forward', 'backward', 'left', 'right'])
+@pytest.mark.parametrize('repeated', [False, True])
+async def test_distance_rechecks_original_goal_after_body_settles(movement, direction, repeated):
+    """A .2m request must not finish at .11m after the first braking settle."""
+    from cloud.go2.tools.tools import go2_move
+
+    original = movement.robot.move_velocity
+    offset = {'forward': 0., 'backward': math.pi, 'left': math.pi/2, 'right': -math.pi/2}[direction]
+    axis = movement.start['heading'] + offset
+    active, recoils = [False], []
+
+    def recoil(vx, vy, yaw, **kwargs):
+        if vx or vy:
+            active[0] = True
+        elif active[0]:
+            active[0] = False
+            if repeated or not recoils:
+                pose = movement.robot.odom
+                # Repeated failure returns to the same endpoint: correction
+                # must terminate instead of oscillating or claiming success.
+                distance = .11
+                pose['x'] = movement.start['x'] + distance * math.cos(axis)
+                pose['y'] = movement.start['y'] + distance * math.sin(axis)
+                recoils.append(True)
+        return original(vx, vy, yaw, **kwargs)
+
+    movement.robot.move_velocity = recoil
+    with use_context(movement.context):
+        result = await go2_move(direction, distance_m=.2, speed=.25)
+    assert recoils and result['stop']['result'] == 'ok'
+    if repeated:
+        assert result['result'] == 'blocked'
+        assert result['navigation']['status'] != 'succeeded'
+        assert len(recoils) == 2
+        assert '已完成相对移动' not in result['message']
+    else:
+        assert result['result'] == 'ok', result
+        assert result['distance_m'] == pytest.approx(.2, abs=.05)
+    assert movement.commands[-1] == (0, 0, 0)
 
 
 @pytest.mark.asyncio
@@ -366,26 +410,16 @@ async def test_cargo_sideways_positioning_keeps_live_obstacle_checks(movement):
 
 
 @pytest.mark.asyncio
-async def test_visual_cargo_right_turn_uses_working_angular_default(movement, monkeypatch, tmp_path):
-    """Replay a 16-degree cargo alignment with ineffective low yaw commands."""
+async def test_visual_cargo_requires_graph_alignment_before_pushing(movement, monkeypatch, tmp_path):
+    """The push adapter cannot silently replace a push with a right turn."""
     from cloud.agents.common.effects import FileEffectLedger
     from cloud.go2.navigation import cargo_push
-    from cloud.go2.navigation import target_approach
-    from cloud.go2.control import ControlLease
+    from cloud.go2.perception.visual_target import TargetUnlocalized
     from cloud.go2.tools import executor
-    from cloud.go2.tools.tools import go2_move
 
-    monkeypatch.setenv('SSM_EFFECT_LEDGER_DIR', str(tmp_path / 'effects'))
     monkeypatch.setattr(cargo_push, 'navigator', movement.nav)
-    lease = ControlLease()
-    lease.acquire(movement.context)
-    monkeypatch.setattr(target_approach, 'control_lease', lease)
-    actual_move = movement.robot.move_velocity
-
-    def gait(vx, vy, yaw, **kwargs):
-        return actual_move(vx, vy, yaw if abs(yaw) >= .35 else 0., **kwargs)
-
-    movement.robot.move_velocity = gait
+    dispatch = AsyncMock()
+    monkeypatch.setattr(executor, 'execute_tool', dispatch)
     pose = dict(movement.start)
     bearing = pose['heading'] - math.radians(16.127688)
     before = {'pose': pose, 'odom_session_id': 'map', 'frame_id': 1,
@@ -394,26 +428,12 @@ async def test_visual_cargo_right_turn_uses_working_angular_default(movement, mo
                                  'y': pose['y'] + 2.5 * math.sin(bearing),
                                  'source': 'visual_distance_estimate'}}
 
-    async def dispatch(name, params, *, context):
-        assert name == 'go2_move' and context is movement.context
-        return await go2_move(**params)
-
-    async def observe(*args, **kwargs):
-        return {**before, 'frame_id': 2, 'received_at': time.monotonic(),
-                'pose': dict(movement.robot.odom)}
-
-    monkeypatch.setattr(executor, 'execute_tool', dispatch)
-    monkeypatch.setattr(cargo_push, 'observe_cargo', observe)
     with use_context(movement.context):
-        result = await cargo_push._visual_step('盒子', None, 1.5, before,
-            movement.context, FileEffectLedger(), ('go2', 'test', 'run', 'align'))
-    assert result['result'] == 'ok' and result['progress'] == 'aligned', result
-    assert result['movement']['direction'] == 'turn_right'
-    assert abs(result['movement']['angle_deg'] - 16.127688) <= 3
-    assert result['stop']['result'] == 'ok'
-    active = [(vx, vy, yaw) for vx, vy, yaw in movement.commands if yaw]
-    assert active and all(vx == vy == 0 and -.8 <= yaw < 0 for vx, vy, yaw in active)
-    assert max(abs(yaw) for _, _, yaw in active) >= .35
+        with pytest.raises(TargetUnlocalized, match='cargo_alignment_required'):
+            await cargo_push._visual_step('盒子', None, 1.5, before,
+                movement.context, FileEffectLedger(), ('go2', 'test', 'run', 'align'))
+    dispatch.assert_not_awaited()
+    assert not movement.commands
 
 
 @pytest.mark.asyncio
@@ -435,7 +455,7 @@ async def test_short_move_keeps_requested_speed_above_ineffective_gait_input(mov
 @pytest.mark.asyncio
 @pytest.mark.parametrize('angle_deg', [-5., 5., -25., 30., -43., 43.])
 @pytest.mark.parametrize('relative', [False, True])
-async def test_turn_reaches_heading_through_native_packets(movement, angle_deg, relative):
+async def test_turn_reaches_heading_through_native_packets(movement, monkeypatch, angle_deg, relative):
     """Both turn entries must work when low angular commands have no effect."""
     import json
     from cloud.go2.move_control_checks import robot_at_stand
@@ -459,6 +479,18 @@ async def test_turn_reaches_heading_through_native_packets(movement, angle_deg, 
 
     packets.side_effect = receive
     movement.robot.move_velocity = robot.move_velocity
+    class PreparedRobot:
+        def __getattr__(self, name):
+            return getattr(movement.robot, name)
+
+        @property
+        def motion_preparation_required(self):
+            return robot.motion_preparation_required
+
+        async def prepare_motion(self):
+            await robot.prepare_motion()
+
+    monkeypatch.setattr(motion_module, 'go2', PreparedRobot())
     goal = movement.start['heading'] + math.radians(angle_deg)
     try:
         if relative:

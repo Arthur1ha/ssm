@@ -21,18 +21,22 @@ def transition_id(region, edge):
     return 'tr_' + hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()[:24]
 
 
-def catalog_for(card: dict, *, source_cards=None) -> dict:
-    # Cache only current declarations. Live state and peer sources are projected
-    # afresh and never cached as authorization or observation.
+def declaration_key(card):
     declaration = {key: card[key] for key in (
         'unit_id', 'state_machine', 'skills', 'observations') if key in card}
-    key = json.dumps(declaration, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    result = deepcopy(_declared_catalog(key))
+    return json.dumps(declaration, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+
+
+def catalog_for(card: dict, *, source_cards=None, source_partitions=None) -> dict:
+    # Cache only current declarations. Live state and peer sources are projected
+    # afresh and never cached as authorization or observation.
+    result = deepcopy(_declared_catalog(declaration_key(card)))
     state = card.get('state') or {}
     token = state.get('localization_session_id')
     if state.get('connected') is True and isinstance(token, str) and token:
         result['bindings'] = {'localization_session_id': token}
-    result['event_sources'] = event_sources_for(card, source_cards)
+    result['event_sources'] = (event_sources_for(card, source_cards) if source_partitions is None
+                              else event_sources_for(card, source_cards, source_partitions=source_partitions))
     return result
 
 
@@ -98,6 +102,12 @@ def _build_catalog(card: dict) -> dict:
         result['color_matching'] = deepcopy(COLOR_MATCHING)
     # Provider health controls runtime admission, not execution capability.
     capability = deepcopy(result)
+    # Execution lifecycle is a cloud event extension, not a change to a Card's
+    # physical execution capabilities. Validate its live source/object/phase
+    # independently; adding it must not invalidate unrelated saved behaviors.
+    capability['events'] = [event for event in capability['events'] if event['id'] != 'device.execution']
+    for edge in capability['transitions']:
+        edge['events'] = [event_id for event_id in edge['events'] if event_id != 'device.execution']
     for event in capability['events']:
         event.pop('available', None)
         event.pop('unavailable_reason', None)

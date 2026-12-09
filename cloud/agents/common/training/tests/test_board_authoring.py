@@ -32,13 +32,20 @@ def author_env(policy_env):
 
 
 @pytest.mark.parametrize('timer', [False, True])
-def test_native_board_draft_is_atomic_and_never_adds_library_resource(author_env, timer):
+@pytest.mark.parametrize('origins', [None, ['user_delegated']])
+def test_native_board_draft_is_atomic_and_never_adds_library_resource(author_env, timer, origins):
     env = author_env
     request = board_request(env, timer=timer)
+    definition = request['boards'][0]['behavior']['definition']
+    if origins is None:
+        definition.pop('origins')
+    else:
+        definition['origins'] = origins
     before = workboards.snapshot(env.card['unit_id'], env.session)
     proposal = service.propose(request, env.session)
     board = proposal['boards'][0]['after']
     root = proposal['behaviors'][0]['after']
+    assert root['definition']['origins'] == ['user_delegated', 'agent_autonomous']
     assert proposal['behaviors'][0]['board_id'] == board['board_id']
     assert root['definition']['graph']['transitions'][0]['steps']
     assert len(root['definition']['graph']['nodes']) == 1
@@ -56,6 +63,7 @@ def test_native_board_draft_is_atomic_and_never_adds_library_resource(author_env
     view = training_view(snapshot)
     assert root['teaching_id'] not in {row['teaching_id'] for row in view['behaviors']}
     assert view['boards'][0]['behavior_id'] == root['teaching_id']
+    assert (view['boards'][0]['unit_id'], view['boards'][0]['space_id']) == (env.card['unit_id'], 'main')
     assert training_view(snapshot, details=True, teaching_id=root['teaching_id'])['behaviors']
 
 

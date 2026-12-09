@@ -53,6 +53,8 @@ class BehaviorState(TypedDict, total=False):
     returning: bool
     finishing: bool
     composite_exit: str | None
+    execution_binding: dict | None
+    execution_receipt_offset: int
 
 
 def _config(thread_id):
@@ -424,6 +426,36 @@ def _state_error(node, snapshot):
     return None
 
 
+def _finite_lamp_completion(state, node, snapshot):
+    """A finite blink ends at a declared restoration state, not BLINKING.
+
+    Only a real final edge receipt and fresh observed restoration can finish
+    the Graph. This exception never selects a later transition's source state.
+    """
+    if node['field'] != 'ism' or node['value'] != 'BLINKING':
+        return False
+    graph = state['prepared']['record']['definition']['graph']
+    if not state.get('finishing') and state['node'] not in graph['terminals']:
+        return False
+    receipts = state.get('receipts') or []
+    steps = (receipts[-1].get('result') or {}).get('steps') if receipts else []
+    last = steps[-1] if steps else {}
+    count = (last.get('params') or {}).get('count', 0)
+    if last.get('action') != 'BLINK' or type(count) is not int or count <= 0:
+        return False
+    from cloud.agents.common.training.execution_events import terminal_phase
+    if terminal_phase(last.get('result') or {}) != 'ended':
+        return False
+    transitions = state['prepared']['catalog']['transitions']
+    restoration = {edge['dst'] for edge in transitions
+                   if edge['state_field'] == node['field'] and edge['src'] == node['value']
+                   and edge['trigger'] == 'BLINK_DONE' and not edge['action']}
+    invoked = next((edge for edge in transitions if edge['id'] == last.get('transition_id')), None)
+    if invoked is None or snapshot.get(node['field']) not in restoration:
+        return False
+    return invoked['src'] not in restoration or snapshot[node['field']] == invoked['src']
+
+
 def _event_owner(state, event, snapshot):
     """Find an explicitly configured handler, deepest frame first."""
     frames = state.get('frames', [])
@@ -509,7 +541,22 @@ def cancel_active_behavior(unit_id: str, *, space_id='main') -> None:
     index = FileRunIndex()
     pointer = index.active_behavior(unit_id, space_id)
     if pointer:
+        # Revoke dispatch first. A waiter may already be resuming while its
+        # last durable checkpoint still says waiting=True.
         index.clear_active_behavior(unit_id, space_id, pointer['graph_run_id'])
+        try:
+            saver = FileCheckpointSaver()
+            with saver.try_run_lock(pointer['thread_id']) as acquired:
+                if not acquired:
+                    return  # The live invocation owns its real terminal receipt.
+                state = _head(pointer, saver)
+                # Idle waits own no physical work; inspect only while holding
+                # the same run lock as resume, after revocation is visible.
+                if state and state.get('waiting') and not state.get('done'):
+                    from cloud.agents.common.training.execution_events import finish_graph_executions
+                    finish_graph_executions(state, {'result': 'cancelled', 'error': 'behavior_cancelled'})
+        except (OSError, ValueError):
+            pass  # Optional event attribution cannot prevent cancellation.
 
 
 def active_observations(unit_id: str, snapshot: dict, *, space_id='main') -> list[dict]:
@@ -530,6 +577,10 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                               observe=None, refresh_observation=None, decision_space=None):
     from cloud.agents.common.training.graph_definition import project_transition
     from cloud.agents.common.training.events import validate_trigger_event
+    from cloud.agents.common.training.execution_events import (
+        bind_execution, start_execution, finish_execution, finish_graph_executions,
+        graph_steps, invocation_id,
+    )
 
     unit_id = prepared['unit_id']
     key = sha256('\0'.join((context.space_id, unit_id, context.session_id, run_id,
@@ -553,10 +604,16 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         error = _state_error(node, current)
         if error:
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked', 'error': error}}
-        if current.get(node['field']) != node['value']:
+        if current.get(node['field']) != node['value'] and not _finite_lamp_completion(state, node, current):
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked',
                 'error': 'state_unknown' if current.get(node['field']) is None else 'source_state_unavailable'}}
+        try:
+            await invoke_blocking(start_execution, state.get('execution_binding'))
+        except ValueError as exc:
+            return {'done': True, 'waiting': False, 'result': {'result': 'blocked', 'error': str(exc)}}
         if state.get('finishing') or state['node'] in graph['terminals']:
+            await invoke_blocking(finish_execution, state.get('execution_binding'), {'result': 'ok'},
+                                 steps=graph_steps(state, state), cause=state.get('cause'))
             return {'done': not bool(state.get('frames')), 'returning': bool(state.get('frames')),
                     'finishing': False, 'waiting': False, 'result': {'result': 'ok'}}
         event = state.get('event')
@@ -688,6 +745,10 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                         'result': {'result': 'blocked', 'error': 'behavior_ancestry_invalid'}}
             if depth < len(frames):
                 parent = frames[depth]
+                for abandoned in [state, *reversed(frames[depth + 1:])]:
+                    await invoke_blocking(finish_execution, abandoned.get('execution_binding'),
+                        {'result': 'cancelled', 'error': 'behavior_parent_event'},
+                        steps=graph_steps(state, abandoned))
                 return {**parent, 'frames': frames[:depth], 'event': event,
                         'waiting': False, 'returning': False, 'decision': None,
                         'entry_event_id': None,
@@ -783,7 +844,8 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             if len(frames) >= 16 or child['teaching_id'] in [state['reference'], *[f['reference'] for f in frames]]:
                 raise ValueError('behavior_reference_cycle')
             parent_frame = {key: deepcopy(state.get(key)) for key in
-                ('prepared', 'reference', 'revision', 'node', 'visit', 'transition_id', 'cause', 'started', 'epoch')}
+                ('prepared', 'reference', 'revision', 'node', 'visit', 'transition_id', 'cause', 'started', 'epoch',
+                 'execution_binding', 'execution_receipt_offset')}
             frames.append(parent_frame)
             chain = child['definition'].get('graph') is None
             if chain:
@@ -794,10 +856,14 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             child_prepared = {**state['prepared'], 'record': child,
                 'training_ref': child['teaching_id'], 'training_revision': child['revision'],
                 'steps': [], 'transient': False, 'chain': chain}
+            binding = await invoke_blocking(bind_execution, child, context, invocation_id(run_id, frames),
+                cause=state.get('cause'), root_run_id=run_id,
+                parent_run_id=(state.get('execution_binding') or {}).get('run_id') or run_id)
             return {'frames': frames, 'prepared': child_prepared, 'reference': child['teaching_id'],
                 'revision': child['revision'], 'node': child['definition']['graph']['entry'],
                 'visit': 0, 'transition_id': None, 'event': deepcopy(state.get('event')),
                 'entry_event_id': (state.get('event') or {}).get('event_id'), 'returning': False,
+                'execution_binding': binding, 'execution_receipt_offset': len(state.get('receipts') or []),
                 'waiting': False, 'decision': None, 'result': {'result': 'executing'}}
         except ValueError as exc:
             return {'done': True, 'waiting': False,
@@ -900,11 +966,14 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
             ctx = asdict(context)
             ctx.update(manual_behavior=None, behavior_draft=None)
             occurrence = prepared.get('trigger_event') or context.trigger_event
+            binding = (await invoke_blocking(bind_execution, prepared['record'], context, run_id,
+                cause=occurrence) if not prepared.get('transient') else None)
             payload = {'run_id': run_id, 'thread_id': thread_id, 'unit_id': unit_id, 'reference': prepared['training_ref'],
                 'revision': prepared['training_revision'], 'context': ctx, 'prepared': stored,
                 'root_reference': prepared['training_ref'], 'root_revision': prepared['training_revision'],
                 'entry_node': entry_node,
                 'frames': [], 'returning': False,
+                'execution_binding': binding, 'execution_receipt_offset': 0,
                 'node': entry_node, 'visit': 0, 'started': False,
                 'event': occurrence, 'cause': occurrence, 'waiting': False, 'done': False,
                 'receipts': [], 'epoch': (await current_snapshot()).get('epoch')}
@@ -916,6 +985,7 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         # A fresh automatic event may renew execution authority, never the
         # checkpoint's original goal, actor, policy, or device connection.
         if output.get('done'):
+            await invoke_blocking(finish_graph_executions, output)
             await invoke_blocking(index.clear_active_behavior, unit_id, context.space_id, run_id)
         receipts = [dict(step, training_graph_run_id=run_id,
                          training_transition_id=item['training_transition_id'],

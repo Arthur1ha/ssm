@@ -60,6 +60,8 @@ function behaviorTransitionEventLabel(event,definition,catalog) {
   const declared=event?.id===trigger.event_id?event:(catalog?.events || []).find(item=>item.id===trigger.event_id);
   if(!declared)return '原事件已不可用';
   const where=trigger.where || {};
+  if(declared.id==='device.execution')return BehaviorDraft.executionEventLabel(
+    {...declared,sources:declared.sources || catalog?.event_sources || []},where);
   if(['vision.hand_gesture','vision.body_posture'].includes(declared.id)) {
     const field=declared.id==='vision.hand_gesture'?'gesture':'posture';
     const spec=(declared.schema || declared.params_schema)?.properties?.[field];

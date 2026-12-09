@@ -10,7 +10,7 @@ const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
 const scenarios=['--creation','--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
-scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings');
+scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings','--execution-events');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -32,6 +32,15 @@ lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring'
     'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
 print(json.dumps({key:{'card':card,'catalog':catalog_for(card)} for key,card in [('go2',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
+if(process.argv.includes('--execution-events')) {
+  const event={id:'device.execution',name:'执行过程',fields:{source_unit_id:'string',execution_kind:'string',execution_id:'string',phase:'string'}};
+  fixture.lamp.catalog.events=[...fixture.lamp.catalog.events.filter(row=>row.id!==event.id),event];
+  fixture.lamp.catalog.event_sources=[{unit_id:'go2',name:'皮皮狗',online:true,executions:[
+    {execution_kind:'behavior',execution_id:'welcome',name:'迎宾',revision:2},
+    {execution_kind:'task',execution_id:'patrol',name:'巡逻',revision:3}]},
+    {unit_id:'other_go2',name:'备用狗',online:false,executions:[
+      {execution_kind:'task',execution_id:'other-welcome',name:'门口接待',revision:1}]}];
+}
 const compile = file => transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],production:true}).code;
 const html = fs.readFileSync('app/index.html','utf8');
 
@@ -1148,6 +1157,43 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.evaluate(()=>__writes.some(row=>row.body?.action && row.body.action!=='chat')),false);
       assert.deepEqual(errors,[]);
       console.log('PASS: protected base control focus leaves chat goals unrestricted; independent behavior edits retain their exact definition and layout.');
+      return;
+    }
+    if(process.argv.includes('--execution-events')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
+      await page.waitForFunction(()=>__key==='lamp' && document.querySelector('.behavior-board')?.getAttribute('aria-busy')!=='true');
+      await page.click('[aria-label="新建行为"]');
+      await page.click('[data-capability-tab="events"]');
+      const material='.behavior-shelf [data-behavior-capability="device.execution"]';
+      await page.waitForSelector(`${material} [data-field="execution_ref"]`);
+      assert.equal(await page.$eval(`${material} .behavior-capability__label`,node=>node.textContent),'执行过程');
+      assert.equal(await page.$eval(material,node=>node.closest('.behavior-event-group').getAttribute('aria-label')),'同伴事件');
+      assert.deepEqual(await page.$$eval(`${material} select`,nodes=>nodes.map(node=>node.getAttribute('aria-label'))),['来源设备','行为／任务','阶段']);
+      assert.deepEqual(await page.$$eval(`${material} [data-field="execution_ref"] optgroup`,nodes=>nodes.map(node=>({
+        label:node.label,values:[...node.querySelectorAll('option')].map(option=>option.value)}))),[
+        {label:'行为',values:['behavior:welcome']},{label:'任务',values:['task:patrol']}]);
+      assert.deepEqual(await page.$$eval(`${material} [data-field="phase"] option`,nodes=>nodes.map(node=>node.textContent)),['开始','结束','失败','取消']);
+      for(const phase of ['started','ended','failed','cancelled']){
+        await page.select(`${material} [data-field="phase"]`,phase);
+        assert.equal(await page.$eval(`${material} [data-field="phase"]`,node=>node.value),phase);
+      }
+      await page.select(`${material} [data-field="execution_ref"]`,'task:patrol');
+      await page.select(`${material} [data-field="source_unit_id"]`,'other_go2');
+      assert.equal(await page.$eval(`${material} [data-field="execution_ref"]`,node=>node.value),'task:other-welcome');
+      assert.equal(await page.$eval(`${material} [data-field="phase"]`,node=>node.value),'cancelled');
+      await page.focus(`${material} [data-field="phase"]`);
+      await page.keyboard.press('Home');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await page.$eval(`${material} [data-field="phase"]`,node=>node.value),'ended','The native phase selector works with the keyboard.');
+      if(process.env.SCREENSHOT_DIR){fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'execution-events-desktop.png')});}
+      await page.setViewport({width:390,height:844});
+      assert.deepEqual(await page.$$eval(`${material} select`,nodes=>nodes.map(node=>node.disabled)),[false,false,false]);
+      if(process.env.SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,'execution-events-mobile.png')});
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Lifecycle condition editing never saves or dispatches a device action.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: execution event shelf, three labeled controls, behavior/task optgroups, phases, source reset, keyboard selection and mobile controls with fixture-only APIs.');
       return;
     }
     if(process.argv.includes('--peer-colors')) {

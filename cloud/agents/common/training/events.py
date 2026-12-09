@@ -6,6 +6,7 @@ projection of the same space Cards already used by shared context.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from functools import lru_cache
 import math
 
 from cloud.agents.common.training.colors import COLOR_IDS, color_category
@@ -13,10 +14,12 @@ from cloud.agents.common.training.colors import COLOR_IDS, color_category
 
 DEVICE_EVENT_IDS = frozenset({
     'device.state_changed', 'device.parameter_changed',
-    'device.action_started', 'device.action_completed', 'peer.message',
+    'device.action_started', 'device.action_completed', 'peer.message', 'device.execution',
 })
 SHARED_EVENT_IDS = DEVICE_EVENT_IDS | {'system.timer'}
 COLOR_EVENT_IDS = frozenset({'device.parameter_changed', 'device.action_started', 'device.action_completed'})
+EXECUTION_PHASES = ('started', 'ended', 'failed', 'cancelled')
+EXECUTION_KINDS = ('behavior', 'task')
 
 SHARED_EVENTS = [
     {'id': 'device.state_changed', 'name': '状态变化',
@@ -29,6 +32,18 @@ SHARED_EVENTS = [
     {'id': 'device.action_completed', 'name': '动作完成',
      'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object', 'color': 'string'}},
     {'id': 'peer.message', 'name': '收到消息', 'fields': {'source_unit_id': 'string'}},
+    {'id': 'device.execution', 'name': '执行过程',
+     'fields': {'source_unit_id': 'string', 'execution_kind': 'string',
+                'execution_id': 'string', 'phase': 'string'},
+     'parameter_labels': {'source_unit_id': '来源设备', 'execution_id': '行为／任务', 'phase': '阶段'},
+     'params_schema': {'type': 'object', 'properties': {
+         'source_unit_id': {'type': 'string', 'minLength': 1, 'title': '来源设备'},
+         'execution_kind': {'type': 'string', 'enum': list(EXECUTION_KINDS)},
+         'execution_id': {'type': 'string', 'minLength': 1, 'title': '行为／任务'},
+         'phase': {'type': 'string', 'enum': list(EXECUTION_PHASES), 'title': '阶段',
+                   'x-enum-labels': {'started': '开始', 'ended': '结束', 'failed': '失败', 'cancelled': '取消'}}},
+         'required': ['source_unit_id', 'execution_kind', 'execution_id', 'phase'],
+         'additionalProperties': False}},
 ]
 
 _cause = ContextVar('ssm_training_event_cause', default=None)
@@ -115,9 +130,74 @@ def training_event_scope(event, *, unit_id=None, action=None, params=None):
         _cause.reset(token)
 
 
-def event_sources_for(target, cards=None):
+def _execution_subjects(data, *, capability_hash=None):
+    records = data.get('records') or {}
+    boards = data.get('workboards') or {}
+    owned = {row['behavior_id'] for row in boards.values() if row.get('behavior_id')}
+
+    def enabled(record):
+        return bool(record and record.get('desired_status') == 'enabled'
+                    and record.get('definition', {}).get('reusable') is True
+                    and (capability_hash is None or record.get('capability_hash') == capability_hash))
+
+    result = [{'unit_id': row['unit_id'], 'space_id': row['space_id'],
+               'execution_kind': 'behavior', 'execution_id': row['teaching_id'],
+               'name': row['name'], 'revision': row['revision'],
+               'teaching_id': row['teaching_id'], 'teaching_revision': row['revision']}
+              for row in records.values() if row['teaching_id'] not in owned and enabled(row)]
+    for board in boards.values():
+        record = records.get(board.get('behavior_id'))
+        if (board.get('desired_status') != 'enabled' or board.get('source_transition_id')
+                or not enabled(record) or not record['definition'].get('graph')):
+            continue
+        result.append({'unit_id': board['unit_id'], 'space_id': board['space_id'],
+                       'execution_kind': 'task', 'execution_id': board['board_id'],
+                       'name': board['name'], 'revision': board['revision'],
+                       'teaching_id': record['teaching_id'], 'teaching_revision': record['revision']})
+    return sorted(result, key=lambda row: (row['execution_kind'], row['execution_id']))
+
+
+@lru_cache(maxsize=32)
+def _execution_subjects_version(path_name, unit_id, space_id, signature, capability_hash):
+    from cloud.agents.common.training.store import read_partition_snapshot
+    return _execution_subjects(read_partition_snapshot(unit_id, space_id=space_id),
+                               capability_hash=capability_hash)
+
+
+def execution_subjects_for(unit_id, *, space_id='main', data=None, capability_hash=None):
+    """Project committed user objects without nesting cross-device locks.
+
+    Exact file identities bound the small projection cache; each call checks
+    the current signature, so rename, disable, removal and replacement are
+    visible immediately. Nothing is written and absence never revives an old
+    object. ``data`` supplies an already-owned partition snapshot or fixture.
+    """
+    if data is not None:
+        if data.get('unit_id') != unit_id or data.get('space_id') != space_id:
+            raise ValueError('execution_source_partition_mismatch')
+        return _execution_subjects(data, capability_hash=capability_hash)
+    from cloud.agents.common.training.store import _path, StorageError
+    try:
+        path = _path(unit_id, space_id)
+        status = path.stat()
+        signature = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+        return deepcopy(_execution_subjects_version(str(path.resolve()), unit_id, space_id,
+                                                    signature, capability_hash))
+    except (OSError, StorageError):
+        return []
+
+
+def resolve_execution_subject(record, *, space_id='main', data=None):
+    """Bind a validated execution's exact version before retaining its events."""
+    return next((row for row in execution_subjects_for(record['unit_id'], space_id=space_id, data=data)
+                 if row['teaching_id'] == record['teaching_id']
+                 and row['teaching_revision'] == record['revision']), None)
+
+
+def event_sources_for(target, cards=None, *, source_partitions=None):
     """Project source declarations; online state and names never affect hashes."""
-    if cards is None:
+    live_sources = cards is None
+    if live_sources:
         from cloud.cards.registry import get_registry
         from cloud.space.registry import get_space_cards, get_space_registry
         registered = get_registry().get_all_cards()
@@ -168,9 +248,17 @@ def event_sources_for(target, cards=None):
                 actions[action] = {'action': action, 'label': edge.get('label', action),
                                    'params_schema': schema,
                                    'events': ['device.action_started', 'device.action_completed']}
+        executions = []
+        if live_sources or source_partitions is not None:
+            from cloud.agents.common.training.catalog import _declared_catalog, declaration_key
+            source_hash = _declared_catalog(declaration_key(card))['hash']
+            supplied = ((source_partitions or {}).get(card['unit_id'], {
+                'unit_id': card['unit_id'], 'space_id': 'main', 'records': {}, 'workboards': {}})
+                if source_partitions is not None else None)
+            executions = execution_subjects_for(card['unit_id'], capability_hash=source_hash, data=supplied)
         sources.append({'unit_id': card['unit_id'], 'name': card.get('name') or card['unit_id'],
                         'online': card.get('online') is True, 'state_fields': state_fields,
-                        'parameters': parameters, 'actions': list(actions.values())})
+                        'parameters': parameters, 'actions': list(actions.values()), 'executions': executions})
     return sources
 
 
@@ -188,7 +276,16 @@ def validate_shared_trigger(trigger, catalog):
                    if item['unit_id'] == where.get('source_unit_id')), None)
     if source is None:
         raise ValueError('unknown_event_source')
-    if event_id == 'device.state_changed':
+    if event_id == 'device.execution':
+        if (set(where) != {'source_unit_id', 'execution_kind', 'execution_id', 'phase'}
+                or where.get('phase') not in EXECUTION_PHASES
+                or where.get('execution_kind') not in EXECUTION_KINDS):
+            raise ValueError('invalid_source_execution_condition')
+        if not any(row.get('execution_kind') == where['execution_kind']
+                   and row.get('execution_id') == where['execution_id']
+                   for row in source.get('executions', [])):
+            raise ValueError('unknown_source_execution')
+    elif event_id == 'device.state_changed':
         field = source['state_fields'].get(where.get('state_field'))
         if field is None or where.get('value') not in field['enum']:
             raise ValueError('unknown_source_state')
@@ -237,6 +334,8 @@ def event_matches(trigger, event):
     if trigger.get('event_id') != event.get('id'):
         return False
     values = event.get('values') or {}
+    if not isinstance(values, dict):
+        return False
     for key, value in (trigger.get('where') or {}).items():
         actual = event.get('source_unit_id') if key == 'source_unit_id' else values.get(key)
         if key == 'color' and event['id'] in COLOR_EVENT_IDS:
@@ -271,6 +370,23 @@ def validate_trigger_event(trigger, event, catalog, *, now, require_fresh=True, 
         raise ValueError('missing_trigger_event')
     if not event_matches(trigger, event):
         raise ValueError('trigger_event_mismatch')
+    if event.get('id') == 'device.execution' and event.get('simulation') is not True:
+        values = event.get('values') or {}
+        source = next(row for row in catalog['event_sources']
+                      if row['unit_id'] == event.get('source_unit_id'))
+        subject = next(row for row in source.get('executions', [])
+                       if row['execution_kind'] == values.get('execution_kind')
+                       and row['execution_id'] == values.get('execution_id'))
+        if (type(values.get('revision')) is not int or values['revision'] < 1
+                or type(values.get('teaching_revision')) is not int or values['teaching_revision'] < 1
+                or not isinstance(values.get('teaching_id'), str) or not values['teaching_id']
+                or subject.get('teaching_id') != values['teaching_id']
+                or any(not isinstance(values.get(key), str) or not values[key]
+                       for key in ('run_id', 'root_run_id'))
+                or ('parent_run_id' in values and (not isinstance(values['parent_run_id'], str)
+                                                   or not values['parent_run_id']))
+                or event.get('source_request_id') != values['run_id']):
+            raise ValueError('invalid_execution_event_evidence')
     if require_fresh:
         ts, deadline = event.get('ts'), event.get('deadline')
         if (type(ts) not in (int, float) or not math.isfinite(ts) or ts > now + 5

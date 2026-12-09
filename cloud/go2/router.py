@@ -631,6 +631,12 @@ async def go2_velocity(req: VelocityRequest, context: ExecutionContext = Depends
                     and get_goal_registry().is_current(controller.goal_revision)
                     and context.expires_at > time.time())
         try:
+            if any((req.vx, req.vy, req.vyaw)) and getattr(go2, 'motion_preparation_required', False):
+                await go2.prepare_motion()
+                # Gait selection yields; the old gesture may have been revoked.
+                validate_execution_context(context)
+                if not can_continue():
+                    raise ValueError('control_lease_lost')
             result = go2.manual_velocity(req.vx, req.vy, req.vyaw, can_continue=can_continue)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -99,7 +99,7 @@ disabledCard.props.onKeyDown({target:1,currentTarget:1,key:'Enter',preventDefaul
 assert.equal(chosen,0,'A read-only material cannot change a teaching through pointer or keyboard gestures.');
 vm.runInContext(transform(fs.readFileSync('app/src/components/BehaviorBoardVisuals.jsx','utf8'),
   {transforms:['jsx'],production:true}).code,context);
-assert.equal(context.window.behaviorTransitionEventLabel(null,{trigger:null},{}),'自动衔接',
+assert.equal(context.window.behaviorTransitionEventLabel(null,{trigger:null},{}),'自动继续',
   'An internal transition without an event is automatic, never an implicit user request.');
 const gestureEvent={id:'vision.hand_gesture',kind:'event',schema:{type:'object',required:['gesture'],properties:{
   gesture:{type:'string',enum:['Closed_Fist','Thumb_Up'],'x-enum-labels':{Closed_Fist:'握拳',Thumb_Up:'点赞'}}}},

@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from cloud.agents.common.training import store
 from cloud.agents.common.training.catalog import catalog_for
-from cloud.agents.common.training.models import Definition, Record, TeachingProposalRequest
+from cloud.agents.common.training.models import (
+    CALLABLE_BEHAVIOR_ORIGINS, Definition, Record, TeachingProposalRequest,
+)
 from cloud.agents.common.training.responses import service as responses
 from cloud.agents.common.training.responses.models import ResponsePolicy
 from cloud.agents.common.training.responses.validation import (
@@ -26,7 +28,8 @@ def behavior_definition(value, catalog):
     """Derive internal execution properties from a pure authored definition."""
     from cloud.agents.common.training.models import AuthorBehaviorDefinition
     authored = AuthorBehaviorDefinition.model_validate(value).model_dump()
-    definition = Definition.model_validate({**authored, 'reusable': True}).model_dump()
+    definition = Definition.model_validate({**authored, 'reusable': True,
+        'origins': list(CALLABLE_BEHAVIOR_ORIGINS)}).model_dump()
     from cloud.agents.common.training.policy import validate_definition
     try:
         return validate_definition(definition, catalog)

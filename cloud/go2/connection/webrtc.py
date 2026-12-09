@@ -45,6 +45,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         self._velocity_request_id = uuid.uuid4().int & 0x7fffffff
         self._action_deadline = None
         self._velocity_timer = None
+        self._last_velocity_watchdog = None
         self._init_manual_velocity()
         self._move_control_active = False
         self._velocity_command_active = False
@@ -62,6 +63,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         self._native_motion_connection = None
         self._native_motion_mode = None
         self._motion_observation_enabled = False
+        self._last_velocity_watchdog = None
         self._velocity_command_active = False
         if self._status_task is not None:
             self._status_task.cancel()
@@ -664,6 +666,9 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         options = {"api_id": spec.api_id, "id": wire_id}
         if params:
             options["parameter"] = params
+        # Native StopMove resets MCF to FreeWalk; other body commands can
+        # select another module too. An old gait ACK cannot survive dispatch.
+        self._classic_walk_connection = None
         try:
             # Physical completion may arrive before (or without) the RPC ACK.
             # Do not hold the caller/command lock until the ACK timeout then.
@@ -794,6 +799,11 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             self._validate_motion('Move', params)
             await self._ensure_classic_walk()
             self._validate_motion('Move', params)
+
+    @property
+    def motion_preparation_required(self):
+        return (self._native_motion_mode == 'mcf'
+                and self._classic_walk_connection is not self._conn)
 
     async def _ensure_classic_walk(self) -> None:
         """Select once when the observed body is ready, shared by all Move users."""
@@ -932,6 +942,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         )
         if self._command_lock.locked() and any((vx, vy, vyaw)):
             raise CommandBlocked("command_in_flight")
+        if active and self.motion_preparation_required:
+            raise CommandBlocked('gait_preparation_required')
         sent = self._write_velocity(vx, vy, vyaw, source=source, deadman_s=deadman_s)
         return {"result": "accepted", "confirmation": "transport" if sent else "local",
                 "body_state": target, **({"stop_sent": sent} if not active else {})}
@@ -962,6 +974,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         if not manual_tick:
             self._cancel_manual_velocity()
         if send:
+            if not active:
+                self._classic_walk_connection = None
             self._publish_velocity(vx, vy, vyaw, source=source)
             self._finish_pending("cancelled", "velocity_override")
         self._motion_epoch += 1
@@ -1048,11 +1062,23 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                 'odom_interval_s': self._odom_interval_s,
                 'body_feedback_age_s': round(now - state_at, 4) if state_at is not None else None,
                 'source': packet.get('source'),
+                'buffered_bytes': getattr(getattr(getattr(self._conn, 'datachannel', None),
+                                                'channel', None), 'bufferedAmount', None),
             }
         except (AttributeError, KeyError, TypeError, ValueError):
             diagnostics = {'reason': 'timing_diagnostics_unavailable'}
+        self._last_velocity_watchdog = {'at': now, 'diagnostics': diagnostics}
         logger.warning('[Go2/Motion] velocity input watchdog expired; sending StopMove diagnostics=%s',
                        diagnostics)
+        # Preserve the cause in the original task trace. A subsequent unknown
+        # posture is a consequence of StopMove, not the source of the gap.
+        try:
+            from cloud.observability import emit_agent_event
+            identity = {key: packet[key] for key in ('run_id', 'step_id', 'task_id') if key in packet}
+            emit_agent_event('navigation.progress', phase='velocity_watchdog',
+                reason='velocity_refresh_timeout', diagnostics=diagnostics, **identity)
+        except Exception:
+            logger.debug('velocity watchdog event unavailable', exc_info=True)
 
     async def balance_stand(self) -> None:
         return await self.send_command("BalanceStand")

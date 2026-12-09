@@ -1533,14 +1533,19 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const sourceNode=graph.nodes.find(node=>node.id===item.source);
     const region=card?.state_machine?.regions?.find(region=>region.state_field===sourceNode?.field);
     const immediate=selected.controlTransition.safety || stateActionStopsMotion(region,selected.controlTransition);
-    const reason=typeof stateActionReason==='function' && region?stateActionReason(card.state_machine,region,selected.controlTransition,liveState || {},
+    // Once started, this button sends the Card's stop action. Its entry pose
+    // is no longer the standing source of the movement-start transition.
+    const gateTransition=velocityActive?region?.transitions?.find(transition=>transition.action===native.stop_action)
+      || selected.controlTransition:selected.controlTransition;
+    const reason=typeof stateActionReason==='function' && region?stateActionReason(card.state_machine,region,gateTransition,liveState || {},
       {offline:!!controlContext.offline,stale:!!controlContext.stale,busy:busy || submitting,actor:controlContext.actor || (canEdit?'admin':'visitor')}):'';
     const parameterIssues=B.parameterIssues(spec?.params_schema || {},params,spec?.selector_params || {});
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}
     const coordinateIssue=params.target_type==='coordinate' && params.localization_session_id
       && params.localization_session_id!==catalog?.bindings?.localization_session_id?'定位地图已变化，请重新设置坐标。':'';
-    const controlIssue=(item.sources && !currentChoice?'等待设备同步当前状态。':'') || reason || coordinateIssue || parameterIssues[0] || velocityIssue || '';
+    const controlIssue=velocityActive?reason:(item.sources && !currentChoice?'等待设备同步当前状态。':'')
+      || reason || coordinateIssue || parameterIssues[0] || velocityIssue || '';
     const disabled=native?velocityActive?velocityPhase==='stopping':!!controlIssue || !velocityControl || busy || submitting
       :!!controlIssue || !onControl || (!immediate && (busy || submitting));
     return {selected,spec,definition,params,native,velocityPhase,velocityActive,navigation,isNavigation,actionOptions,controlIssue,immediate,disabled};

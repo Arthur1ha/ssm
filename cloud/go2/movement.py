@@ -205,6 +205,10 @@ class MotionController:
         task = asyncio.current_task()
         self._begin("相对移动", context.session_id, task)
         receipt = await self.run_goal("相对移动", loc)
+        # EnterMoveControl and the admitted Move may advance the same user's
+        # lease. Cleanup belongs to that admitted generation, not the lease
+        # captured before those internal dispatches. Never reacquire here.
+        lease = (loc.get('_move_control') or {}).get('lease') or lease
         owner = control_lease.snapshot()
         if (owner is None or (owner.owner_session_id, owner.generation) != (context.session_id, lease.generation)
                 or getattr(go2, "_odom_session_id", None) != session):
@@ -274,8 +278,12 @@ class MotionController:
         def stop_motion(reason):
             # Safety stops bypass smoothing; the next move ramps from rest.
             if velocity_profile.sent_at is not None:
+                watchdog = getattr(go2, '_last_velocity_watchdog', None)
+                timed_out = bool(watchdog and watchdog['at'] >= velocity_profile.sent_at)
                 emit_agent_event('navigation.progress', task_id=task_id,
-                                 phase='motion_paused', reason=reason,
+                                 phase='motion_paused',
+                                 reason='velocity_refresh_timeout' if timed_out else reason,
+                                 **({'diagnostics': watchdog['diagnostics']} if timed_out else {}),
                                  last_command=dict(zip(('vx', 'vy', 'yaw'), velocity_profile.velocity)))
             velocity_profile.reset()
             if owns_run_lease():
@@ -342,6 +350,7 @@ class MotionController:
             turning_to_heading = True  # Align once before the first translation.
             aligning_at_goal = False
             settled_heading_error = math.inf
+            settled_distance_error = math.inf
             translation_heading = None
             translation_axis = None
             iteration_started = time.monotonic()
@@ -381,13 +390,16 @@ class MotionController:
                         return {'reason': 'localization_unavailable'}
                     return None
                 last_control_stamp, motion_gap_since = stamp, None
-                if not loc.get('relative_motion') and not motion_started:
-                    # Coordinate navigation streams Move directly, so it must
-                    # prepare this connection's gait before the first packet.
+                if ((not loc.get('relative_motion') and not motion_started)
+                        or motion_started and getattr(go2, 'motion_preparation_required', False)):
+                    # Native stops reset MCF's gait even within one task.
+                    # Reprepare after a pause without replaying task admission.
                     prepare = getattr(go2, 'prepare_motion', None)
                     if callable(prepare):
                         await prepare()
                         motion_started = True
+                        velocity_profile.reset()
+                        progress.reset()
                         # Preparation yields. Recompute the pose, route and
                         # lease on the next iteration before sending speed.
                         return None
@@ -804,6 +816,30 @@ class MotionController:
                                 '停稳后转角纠偏未收敛，已停止', task_id,
                                 diagnostics={**self.last_stop_diagnostics,
                                     'heading_error_rad': turn.remaining})
+                    if relative_translation and stopped:
+                        # Stop confirmation at the current body position is
+                        # not proof of the original requested distance. Native
+                        # braking/settling can move the odom pose back outside
+                        # the band that triggered braking. Correct only from
+                        # confirmed rest, under this same goal and deadline.
+                        pose = self.last_trusted_pose
+                        remaining = ((loc['x'] - pose['x']) * math.cos(loc['motion_axis'])
+                                     + (loc['y'] - pose['y']) * math.sin(loc['motion_axis']))
+                        if abs(remaining) > arrival_tolerance:
+                            if (remaining > 0 and
+                                    remaining < settled_distance_error - 1e-6):
+                                settled_distance_error = remaining
+                                progress.reset()
+                                emit_agent_event('navigation.progress', task_id=task_id,
+                                    phase='arrival_distance_correction',
+                                    remaining_distance_m=remaining,
+                                    stop=dict(self.last_stop_diagnostics))
+                                await next_control_tick()
+                                continue
+                            return self._finish('failed', 'distance_not_reached',
+                                '停稳后实际距离仍超出容差，已停止', task_id,
+                                diagnostics={**self.last_stop_diagnostics,
+                                             'remaining_distance_m': remaining})
                     if stopped:
                         suffix = "停靠点" if goal[2] else f"「{name}」"
                         message = ('已完成相对转向并确认停稳' if loc.get('_turn_progress') is not None

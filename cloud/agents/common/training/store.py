@@ -35,8 +35,8 @@ def _path(unit_id, space_id):
 
 @lru_cache(maxsize=8)
 def _validated_version(path_name, unit_id, space_id, signature):
-    # Called under the partition lock. The exact stat identity changes on
-    # atomic replace and on in-place edits, so this never grants a stale rule.
+    # Writers replace complete files under the partition lock. The exact stat
+    # identity also bounds read-only cross-device declaration snapshots.
     path = Path(path_name)
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
@@ -107,6 +107,18 @@ def partition_lock(unit_id: str, *, space_id: str, write: bool = False):
 def list_records(unit_id: str, *, space_id: str) -> list[dict]:
     with partition_lock(unit_id, space_id=space_id) as data:
         return deepcopy(list(data['records'].values()))
+
+
+def read_partition_snapshot(unit_id: str, *, space_id: str) -> dict:
+    """Read one committed atomic file without acquiring another device's lock.
+
+    Cross-device event declarations may be projected while a caller already
+    holds its own partition lock. Writers replace complete validated files;
+    this snapshot grants neither a write transaction nor dispatch authority.
+    A later event admission always rebuilds the current source projection.
+    Missing files remain empty and no directories or lock files are created.
+    """
+    return _read(_path(unit_id, space_id), unit_id, space_id)
 
 
 def commit_locked(data: dict, record: dict, *, expected_revision: int, proposal_id: str) -> dict:

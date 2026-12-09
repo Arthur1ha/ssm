@@ -79,6 +79,27 @@ class FileCheckpointSaver(BaseCheckpointSaver):
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    @contextmanager
+    def try_run_lock(self, thread_id: str):
+        """Try the whole-run lock once, yielding False for an active Graph.
+
+        Optional inspection/cancellation facts must never wait synchronously
+        for a physical invocation holding this lock on the event loop.
+        """
+        fd = os.open(self._run_lock_path(thread_id), os.O_CREAT | os.O_RDWR, 0o600)
+        acquired = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                pass
+            yield acquired
+        finally:
+            if acquired:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
     @asynccontextmanager
     async def async_run_lock(self, thread_id: str, *, goal_revision: int = 0):
         """Nonblocking event-loop variant for ``async with`` graph runs."""

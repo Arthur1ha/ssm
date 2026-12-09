@@ -28,6 +28,7 @@ class TeachingState(TypedDict, total=False):
     result: dict
     stopped: bool
     pending: dict
+    execution_binding: dict | None
 
 
 async def _call(callback, *args):
@@ -74,6 +75,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     from cloud.agents.common.training.events import (
         effective_action_params, event_cause, repeated_event_effect, training_event_scope,
     )
+    from cloud.agents.common.training.execution_events import bind_execution, start_execution, finish_execution
 
     unit_id = prepared['unit_id']
     reference = prepared['training_ref']
@@ -191,6 +193,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                 block = await _call(before_step, resolved, trusted)
                 if block:
                     return await stop(block)
+            if not execution.training_graph_run_id:
+                await invoke_blocking(start_execution, state.get('execution_binding'))
             request_id = 'teaching_' + key + '_' + str(index)
             if resolved.get('skip'):
                 result = {'result': 'ok', 'skipped': True,
@@ -283,9 +287,16 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     'training_ref': reference, 'training_revision': revision,
                     'training_run_id': run_id, 'replayed': True,
                     **({'last_step_result': observed} if observed is not None else {})}
+        binding = (await invoke_blocking(bind_execution, prepared['record'], context, run_id,
+                    cause=occurrence) if not prior and not execution.training_graph_run_id
+                   and not prepared.get('transient') else None)
         output = await compiled.ainvoke(None if prior else
-                                        {'index': 0, 'receipts': [], 'stopped': False},
+                                        {'index': 0, 'receipts': [], 'stopped': False,
+                                         'execution_binding': binding},
                                         config, durability='sync')
+    if not execution.training_graph_run_id:
+        await invoke_blocking(finish_execution, output.get('execution_binding'), output['result'],
+                             steps=output.get('receipts') or [])
     return {**output['result'], 'steps': output.get('receipts') or [],
             'step_count': len(output.get('receipts') or []),
             'total_steps': len(definition['steps']),

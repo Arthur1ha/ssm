@@ -1,7 +1,8 @@
-"""Small, factual step details for the browser's progress display."""
+"""Shared factual step projections for role context and browser progress."""
 
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -120,6 +121,35 @@ def public_training_query(value: object) -> dict:
             result[key] = value[key]
     if type(value.get('has_more')) is bool:
         result['has_more'] = value['has_more']
+    return result
+
+
+def training_query_conclusions(view: dict) -> dict:
+    """Retain scoped configuration findings, not execution authorization."""
+    result = {key: deepcopy(view[key]) for key in ('unit_id', 'space_id', 'cursor', 'context_page')
+              if key in view}
+    result['found'] = []
+    fields = ('name', 'revision', 'desired_status', 'status', 'executable', 'execution_reasons',
+              'valid', 'validation_reasons', 'origins', 'effect_text', 'available')
+    catalog = view.get('catalog') or {}
+    for group, identity in (('behaviors', 'teaching_id'), ('boards', 'board_id'),
+                            ('policies', 'policy_id'), ('proposals', 'proposal_id'),
+                            ('transitions', 'id'), ('events', 'id')):
+        source = catalog if group in {'transitions', 'events'} else view
+        for record in source.get(group, []):
+            row = {key: deepcopy(record[key]) for key in (identity, *fields) if key in record}
+            row.update(kind=group, unit_id=record.get('unit_id', view.get('unit_id')),
+                       space_id=record.get('space_id', view.get('space_id')))
+            if 'origins' in (record.get('definition') or {}):
+                row['origins'] = deepcopy(record['definition']['origins'])
+            result['found'].append(row)
+    # Source executions belong to the source device, not the query's target.
+    result['event_sources'] = [
+        {'unit_id': source['unit_id'], 'executions': [
+            {**deepcopy(row), 'unit_id': source['unit_id'],
+             'space_id': row.get('space_id', view.get('space_id'))}
+            for row in source.get('executions', [])]}
+        for source in catalog.get('event_sources', [])]
     return result
 
 

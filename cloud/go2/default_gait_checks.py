@@ -62,7 +62,7 @@ async def test_navigation_rechecks_session_after_gait_preparation(movement):
 
 
 @pytest.mark.asyncio
-async def test_tasks_and_joystick_select_classic_once_per_connection():
+async def test_tasks_and_joystick_reselect_classic_after_native_stop():
     robot, rpc, packets = robot_at_stand()
     robot._classic_walk_connection = None
     await robot.send_command('EnterMoveControl')
@@ -72,9 +72,11 @@ async def test_tasks_and_joystick_select_classic_once_per_connection():
     try:
         robot.manual_velocity(.2, .1, .3, can_continue=lambda: True)
         await asyncio.sleep(.04)
-        robot.move_velocity(0, 0, 0)
-        await robot.send_command('Move', {'x': .2})
         assert sum(c.args[1]['api_id'] == 2049 for c in rpc.await_args_list) == 1
+        robot.move_velocity(0, 0, 0)
+        assert robot.motion_preparation_required
+        await robot.send_command('Move', {'x': .2})
+        assert sum(c.args[1]['api_id'] == 2049 for c in rpc.await_args_list) == 2
         robot.move_velocity(0, 0, 0)
         replacement, replacement_rpc, _ = robot_at_stand()
         robot._conn = replacement._conn
@@ -82,6 +84,79 @@ async def test_tasks_and_joystick_select_classic_once_per_connection():
         assert [c.args[1]['api_id'] for c in replacement_rpc.await_args_list] == [1003, 2049]
     finally:
         robot.move_velocity(0, 0, 0)
+
+
+@pytest.mark.parametrize('stop_kind', ['velocity', 'rpc', 'watchdog'])
+async def test_stop_retires_gait_ack_and_failed_reselection_never_moves(stop_kind):
+    robot, rpc, packets = robot_at_stand()
+    await robot.send_command('Move', {'x': .2})
+    if stop_kind == 'rpc':
+        await robot.send_command('StopMove')
+    elif stop_kind == 'watchdog':
+        robot._expire_velocity()
+    else:
+        robot.move_velocity(0, 0, 0)
+    assert robot.motion_preparation_required
+    count = packets.call_count
+    with pytest.raises(ValueError, match='gait_preparation_required'):
+        robot.move_velocity(.2, 0, 0)
+    rpc.return_value = {'data': {'header': {'status': {'code': -1}}}}
+    with pytest.raises(ValueError, match='步态尚未确认'):
+        await robot.send_command('Move', {'x': .2})
+    assert packets.call_count == count
+    robot.move_velocity(0, 0, 0)  # A failed gait preparation cannot disable stop.
+
+
+async def test_local_idle_zero_preserves_gait_without_native_stop():
+    robot, rpc, packets = robot_at_stand()
+    assert robot.move_velocity(0, 0, 0)['stop_sent'] is False
+    assert not robot.motion_preparation_required
+    await robot.prepare_motion()
+    rpc.assert_not_awaited()
+    packets.assert_not_called()
+
+
+@pytest.mark.parametrize('reselection_code', [0, -1])
+async def test_navigation_reprepares_between_turn_and_walk(movement, monkeypatch, reselection_code):
+    """MCF forgets ClassicWalk when axis handoff sends native StopMove."""
+    robot, rpc, packets = robot_at_stand()
+    robot._classic_walk_connection = None
+    selections = []
+
+    async def select(_topic, options):
+        assert options['api_id'] == 2049
+        selections.append(options)
+        return {'data': {'header': {'status': {'code': 0 if len(selections) == 1 else reselection_code}}}}
+
+    rpc.side_effect = select
+    class SimulatedRobot:
+        def __getattr__(self, name):
+            return getattr(movement.robot, name)
+
+        @property
+        def motion_preparation_required(self):
+            return robot.motion_preparation_required
+
+    simulated = SimulatedRobot()
+    integrate = simulated.move_velocity
+    def move(vx, vy, yaw, **kwargs):
+        if any((vx, vy, yaw)):
+            assert not robot.motion_preparation_required
+        robot.move_velocity(vx, vy, yaw, **kwargs)
+        return integrate(vx, vy, yaw, **kwargs)
+
+    simulated.move_velocity = move
+    simulated.prepare_motion = robot.prepare_motion
+    monkeypatch.setattr(motion_module, 'go2', simulated)
+    pose = simulated.odom
+    pose.update(x=.5, y=.5, heading=.7)
+    result = await movement.nav.go_to_coordinate(pose['x']+.6, pose['y'],
+        speed_limit=.25, arrival_tolerance_m=.05)
+    assert len(selections) >= 2, result
+    assert result['status'] == ('succeeded' if reselection_code == 0 else 'blocked'), result
+    assert any(yaw for _, _, yaw in movement.commands)
+    assert any(vx for vx, _, _ in movement.commands) == (reselection_code == 0)
+    assert movement.commands[-1] == (0, 0, 0)
 
 
 @pytest.mark.asyncio

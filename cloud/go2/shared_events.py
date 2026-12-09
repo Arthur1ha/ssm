@@ -36,11 +36,11 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     from cloud.go2.space_context import prompt_space_context
     from cloud.go2.state import STABLE_BODY_STATES
     from cloud.space.user_goals import get_goal_registry
+    from cloud.agents.common.training.events import DEVICE_EVENT_IDS
 
     now = time.time()
-    if (not isinstance(event, dict) or event.get('id') not in {
-            'device.state_changed', 'device.parameter_changed',
-            'device.action_started', 'device.action_completed', 'system.timer'}
+    if (not isinstance(event, dict) or event.get('id') not in (
+            (DEVICE_EVENT_IDS - {'peer.message'}) | {'system.timer'})
             or event.get('source_unit_id') == 'go2'
             or event.get('id') == 'system.timer' and event.get('target_unit_id') != 'go2'
             or not isinstance(event.get('event_id'), str)

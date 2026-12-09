@@ -28,7 +28,10 @@ class ListTraining(BaseModel):
     proposal_id、board_id、transition_ids 或 event_ids。任务编排主图用返回的behavior_id确切读取。
     未指定ID时始终返回索引（即使details=true），只列可教导转换；索引按offset/limit分页。
     指定ID时只返回所选类别和对象，不受offset/limit影响；缺失ID见context_page.missing_ids。
+    查询对象时unit_id必须使用该对象所属设备；event_sources.executions对象带有自己的unit_id。
     context_page.has_more=true 时继续翻页，不把未列出的项目当作不存在。
+    跨设备行为/任务联动先用event_ids=['device.execution']、details=true读取来源及executions，
+    按名称查到确切execution_kind/execution_id；一个执行过程事件以phase区分started/ended/failed/cancelled。
     """
     model_config = ConfigDict(extra='forbid', strict=True)
     unit_id: str
@@ -53,11 +56,11 @@ class ProposeTraining(BaseModel):
     事件响应使用boards的完整任务状态图；entries/policies只是后端准入与启动绑定，不决定任务编排数量，也不是用户另行组织的对象。
     同一任务的多个独立事件保留在同一graph：相同设备状态共用源节点，各转换写自己的trigger，事件后的决策写在graph.decisions；不按事件逐个建任务编排或行为。
     entries可将多个事件指向同一图的确切入口，不能用仅含无事件动作的独立任务编排代替事件分支；后续修改决策或分支仍修改原任务编排。
-    新任务编排的boards[].behavior必须是完整主图定义：expected_revision=0、name、definition.graph和definition.origins。
+    新任务编排的boards[].behavior必须是完整主图定义：expected_revision=0、name和definition.graph；origins由后端统一设置。
     引用已有或同草案新建行为时，把behavior={teaching_id或behavior_key,completion}放在主图graph.transitions[]内。
-    boards[].behavior本身不能直接填写behavior_key/completion；origins只放definition顶层。
+    boards[].behavior本身不能直接填写behavior_key/completion。
     转换引用behavior时，结束方式只写behavior.completion（return/finish），不同时写转换顶层completion；顶层completion仅供原生steps使用。
-    有entries事件启动绑定时，主图及调用行为的definition.origins须包含agent_autonomous；也供手动启动时同时保留user_delegated。
+    行为和主图的origins由后端统一设置为user_delegated和agent_autonomous；可引用不表示自动启动，事件启动仍须确认响应策略。
     图的动作目标节点使用目录completion_state；dst不一定是完成状态，例如导航进入移动而完成后回到站立。挥手等动作的执行进度不作为身体状态节点。
     任务编排转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
     用户明确只学多动作行为时使用 behaviors，未要求事件时不添加启动绑定。
@@ -67,7 +70,7 @@ class ProposeTraining(BaseModel):
     不以同名或相同基础动作判断等价，不按对象数量决定怎样拆分。
     同一草案新行为用 key 标识，策略候选通过 behavior_key 引用；已有行为引用
     teaching_id 和 revision，不能复制现有行为的动作重新保存。
-    行为 definition 只包含 steps 或 graph（二选一）及 origins；系统推导可复用属性。
+    行为 definition 只包含 steps 或 graph（二选一）；origins和可复用属性由后端统一确定，作者可省略。
     行为名称是简短的描述性用途名称，优先沿用用户称呼，不罗列具体动作、参数或顺序；
     effect_text 说明实际流程与结束方式，definition 保存动作细节。
     事件后的选择属于graph.decisions，按source+trigger绑定转换组，模式为fixed/conditions/agent；确定响应使用fixed，只有额外语义判断才用agent。
@@ -85,11 +88,14 @@ class ProposeTraining(BaseModel):
     不用相近动作或事件静默替代缺失能力；替代改变实际行为时先说明差异并等待用户接受。
     提案前核对所有对象均对应用户要求，保留顺序、参数、等待、结束与智能偏好；
     缺项会改变实际响应时才追问，不为命名或系统可确定的配置反复确认。
-    origins 在 definition 顶层；同时供用户与策略调用的行为保留两种来源。
+    已有行为仍按确切ID读取；缺少自动调用来源时，通过原教导确认流程修订保存，不绕过执行校验。
     update/remove 引用确切 ID 和 expected_revision，独立新要求用 create。
     修订待确认组合草案显式 supersedes_proposal_id，保留未要求修改的行为和策略。
     training_selection 仅是当前查看对象，不授权改写无关内容。
     身份、观察和定时事件只用目录已声明的事件及字段；信息不足应说明缺项。
+    对其他设备已创建行为或任务的开始/结束/失败/取消响应，使用device.execution，
+    where={source_unit_id,execution_kind,execution_id,phase}，从event_sources.executions读取确切对象，
+    execution_kind为behavior或task，phase为started/ended/failed/cancelled；不以原生动作或感知事件替代整个行为/任务。
     """
     model_config = ConfigDict(extra='forbid', strict=True)
     unit_id: str
@@ -520,7 +526,6 @@ def _model_snapshot(snapshot):
 
 
 async def _training_snapshot(unit_id, context, api_call):
-    _selection(context, unit_id)
     path = '/api/training?' + urllib.parse.urlencode({'unit_id': unit_id})
     return _model_snapshot(await api_call(path, None, context, method='GET'))
 
@@ -643,6 +648,7 @@ async def prepare_training_application(
 
         snapshot = await invoke_blocking(read_current)
     else:
+        _selection(context, args['unit_id'])
         snapshot = await _training_snapshot(args['unit_id'], context, api_call or internal_api_call)
     record = next((row for row in snapshot.get('behaviors', snapshot.get('records', []))
                    if row['teaching_id'] == args['teaching_id']), None)

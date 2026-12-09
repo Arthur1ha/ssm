@@ -11,6 +11,7 @@ class StrictModel(BaseModel):
 
 
 Identifier = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')]
+CALLABLE_BEHAVIOR_ORIGINS = ('user_delegated', 'agent_autonomous')
 
 
 class Condition(StrictModel):
@@ -21,7 +22,7 @@ class Condition(StrictModel):
 
 class Trigger(StrictModel):
     event_id: StrictStr
-    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params。颜色条件用color_matching声明的color类别，例如red；参数变化同时指定parameter=color，动作事件的次数与亮度等仍放params，color不可与精确r/g/b混用。action 必须是 event_sources 声明的单个精确字符串，例如 Hello；不支持动作数组或 OR，不得把多动作要求静默缩减为其中一个。消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
+    where: dict[str, Any] = Field(description='只使用目录声明的事件字段。同伴事件必须指定 source_unit_id；状态变化指定 state_field/value，动作事件指定 action 和可选 params。device.execution使用execution_kind=behavior或task、event_sources.executions中确切execution_id及phase=started/ended/failed/cancelled，分别表示执行过程的开始/结束/失败/取消。颜色条件用color_matching声明的color类别，例如red；参数变化同时指定parameter=color，动作事件的次数与亮度等仍放params，color不可与精确r/g/b混用。action 必须是 event_sources 声明的单个精确字符串，例如 Hello；不支持动作数组或 OR，不得把多动作要求静默缩减为其中一个。消息情境使用 situation。system.timer 使用 kind=daily+time(HH:mm)、once+at(YYYY-MM-DDTHH:mm) 或 delay+minutes，timezone 默认持久化 Asia/Shanghai；延时以本版本确认生效时为起点，不自行补定时器。身份事件例如 recognized=true；vision.target_presence 使用 target 和 detected=true')
 
 
 class Step(StrictModel):
@@ -286,8 +287,9 @@ class AuthorBehaviorDefinition(StrictModel):
     """A callable behavior. Start events and response preferences belong to policies."""
     steps: list[Step] = Field(default_factory=list, max_length=12)
     graph: BehaviorGraph | None = None
-    origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(min_length=1,
-        description='行为适用的请求来源，必填且位于definition顶层；不能放进graph。事件启动的白板主图及其调用行为须包含agent_autonomous；也允许手动启动时同时包含user_delegated')
+    origins: list[Literal['user_delegated', 'agent_autonomous']] = Field(
+        default_factory=lambda: list(CALLABLE_BEHAVIOR_ORIGINS), min_length=1,
+        description='可省略；后端统一设为user_delegated和agent_autonomous。可被自动响应引用不表示自动启动；启动仍须已确认的事件响应和执行权限。')
 
     @model_validator(mode='after')
     def one_definition(self):
@@ -457,8 +459,8 @@ class TeachingBoardEdit(StrictModel):
     layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
     policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)
     behavior: WorkboardBehavior | None = Field(default=None, description=(
-        '一项用户任务的完整状态机，由当前白板独立持有，包含该任务全部状态、事件分支及决策；不按事件数量拆图，也不作为独立行为库资源。新建时提供expected_revision=0、name、definition={graph,origins}；'
-        'graph包含entry/nodes/transitions，origins与graph同级。'
+        '一项用户任务的完整状态机，由当前白板独立持有，包含该任务全部状态、事件分支及决策；不按事件数量拆图，也不作为独立行为库资源。新建时提供expected_revision=0、name、definition={graph}；'
+        'graph包含entry/nodes/transitions，origins由后端统一设置。'
         '引用共享行为须放graph.transitions[].behavior={teaching_id或behavior_key,completion}，不能用引用代替本字段。'))
     entries: list[WorkboardEntry] | None = Field(default=None, max_length=500,
         description='同一白板的全部后端事件准入与入口绑定；不是白板列表，多个独立事件仍可属于同一任务状态图')
@@ -477,13 +479,6 @@ class TeachingBoardEdit(StrictModel):
         if self.entries is not None:
             if any(row.policy_id in removed for row in self.entries if row.policy_id is not None):
                 raise ValueError('workboard_policy_edit_remove_conflict')
-        if self.entries and self.behavior and 'agent_autonomous' not in self.behavior.definition.origins:
-            raise ValidationError.from_exception_data(type(self).__name__, [{
-                'type': PydanticCustomError('workboard_event_requires_autonomous_origin',
-                    '此白板有事件启动绑定，主图definition.origins必须包含agent_autonomous；保留原动作、图和事件，仅补齐该来源'),
-                'loc': ('behavior', 'definition', 'origins'),
-                'input': self.behavior.definition.origins,
-            }])
         return self
 
 

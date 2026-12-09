@@ -82,13 +82,16 @@ async def test_autonomous_read_rejects_untrusted_context(teaching, change):
 
 @pytest.mark.asyncio
 async def test_behavior_preparation_rechecks_revision_and_origin(teaching):
-    saved = teaching.save({**teaching.definition, 'origins': ['user_delegated']})
+    saved = teaching.save()
+    # A previously saved restriction remains authoritative until confirmed edit.
+    saved['definition']['origins'] = ['user_delegated']
+    saved = store.commit(saved, expected_revision=saved['revision'], proposal_id='manual-only-fixture')
     execution = ExecutionContext('autonomy', 'agent', False, origin_kind='agent_autonomous',
         response_policy_id='response-test', response_policy_revision=1)
     args = teaching.arguments(saved)
     with pytest.raises(ValueError, match='training_origin_mismatch'):
         await prepare_training_application(args, execution)
-    store.commit(saved, expected_revision=1, proposal_id='revision-two')
+    store.commit(saved, expected_revision=saved['revision'], proposal_id='next-revision')
     with pytest.raises(ValueError, match='training_revision_changed'):
         await prepare_training_application(args, execution)
 

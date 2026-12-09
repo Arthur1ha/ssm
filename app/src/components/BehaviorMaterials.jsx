@@ -30,7 +30,7 @@ const BehaviorMaterials = (() => {
     'vision.stranger_recognized':'看到陌生人','vision.target_presence':'看到物品',
     'vision.hand_gesture':'手势识别','vision.body_posture':'姿态识别',
     'device.state_changed':'状态变化','device.parameter_changed':'参数变化',
-    'device.action_started':'动作开始','device.action_completed':'动作完成','peer.message':'收到消息','system.timer':'定时触发'};
+    'device.action_started':'动作开始','device.action_completed':'动作完成','device.execution':'执行过程','peer.message':'收到消息','system.timer':'定时触发'};
   function label(item) {
     const action=item?.action || item?.invoke?.action;
     if(item?.startSource || ['manual','user.request'].includes(item?.id))return '用户请求';
@@ -46,7 +46,7 @@ const BehaviorMaterials = (() => {
   }
   function valueLabel(value,spec = {}) {
     const explicit=spec['x-enum-labels']?.[value];
-    if(['device-source','time-zone'].includes(spec.format) && typeof explicit==='string')return explicit;
+    if(['device-source','execution-reference','time-zone'].includes(spec.format) && typeof explicit==='string')return explicit;
     if(chinese(explicit))return explicit;
     if(typeof value==='boolean')return value?'是':'否';
     if(values[value])return values[value];
@@ -190,8 +190,12 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
     const placeholder=text?label:required.has(key)?'填写':'默认';
     const select=!!spec.enum || spec.type==='boolean';
     const options=spec.enum || [true,false];
+    const unavailable=select && value!=='' && !options.some(option=>String(option)===String(value));
     const emptyOption=!(eventFields && required.has(key) && options.length);
-    const selectedLabel=value===''?(spec.emptyLabel || (required.has(key)?'请选择':'默认')):BehaviorMaterials.valueLabel(value,spec);
+    const selectedLabel=unavailable?spec.unavailableLabel || '原选项已不可用'
+      :value===''?(spec.emptyLabel || (required.has(key)?'请选择':'默认')):BehaviorMaterials.valueLabel(value,spec);
+    const optionElement=option=><option key={String(option)} value={String(option)}>{BehaviorMaterials.valueLabel(option,spec)}</option>;
+    const groups=spec['x-enum-groups'] || [],grouped=new Set(groups.flatMap(group=>group.values));
     const change=event=>{
       const raw=event.target.value;
       onChange?.(key,raw===''?undefined:spec.type==='boolean'?raw==='true':numeric?Number(raw):raw);
@@ -205,7 +209,10 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
       {select ? <select aria-label={label} data-field={key}
         value={String(value)} disabled={disabled} style={{width}} onChange={change}>
         {emptyOption && <option value="">{spec.emptyLabel || (eventFields?'不限':required.has(key)?'请选择':'默认')}</option>}
-        {options.map(option=><option key={String(option)} value={String(option)}>{BehaviorMaterials.valueLabel(option,spec)}</option>)}
+        {unavailable && <option value={String(value)} disabled>{selectedLabel}</option>}
+        {groups.filter(group=>group.values.some(option=>options.includes(option))).map(group=><optgroup key={group.label} label={group.label}>
+          {group.values.filter(option=>options.includes(option)).map(optionElement)}</optgroup>)}
+        {options.filter(option=>!grouped.has(option)).map(optionElement)}
       </select> : <input aria-label={label} data-field={key} type={numeric?'number':['time','datetime-local'].includes(spec.format)?spec.format:'text'}
         inputMode={numeric?'decimal':undefined} step={spec.type==='integer'?1:numeric?'any':undefined}
         min={spec.minimum} max={spec.maximum} minLength={spec.minLength} maxLength={spec.maxLength}

@@ -53,6 +53,45 @@ def test_index_preserves_all_identities_fields_and_long_outcome_values():
     assert step_index(entries[0])["detail_refs"]["params"]["fields"] == list(entries[0]["params"])
 
 
+def test_training_query_findings_keep_scope_and_ownership_after_later_queries():
+    found = step('found', turn=1, tool='list_training')
+    found['result'] = {'result': 'ok', 'unit_id': 'go2', 'space_id': 'main', 'cursor': 12,
+        'behaviors': [{'unit_id': 'go2', 'teaching_id': f'greeting-{i}', 'name': '迎宾',
+                       'revision': 2, 'executable': False,
+                       'execution_reasons': [{'code': 'awaiting_load'}],
+                       'definition': {'origins': ['user_delegated', 'agent_autonomous'],
+                                      'steps': [{'transition_ids': ['hello']}]}}
+                      for i in range(25)],
+        'context_page': {'detail': 'full', 'missing_ids': {}, 'has_more': {'behaviors': False}},
+        'catalog': {'event_sources': [{'unit_id': 'lamp', 'executions': [{
+            'execution_kind': 'task',
+            'execution_id': 'purple-response', 'name': '迎宾时亮紫灯', 'revision': 1}]}]}}
+    missing = step('missing', turn=2, tool='list_training')
+    missing['result'] = {'result': 'ok', 'unit_id': 'go2', 'space_id': 'main', 'cursor': 13,
+        'boards': [], 'context_page': {'detail': 'full',
+            'missing_ids': {'boards': ['purple-response']}, 'has_more': {'boards': False}}}
+    latest = step('latest', turn=3)
+    entries = [found, missing, latest]
+    before = deepcopy(entries)
+    messages, _ = progressive_tool_messages(entries, execution_turn=3)
+    conclusions = index_from(messages)['steps']
+    query = conclusions[0]['query']
+    assert (query['unit_id'], query['space_id'], query['cursor']) == ('go2', 'main', 12)
+    assert len(query['found']) == 25
+    greeting = query['found'][0]
+    assert (greeting['unit_id'], greeting['teaching_id'], greeting['revision']) == ('go2', 'greeting-0', 2)
+    assert greeting['executable'] is False
+    assert greeting['execution_reasons'] == [{'code': 'awaiting_load'}]
+    source, = query['event_sources'][0]['executions']
+    assert (source['unit_id'], source['space_id'], source['execution_id']) == ('lamp', 'main', 'purple-response')
+    absent = conclusions[1]['query']
+    assert absent['unit_id'] == 'go2' and absent['cursor'] == 13
+    assert absent['context_page']['missing_ids'] == {'boards': ['purple-response']}
+    detail = read_run_context(entries, {'step_id': 'found', 'pointer': '/behaviors/0/definition'})
+    assert json.loads(detail['chunk']) == found['result']['behaviors'][0]['definition']
+    assert entries == before
+
+
 def test_detail_reads_are_complete_by_default_and_pagination_has_no_local_ceiling():
     entries = [step("source", text="重要事实😀" * 50000)]
     full = read_run_context(entries, {"step_id": "source", "pointer": "/raw"})

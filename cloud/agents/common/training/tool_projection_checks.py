@@ -57,6 +57,23 @@ def policy(candidate, *, mode='fixed', name='听到声音响应'):
                        'mode': mode, 'candidates': [candidate], 'instructions': ''}}
 
 
+@pytest.mark.asyncio
+async def test_source_query_uses_its_owner_while_edit_selection_remains_enforced(teaching_api):
+    env = teaching_api
+    saved = env.save()
+    context = {'selection': {'unit_id': 'go2', 'teaching_id': 'selected-dog-behavior'}}
+    view = await tools.list_training({'unit_id': env.unit_id,
+        'teaching_id': saved['teaching_id'], 'details': True}, context, env.api)
+    assert view['unit_id'] == env.unit_id
+    assert view['behaviors'][0]['unit_id'] == env.unit_id
+    assert view['behaviors'][0]['teaching_id'] == saved['teaching_id']
+    with pytest.raises(ValueError, match='selection_unit_mismatch'):
+        await tools.propose_training(env.request(), context, env.api)
+    with pytest.raises(ValueError, match='selection_unit_mismatch'):
+        await tools.prepare_training_application({'unit_id': env.unit_id,
+            'teaching_id': saved['teaching_id'], 'revision': saved['revision']}, context, env.api)
+
+
 def _robot_board_repairs():
     from cloud.go2.card import _build_go2_card
     catalog = catalog_for(_build_go2_card())

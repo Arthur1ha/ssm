@@ -141,6 +141,33 @@ async def test_shared_event_uses_original_graph_and_exact_teaching_identity(shar
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('phase', ['started', 'ended', 'failed', 'cancelled'])
+async def test_execution_lifecycle_uses_existing_response_graph(shared_runtime, monkeypatch, phase):
+    from cloud.go2.shared_events import handle_shared_event
+    env = shared_runtime
+    env.event.update(id='device.execution', values={
+        'execution_kind': 'behavior', 'execution_id': 'lamp-welcome', 'phase': phase,
+        'revision': 2, 'run_id': 'original-lamp-run'})
+    env.policy['definition']['trigger'] = {
+        'event_id': 'device.execution', 'where': {
+            'source_unit_id': 'lamp', 'execution_kind': 'behavior',
+            'execution_id': 'lamp-welcome', 'phase': phase}}
+    # The shared-runtime fixture isolates the policy selection boundary.
+    # Catalog validity and real publication are covered by lifecycle contracts.
+    from cloud.agents.common.training.responses import runtime as responses
+    response = {'matched': True, 'policy': env.policy, 'candidates': [{
+        'teaching_id': env.record['teaching_id'], 'revision': 1,
+        'transition_id': 'hello', 'situation': ''}]}
+    monkeypatch.setattr(responses, 'prepare_response', lambda *_args, **_kwargs: deepcopy(response))
+    assert (await handle_shared_event(env.event))['result'] == 'ok'
+    prepared, context = env.service.run_training_behavior.call_args.args
+    assert prepared['trigger_event'] == context.trigger_event == env.event
+    assert env.graph.ainvoke.call_args.args[0]['pending_event']['observation'] == env.event
+    assert env.service.run_training_behavior.call_args.kwargs['run_id'] == responses.response_run_id(
+        'go2', env.event['event_id'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('changes', [
     {'control_mode': 'remote'}, {'life_state': 'rest'}, {'pending_action': {'command': 'Sit'}},
     {'navigation_active': True}, {'velocity_requested': True}, {'body_telemetry_fresh': False},

@@ -158,6 +158,8 @@ function trainingSharedEventText(trigger,catalog) {
     if(rule.kind==='delay')return `确认此版本后 ${rule.minutes ?? '待填写'} 分钟${zone}`;
     return '定时触发';
   }
+  if(trigger.event_id==='device.execution')return BehaviorDraft.executionEventLabel(
+    {sources:catalog?.event_sources || []},trigger.where || {});
   if(!['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(trigger.event_id)) {
     const event=catalog?.events?.find(item=>item.id===trigger.event_id);
     return detail(event?.name || event?.label || '事件待同步');

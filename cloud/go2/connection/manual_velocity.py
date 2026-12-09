@@ -49,6 +49,8 @@ class ManualVelocityControl:
         if not can_continue():
             raise CommandBlocked('control_lease_lost')
         body = self._validate_motion('Move', dict(zip(('x', 'y', 'z'), target)))
+        if self.motion_preparation_required:
+            raise CommandBlocked('gait_preparation_required')
         if self._command_lock.locked():
             raise CommandBlocked('command_in_flight')
         loop = asyncio.get_running_loop()
@@ -79,6 +81,8 @@ class ManualVelocityControl:
             if self._command_lock.locked():
                 raise CommandBlocked('command_in_flight')
             self._validate_motion('Move', dict(zip(('x', 'y', 'z'), self._manual_velocity_target)))
+            if self.motion_preparation_required:
+                raise CommandBlocked('gait_preparation_required')
             loop = asyncio.get_running_loop()
             # A stalled event loop must not turn elapsed time into a speed jump.
             dt = min(loop.time() - self._manual_velocity_at, 2 * _INTERVAL_S)

@@ -3,6 +3,7 @@
  * server, model, saved teaching data or device is used.
  * Run: node scripts/check_behavior_event_editor.cjs
  * User-request handlers only: node scripts/check_behavior_event_editor.cjs --user-requests
+ * Execution-event handlers only: node scripts/check_behavior_event_editor.cjs --execution-events
  */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
@@ -131,9 +132,10 @@ async function editableBase(key,action) {
   const original=plain(ui.graph()),base=original.edges.find(item=>item.controlTransition?.action===action && item.definition);
   assert(base,'Fixture must expose a trainable native control');
   let focused=ui.open(base.id);
-  assert.equal(ui.find(node=>node.props['aria-label']==='触发事件',focused).props.value,'',
+  assert.equal(ui.find(node=>node.props['aria-label']==='触发事件',focused).props.value,'user.request',
     'Trainable base controls use the same optional event editor without needing a live connection');
-  assert.equal(ui.all(node=>node.props.eventFields,focused).length,0);
+  assert(ui.all(node=>node.props.eventFields,focused).every(node=>node.props.value.variant==='user.request'
+    && Object.keys(node.props.value.params).length===0),'Manual requests expose no observation parameters.');
   assert.equal(ui.all(node=>node.props['data-behavior-port']).length,0,'Editing an overlay never unlocks native ports');
   assert.equal(ui.all(node=>node.props['aria-label']==='保存状态机').length,0,'Opening a control does not make a draft');
   assert.equal(ui.graph().dirty,false);
@@ -294,7 +296,7 @@ function internalEvents() {
   let focused=ui.decision('internal-edge');
   let select=ui.find(node=>node.props['aria-label']==='触发事件',focused);
   assert.equal(select.props.value,'');
-  assert(ui.all(node=>node.type==='option' && node.props.value==='' && node.props.children.includes('自动衔接'),select).length);
+  assert(ui.all(node=>node.type==='option' && node.props.value==='' && node.props.children.includes('自动继续'),select).length);
   assert.equal(ui.all(node=>node.props.eventFields,focused).length,0);
   const decision=ui.find(node=>node.props['aria-label']==='响应决策',focused);
   assert.deepEqual(ui.all(node=>node.type==='option',decision).map(node=>node.props.value),['fixed','conditions','agent']);
@@ -949,7 +951,48 @@ async function userRequestTransitions() {
   console.log('PASS: user-request and automatic options at entries/internal transitions, unchanged shelf, exact manual execution/resume, observation tests and subscription exclusion.');
 }
 
+function executionEventAuthoring() {
+  const fixture=plain(fixtures.lamp),B=require('../app/src/utils/behaviorDraft.js');
+  const event={id:'device.execution',name:'执行过程',fields:{source_unit_id:'string',execution_kind:'string',execution_id:'string',phase:'string'}};
+  fixture.catalog.events=[...fixture.catalog.events.filter(row=>row.id!==event.id),event];
+  fixture.catalog.event_sources=[{unit_id:'go2',name:'皮皮狗',executions:[
+    {execution_kind:'behavior',execution_id:'welcome',name:'迎宾',revision:2},
+    {execution_kind:'task',execution_id:'patrol',name:'巡逻',revision:3}]}];
+  const step=B.stepFor(fixture.catalog.transitions.find(row=>row.action==='BLINK' && row.src==='OFF'),{count:3});
+  const definition={origins:['user_delegated','agent_autonomous'],reusable:true,steps:[],graph:{
+    entry:'ready',terminals:['done'],nodes:[{id:'ready',field:'ism',value:'OFF'},{id:'done',field:'ism',value:'OFF'}],
+    transitions:[{id:'flash',source:'ready',target:'done',trigger:null,conditions:[],steps:[step]}]}};
+  const ui=workspace(fixture,{record:{teaching_id:'lamp-flow',revision:1,name:'迎宾提示',definition}});
+  ui.find(node=>node.props['aria-label']==='触发事件',ui.decision('flash')).props.onChange({target:{value:event.id}});ui.render();
+  const edit=(key,value)=>{
+    const focused=ui.decision('flash');
+    const parameters=ui.find(node=>node.props.eventFields,focused);
+    const rendered=ui.context.BehaviorMaterialParameters(parameters.props);
+    const fields=ui.find(node=>node.type===ui.context.BehaviorParameterFields,rendered);
+    const native=ui.context.BehaviorParameterFields(fields.props);
+    ui.find(node=>node.props['data-field']===key,native).props.onChange({target:{value}});ui.render();
+  };
+  for(const phase of ['started','ended','failed','cancelled']) {
+    edit('phase',phase);
+    const trigger={event_id:event.id,where:{source_unit_id:'go2',execution_kind:'behavior',execution_id:'welcome',phase}};
+    assert.deepEqual(plain(ui.graph().edges[0].definition.trigger),trigger);
+    assert.deepEqual(plain(ui.drafts.at(-1).definition.graph.transitions[0].trigger),trigger);
+    assert.equal(ui.graph().dirty,true,'Event parameter edits mark the task draft dirty.');
+  }
+  edit('execution_ref','task:patrol');
+  const trigger=ui.graph().edges[0].definition.trigger;
+  assert.equal(trigger.where.execution_kind,'task');assert.equal(trigger.where.execution_id,'patrol');
+  assert(!JSON.stringify(ui.drafts.at(-1)).includes('execution_ref'),'Combined selector never escapes into authored wire content.');
+  const reopened=workspace(fixture,{record:{teaching_id:'lamp-flow',revision:2,name:'迎宾提示',definition:ui.drafts.at(-1).definition}});
+  const parameters=reopened.find(node=>node.props.eventFields,reopened.decision('flash'));
+  assert.deepEqual(plain(parameters.props.value.params),plain(trigger.where),'Reloading the existing editor preserves kind, ID and phase.');
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
+  assert.equal(reopened.saved.length,0);assert.equal(reopened.executed.length,0);
+  console.log('PASS: execution phases and grouped object edits roundtrip through the existing task event editor, draft projection and reopening without execution.');
+}
+
 (async()=>{
+  if(process.argv.includes('--execution-events')){executionEventAuthoring();return;}
   if(process.argv.includes('--user-requests')){await userRequestTransitions();return;}
   if(process.argv.includes('--go2-authoring')){go2ExecutionStateAuthoring();return;}
   editorPlacementKeepsLabelVisible();
@@ -958,6 +1001,6 @@ async function userRequestTransitions() {
   await editableBase('lamp','BLINK');
   await baseBatchSaveKeepsConcurrentEdits();
   internalEvents();manualOnly();executionSettingsSurviveSwitching();decisionBranches('conditions');decisionBranches('agent');
-  independentResponseDecisions();whiteboardCompactSummaryKeepsOtherContexts();await pendingActionsStayLocal();decisionSelectionAndTriggerCollision();selfLoopEndMarkers();quickEventActions();timerMaterialsRequireConnectedTransition();existingBehaviorReference();
+  independentResponseDecisions();whiteboardCompactSummaryKeepsOtherContexts();await pendingActionsStayLocal();decisionSelectionAndTriggerCollision();selfLoopEndMarkers();quickEventActions();timerMaterialsRequireConnectedTransition();existingBehaviorReference();executionEventAuthoring();
   console.log('PASS: persisted base-control overlays and protected native source definitions; event/branch editing; empty-event action insertion; eight standing gestures; explicit drop targets; saved behavior references and reopening without execution.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

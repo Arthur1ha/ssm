@@ -467,7 +467,7 @@ def test_timer_cannot_trigger_another_teaching_or_version(sensor_teaching, chang
 
 
 @pytest.mark.parametrize('gate', ['manual', 'hold', 'offline', 'offline_at_due',
-                                 'game', 'expired', 'changed_revision'])
+                                 'game', 'expired', 'changed_policy_revision'])
 def test_timer_never_catches_up_after_admission_is_lost(sensor_teaching, gate):
     env = sensor_teaching
     occurrence = _timer_event(env)
@@ -484,8 +484,22 @@ def test_timer_never_catches_up_after_admission_is_lost(sensor_teaching, gate):
         env.agent._device_online = lambda: False
     elif gate == 'game':
         env.agent._peer_game_id = 'active-game'
-    elif gate == 'changed_revision':
-        env.records[0]['revision'] = env.records[0]['loaded_revision'] = 2
+    elif gate == 'changed_policy_revision':
+        env.policies[0]['revision'] = 2
     handled_at = env.now + 6 if gate == 'expired' else env.now
     prepared = reactive.prepare_sensor_event(env.agent, queued, now=handled_at)
     assert prepared is None or not prepared[0].get('training_candidates')
+
+
+def test_timer_selection_follows_current_behavior_before_binding_run(sensor_teaching):
+    env = sensor_teaching
+    occurrence = _timer_event(env)
+    queued = _queue_shared(env, occurrence)
+    # The occurrence binds the schedule's policy version. Its behavior is
+    # resolved to the current loaded content when selection actually happens.
+    env.records[0]['revision'] = env.records[0]['loaded_revision'] = 2
+    prepared = reactive.prepare_sensor_event(env.agent, queued, now=env.now)
+    intent = prepared[0]['response_selection']['candidates'][0]
+    assert intent['teaching_id'] == env.records[0]['teaching_id']
+    assert intent['revision'] == 2
+    assert intent['trigger_event']['response_policy_revision'] == 1

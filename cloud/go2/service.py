@@ -298,6 +298,10 @@ async def run_training_behavior(prepared: dict, context: ExecutionContext, *,
             lease = control_lease.snapshot()
             if lease is not None and lease.generation == entry['lease_generation']:
                 control_lease.hold_for_handoff(lease)
+        from cloud.agents.common.training.execution_events import reconcile_execution_result
+        from cloud.agents.common.runner import invoke_blocking
+        await invoke_blocking(reconcile_execution_result, prepared, context, run_id, last_result,
+                             physical_idle=not step_inflight)
 
 
 def get_autonomy_mode() -> str:

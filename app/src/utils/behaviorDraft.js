@@ -5,6 +5,18 @@
   const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
   const unique = values => [...new Set(values)];
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
+  const executionPhases = {started:'开始',ended:'结束',failed:'失败',cancelled:'取消'};
+  const executionRef = item => `${item.execution_kind}:${item.execution_id}`;
+  function executionEventLabel(event, where = {}) {
+    const source=(event?.sources || []).find(item=>item.unit_id===where.source_unit_id);
+    const name=source?(typeof getAgentDisplayName==='function'
+      ?getAgentDisplayName({unit_id:source.unit_id,name:source.name}):source.name || source.unit_id)
+      :where.source_unit_id?'原设备已不可用':'选择来源设备';
+    const execution=source?.executions?.find(item=>item.execution_kind===where.execution_kind
+      && item.execution_id===where.execution_id);
+    const object=execution?.name || (where.execution_id?'原行为／任务已不可用':'选择行为／任务');
+    return `${name} · ${object} · ${executionPhases[where.phase] || (where.phase?'原阶段已不可用':'选择阶段')}`;
+  }
   const transition = (catalog, id) => (catalog?.transitions || []).find(item => item.id === id);
   const endState = edge => edge?.completion_state || edge?.dst;
   const stateKey = (field, value) => `${field}:${value}`;
@@ -177,6 +189,7 @@
     return {events,eventCards};
   }
   function eventDefaults(event) {
+    if(event?.id==='device.execution')return eventSelection(event,{});
     const where = schemaDefaults(event?.schema || event?.params_schema || {properties: {}}, false);
     for (const [key, type] of Object.entries(event?.fields || {})) if (where[key] === undefined && type === 'boolean') where[key] = true;
     return eventSelection(event,where);
@@ -185,6 +198,19 @@
   // source/field/value choices. Never manufacture a choice for an empty list.
   function eventSelection(event, where = {}) {
     const result=copy(where || {});
+    if(event?.id==='device.execution') {
+      let schema=eventSpec(event,result)?.schema || {};
+      if(result.source_unit_id===undefined && schema.properties?.source_unit_id?.enum?.length)
+        result.source_unit_id=schema.properties.source_unit_id.enum[0];
+      schema=eventSpec(event,result)?.schema || {};
+      if(result.execution_kind===undefined && result.execution_id===undefined
+          && schema.properties?.execution_ref?.enum?.length) {
+        const selected=(event.sources || []).find(item=>item.unit_id===result.source_unit_id)?.executions?.[0];
+        if(selected){result.execution_kind=selected.execution_kind;result.execution_id=selected.execution_id;}
+      }
+      if(result.phase===undefined)result.phase='started';
+      return result;
+    }
     for(let pass=0;pass<4;pass++) {
       const schema=eventSpec(event,result)?.schema || {};
       let changed=false;
@@ -218,13 +244,29 @@
       properties.timezone={type:'string',readOnly:true,default:zone};
       return {...event,schema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false}};
     }
-    if (!event || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','peer.message'].includes(event.id)) return event;
+    if (!event || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','device.execution','peer.message'].includes(event.id)) return event;
     const sources=event.sources || [],source=sources.find(item=>item.unit_id===where.source_unit_id);
     const properties={source_unit_id:{type:'string',title:'来源',format:'device-source',enum:sources.map(item=>item.unit_id),
       'x-enum-labels':Object.fromEntries(sources.map(item=>[item.unit_id,
         (typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:item.unit_id,name:item.name}):item.name || item.unit_id)
           +(item.online===false?'（离线）':'')]))}};
     const required=['source_unit_id'],dependentRequired={};
+    if(event.id==='device.execution') {
+      const executions=source?.executions || [];
+      properties.source_unit_id.title='来源设备';
+      properties.source_unit_id.unavailableLabel='原设备已不可用';
+      properties.execution_ref={type:'string',title:'行为／任务',format:'execution-reference',
+        enum:executions.map(executionRef),emptyLabel:source?'暂无可引用的行为或任务':'先选择来源设备',
+        unavailableLabel:'原行为／任务已不可用',
+        'x-enum-labels':Object.fromEntries(executions.map(item=>[executionRef(item),item.name])),
+        'x-enum-groups':[
+          {label:'行为',values:executions.filter(item=>item.execution_kind==='behavior').map(executionRef)},
+          {label:'任务',values:executions.filter(item=>item.execution_kind==='task').map(executionRef)}]};
+      properties.phase={type:'string',title:'阶段',enum:Object.keys(executionPhases),
+        'x-enum-labels':executionPhases,unavailableLabel:'原阶段已不可用'};
+      return {...event,schema:{type:'object',properties,required:['source_unit_id','execution_ref','phase'],additionalProperties:false},
+        availabilityReason:!sources.length?'当前空间没有可引用的同伴设备':event.availabilityReason || ''};
+    }
     const colors=event.colorMatching?.colors || [];
     const colorSpec=legacy=>({type:'string',title:'颜色',format:'color-category',enum:colors.map(item=>item.id),
       'x-enum-labels':Object.fromEntries(colors.map(item=>[item.id,item.label])),
@@ -273,6 +315,12 @@
       availabilityReason:!sources.length?'当前空间没有可引用的同伴设备':event.availabilityReason || ''};
   }
   function eventValues(event, where = {}) {
+    if(event?.id==='device.execution') {
+      const {execution_kind,execution_id,...rest}=where;
+      if(execution_kind!==undefined || execution_id!==undefined)
+        rest.execution_ref=executionRef({execution_kind:execution_kind || '',execution_id:execution_id || ''});
+      return rest;
+    }
     if(!event?.id?.startsWith('device.action_'))return where;
     const {params,...rest}=where;
     return {...rest,...Object.fromEntries(Object.entries(params || {}).map(([key,value])=>['params.'+key,value]))};
@@ -280,7 +328,15 @@
   function updateEventParams(event, where, key, value) {
     let updated=copy(where || {});
     if(event?.id==='system.timer' && key==='kind')updated={timezone:updated.timezone || 'Asia/Shanghai'};
-    if(key==='source_unit_id')updated={};
+    if(key==='source_unit_id')updated=event?.id==='device.execution' && updated.phase!==undefined?{phase:updated.phase}:{};
+    if(event?.id==='device.execution' && key==='execution_ref') {
+      delete updated.execution_kind;delete updated.execution_id;
+      if(typeof value==='string') {
+        const divider=value.indexOf(':');
+        if(divider>=0){updated.execution_kind=value.slice(0,divider);updated.execution_id=value.slice(divider+1);}
+      }
+      return eventSelection(event,updated);
+    }
     if(key==='state_field')delete updated.value;
     if(key==='action'){delete updated.params;delete updated.color;}
     if(key==='parameter')for(const field of ['r','g','b','brightness','color'])delete updated[field];
@@ -898,7 +954,7 @@
   }
   const api = {copy, unique, scalar, transition, endState, stateKey, stateSpec, primaryRegion, states,
     isPhaseNode,admissionState,restoreLayout,stepExecution,executionOnlyNodes,connectionReason,
-    capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
+    capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, executionEventLabel, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,nodeIsCurrent,boardRuntime,callableEndpoints,callableBetween,
     parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;

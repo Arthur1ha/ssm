@@ -21,6 +21,8 @@ READ_CONTEXT_TOOL = "read_run_context"
 DISCLOSURE_GUIDANCE = (
     "run_context 是本运行原始步骤的完整索引，不是另一份执行回执。"
     "新收到的原生调用和回执完整展示；更早的原记录按 step_id 与字段引用按需读取。"
+    "query保留教导查询当时的设备归属、已找到对象及缺失ID；同一作用域下已查明的结论无需反复查询，详情按原步骤读取。"
+    "来源对象须沿其unit_id查询，不能拿其他设备的行为或任务ID到当前设备目录查询；历史查询不替代执行时复核。"
     "需要能力定义、参数、观察或子任务详情时，用 read_run_context 读取确切步骤和 JSON pointer；"
     "默认返回完整选中内容，只有明确提供 limit 才分页，不限制可读取的总长度或页数。"
     "主动读取的内容不会因为超过固定页数或字节数而退出上下文。"
@@ -83,6 +85,10 @@ def step_index(step) -> dict:
     }
     if "final" in step:
         row["final"] = step["final"]
+    result = step.get('result') or {}
+    if step.get('tool') == 'list_training' and result.get('result') == 'ok':
+        from cloud.agents.common.progress_facts import training_query_conclusions
+        row['query'] = training_query_conclusions(result)
     return row
 
 
