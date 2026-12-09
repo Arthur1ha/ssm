@@ -3,36 +3,26 @@
   --device-content-padding: var(--page-content-padding);
 }
 .device-page--behavior .device-page__header { padding-inline: var(--device-content-padding); }
-.device-header__views {
-  display: flex;
-  align-items: center;
+.device-header__agent-avatar {
+  display: grid;
+  place-items: center;
   flex: 0 0 auto;
-  gap: var(--space-1);
+  width: 44px;
+  height: 44px;
   margin-left: auto;
   padding: var(--space-1);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-btn);
-  background: var(--color-surface-0);
-}
-.device-header__views button {
-  min-height: 32px;
-  padding: var(--space-1) var(--space-3);
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-muted);
+  border-radius: var(--radius-btn);
+  color: var(--color-text);
   background: transparent;
-  font: var(--weight-label) var(--text-secondary)/var(--leading-control) var(--font-sans);
   cursor: pointer;
 }
-.device-header__views button:hover { background: var(--color-surface-2); }
-.device-header__views button:active { background: var(--color-surface-3); }
-.device-header__views button[aria-pressed="true"] {
-  color: var(--color-accent);
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-dim);
-}
-.device-header__views button:focus-visible,
+.device-header__agent-avatar > .companion-avatar { pointer-events: none; }
+.device-header__agent-avatar:hover:not(:disabled) { background: var(--color-surface-2); border-color: var(--color-border); }
+.device-header__agent-avatar:active:not(:disabled) { background: var(--color-surface-3); border-color: var(--color-border-strong); }
+.device-header__agent-avatar:focus-visible,
 .device-header__modes select:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.device-header__agent-avatar:disabled { opacity: .45; cursor: not-allowed; }
 .device-header__modes { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .device-header__modes label { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--text-caption); }
 .device-header__modes select {
@@ -48,30 +38,8 @@
 .device-header__modes select:hover:not(:disabled) { border-color: var(--color-accent-border); }
 .device-header__modes select:active:not(:disabled) { background: var(--color-surface-3); }
 .device-header__modes select:disabled { opacity: .45; cursor: not-allowed; }
-.device-agent-workspace {
-  display: flex;
-  flex: 1.5 1 65%;
-  min-width: 0;
-  min-height: 170px;
-  overflow: hidden;
-  background: var(--color-bg);
-}
-.device-page__body > .device-agent-workspace[hidden],
-.device-page__body > .device-state-workspace[hidden] { display: none !important; }
 @media (max-width: 580px) {
-  .device-page--behavior .device-page__header { flex-wrap: wrap; }
-  .device-header__views { margin-left: 0; }
   .device-header__modes { flex-basis: 100%; }
-}
-@media (max-width: 1023px) {
-  /* Intelligence editing needs a usable form viewport on a phone. Keep media
-     and conversation mounted so returning to orchestration restores them. */
-  .device-page--agent .device-overview,
-  .device-page--agent .device-page__chat { display: none; }
-  .device-page--agent .device-agent-workspace { flex: 1 1 auto; min-height: 0; }
-}
-@media (min-width: 1024px) {
-  .device-agent-workspace { grid-column: 1; grid-row: 2 / -1; min-height: 0; height: 100%; }
 }
 .device-page--behavior .device-page__body {
   --page-content-padding: var(--page-gutter);

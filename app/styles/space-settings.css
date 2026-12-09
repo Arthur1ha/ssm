@@ -1,13 +1,14 @@
 /* Space settings: navigation, quiet sections, and one persistent draft per task. */
-.space-settings-layer { position: fixed; inset: 0; z-index: 190; }
-.space-settings-layer[hidden], .space-settings-dialog [hidden] { display: none !important; }
-.space-settings__scrim { position: absolute; inset: 0; background: var(--color-scrim); }
-.management-dialog.space-settings-dialog {
+.settings-dialog-layer { position: fixed; inset: 0; z-index: 190; }
+.settings-dialog-layer[hidden], .settings-dialog [hidden] { display: none !important; }
+.settings-dialog__scrim { position: absolute; inset: 0; background: var(--color-scrim); }
+.management-dialog.settings-dialog {
   position: absolute; top: calc(var(--app-viewport-top, 0px) + 32px); bottom: auto;
   left: 50%; right: auto; transform: translateX(-50%);
   width: min(960px, calc(100vw - 64px)); height: min(720px, calc(var(--app-viewport-height, 100dvh) - 64px));
   max-height: calc(var(--app-viewport-height, 100dvh) - 64px);
-  display: grid; grid-template-columns: 196px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  display: grid; --settings-nav-width: 196px;
+  grid-template-columns: var(--settings-nav-width) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   padding: 0; overflow: hidden; background: var(--color-surface-1);
   border: 1px solid var(--color-border-strong); border-radius: var(--radius-dialog);
   box-shadow: var(--shadow-modal); color: var(--color-text);
@@ -65,6 +66,9 @@
 .space-settings-dialog .asset-empty { padding: var(--space-6) 0; color: var(--color-text-muted); }
 .space-settings-dialog .invite-drawer__body { padding: 0; }
 .space-settings-dialog .invite-pass { max-width: 480px; margin-inline: auto; }
+.space-settings-sharing { max-width: 520px; margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--color-border); }
+.space-settings-sharing h3 { margin: 0 0 var(--space-3); color: var(--color-text); font-size: var(--text-body); line-height: var(--leading-body); font-weight: var(--weight-label); }
+.space-settings-sharing .invite-pass { max-width: none; margin-inline: 0; align-items: flex-start; gap: var(--space-4); }
 .space-settings-dialog .action-feedback { margin-top: var(--space-3); }
 .space-settings-dialog .space-settings__steward { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .space-settings__steward .agent-workspace { flex: 1; height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -85,10 +89,10 @@
 .space-settings-dialog input:hover:not(:disabled), .space-settings-dialog select:hover:not(:disabled) { border-color: var(--color-text-dim); }
 .space-settings-dialog input:disabled, .space-settings-dialog select:disabled { opacity: var(--opacity-disabled); cursor: not-allowed; }
 @media (min-width: 1024px) {
-  .management-dialog.space-settings-dialog { top: calc(var(--app-viewport-top, 0px) + var(--app-viewport-height, 100dvh) / 2); transform: translate(-50%, -50%); }
+  .management-dialog.settings-dialog { top: calc(var(--app-viewport-top, 0px) + var(--app-viewport-height, 100dvh) / 2); transform: translate(-50%, -50%); }
 }
 @media (max-width: 1023px) {
-  .management-dialog.space-settings-dialog {
+  .management-dialog.settings-dialog {
     inset: var(--app-viewport-top, 0px) 0 auto; width: 100%; height: var(--app-viewport-height, 100dvh);
     max-height: var(--app-viewport-height, 100dvh); transform: none; border: 0; border-radius: 0;
     grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
@@ -112,4 +116,14 @@
 @media (pointer: coarse) {
   .space-settings-dialog .icon-button, .space-settings-dialog .btn { min-width: 44px; min-height: 44px; }
   .space-settings__steward .agent-workspace__nav button { min-height: 44px; }
+}
+
+/* Device and home settings share the frame above; the role owns its contents. */
+.management-dialog.device-agent-settings-dialog { grid-template-columns: minmax(0, 1fr); }
+.device-agent-settings__body { min-width: 0; min-height: 0; overflow: hidden; }
+.device-agent-settings-dialog .agent-workspace { grid-template-columns: var(--settings-nav-width) minmax(0, 1fr); }
+.device-agent-settings__header .companion-avatar { flex: 0 0 auto; }
+.device-agent-settings-dialog button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (max-width: 1023px) {
+  .device-agent-settings-dialog .agent-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 }

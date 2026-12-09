@@ -23,13 +23,19 @@ import json
 from cloud.go2.card import _build_go2_card
 from cloud.cards.builder import build_card_from_manifest
 from cloud.agents.common.training.catalog import catalog_for
+from cloud.agents.go2.personality.profile import TRAIT_SPECS as GO2_TRAITS
+from cloud.agents.lamp.personality.profile import TRAIT_SPECS as LAMP_TRAITS
 from edge.lamp_contract import FSM_VERSION
 dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring',
     'firmware_ver':'0.3.0','agent_type':'actuator','fsm_version':FSM_VERSION,
     'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
-print(json.dumps({key:{'card':card,'catalog':catalog_for(card)}
-    for key,card in [('go2',dog),('lamp',lamp)]}))
+print(json.dumps({key:{'card':card,'catalog':catalog_for(card),
+    'profile': {'name':'呆呆狗' if key=='go2' else '皮皮灯','prompt':'友好地回应。',
+        'autonomy_prompt':'多留意空间中的新变化。','revision':1,
+        'growth_supported':key=='go2','growth':{'enabled':key=='go2','locked_traits':[]},
+        'traits':{name:spec['default'] for name,spec in traits.items()},'trait_specs':traits}}
+    for key,card,traits in [('go2',dog,GO2_TRAITS),('lamp',lamp,LAMP_TRAITS)]}))
 `], {encoding:'utf8', maxBuffer:2 * 1024 * 1024,
   env:{...process.env, UV_CACHE_DIR:process.env.UV_CACHE_DIR || path.join(os.tmpdir(), 'ssm-uv-cache')}}));
 const html = fs.readFileSync('app/index.html', 'utf8');
@@ -106,9 +112,12 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         if (url === '/api/admin/device-candidates') return [];
         if (url === '/api/people' || url.endsWith('/navigation/locations')) return [];
         if (url === '/api/admin/invite') return {enabled:true,version:1,share_id:'simulated-space'};
-        if (url.endsWith('/personality')) return {name:getAgentDisplayName(decodeURIComponent(url.split('/')[3])),
-          prompt:'友好回应。',autonomy_prompt:'多留意空间中的新变化。',revision:1,traits:{curiosity:70},
-          trait_specs:{curiosity:{label:'好奇心',category:'autonomy',description:'影响空闲探索评估。',min:0,max:100}}};
+        if (url.endsWith('/personality')) {
+          const unitId=decodeURIComponent(url.split('/')[3]);
+          const entry=Object.values(__fixtures).find(row=>row.card.unit_id===unitId);
+          return entry?structuredClone(entry.profile):{name:'空间管家',prompt:'友好回应。',autonomy_prompt:'',
+            revision:1,growth_supported:false,traits:{},trait_specs:{}};
+        }
         return {};
       };
       window.useSsmCore=()=>({connected:true,agents:__agents,loadingAgents:false,hasLoadedAgents:true,
@@ -117,6 +126,10 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
       window.useActivityTimeline=()=>({activity:null,displayActivity:null,events:[],ending:false,error:null,endActivity(){}});
       window.useSendIntent=()=>({thinking:false,send(){}});
       window.__root=ReactDOM.createRoot(document.getElementById('root'));
+      const settingsReference=document.createElement('div');settingsReference.id='settings-layout-reference';document.body.append(settingsReference);
+      window.__settingsReferenceRoot=ReactDOM.createRoot(settingsReference);
+      window.__renderSettingsReference=()=>__settingsReferenceRoot.render(React.createElement(SpaceSettingsDialog,
+        {open:true,onClose(){},spaceName:'测试空间',onExit:async()=>{},onAddDevice(){}}));
       window.__render=kind=>{
         location.hash='';
         if (kind==='home') return __root.render(React.createElement(App,{key:kind,
@@ -140,7 +153,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         const selectors=['.space-header','.home-space','.space-page > .chat-panel','.device-page','.device-page__header',
           '.device-overview','.device-page__body','.device-state-workspace','.behavior-shelf',
           '.behavior-board__canvas','.device-page__chat','.chat-panel__scroll','.chat-panel__footer',
-          '.chat-input','.space-menu__panel','.device-agent-workspace','.agent-workspace','.space-drawer.is-open',
+          '.chat-input','.space-menu__panel','#device-agent-settings-dialog','.agent-workspace','.space-drawer.is-open',
           '.invite-drawer.is-open','.training-drawer'];
         return Object.fromEntries(selectors.map(selector=>{
           const node=document.querySelector(selector);
@@ -170,6 +183,18 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
     for (const [width,height] of sizes) {
       await page.setViewport({width,height});
       const desktop=width>=1024;
+      await page.evaluate(()=>__renderSettingsReference());
+      await page.waitForSelector('#space-settings-dialog',{visible:true});
+      const homeSettings=await page.$eval('#space-settings-dialog',node=>{
+        const rect=node.getBoundingClientRect(),style=getComputedStyle(node);
+        return {x:rect.x,y:rect.y,w:rect.width,h:rect.height,borderRadius:style.borderRadius,
+          background:style.backgroundColor,border:style.borderColor,shadow:style.boxShadow,
+          sharedFrame:node.matches('.management-dialog.settings-dialog')};
+      });
+      assert(homeSettings.sharedFrame,'Home settings must use the shared dialog frame');
+      await page.evaluate(()=>__settingsReferenceRoot.render(null));
+      await page.waitForSelector('#space-settings-dialog',{hidden:true});
+      assert.equal(await page.$eval('#root',node=>node.inert),false,'Closing the reference dialog left the page inert');
       for (const kind of (process.argv.includes('--devices-only')?['lamp','go2']:['home','lamp','go2'])) {
         const name=`${kind}-${width}x${height}`;
         await page.evaluate(kind=>__render(kind),kind);
@@ -284,20 +309,48 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         } else {
           assert.equal(await page.$('.device-header__settings,.device-settings-panel'),null,name+' retired settings must be absent');
           assert.equal(await page.$('a[href$="/agent"]'),null,name+' raw Agent Card has no user-facing link');
-          const graph=await page.$eval('.behavior-board__world',node=>node.innerHTML);
-          await page.click('[data-device-view="agent"]');
-          await page.waitForSelector('#device-agent-workspace .agent-workspace',{visible:true});
+          assert.equal(await page.$('[data-device-view],.device-agent-workspace'),null,name+' retired split intelligence view must be absent');
+          assert.equal(await page.$('.device-page__chat .chat-input__avatar'),null,name+' composer must not duplicate the device avatar');
+          await page.evaluate(()=>{window.__originalLayoutGraph=document.querySelector('.behavior-board__world');});
+          const transform=await page.$eval('.behavior-board__world',node=>node.style.transform);
+          const sourceCount=await page.evaluate(()=>__sources.length);
+          const trigger=await page.$('[data-device-agent-settings]');
+          assert(trigger,name+' must expose the device avatar settings entry');
+          assert.equal(await page.$eval('[data-device-agent-settings]',node=>Boolean(node.querySelector('.companion-avatar'))),true,name+' entry must display the actual device avatar');
+          await page.click('[data-device-agent-settings]');
+          await page.waitForSelector('#device-agent-settings-dialog .agent-workspace',{visible:true});
           await page.waitForSelector('[id^="agent-autonomy-"]',{visible:true});
-          const intelligence=await measure(),frame=intelligence['.device-agent-workspace'],editor=intelligence['.agent-workspace'];
-          assert(frame && frame.w>0 && frame.h>0,name+' intelligence has its own main work area');
-          assert(editor.scrollWidth<=editor.clientWidth+1,name+' intelligence editor overflows horizontally');
-          assert(frame.x>=0 && frame.right<=width+1 && frame.bottom<=height+1,name+' intelligence leaves the viewport');
-          if(desktop)closeEnough(frame.right,intelligence['.device-page__chat'].x,name+' intelligence retains the conversation column');
-          if(!desktop)assert(await page.$eval('.agent-workspace__content',node=>node.clientHeight>=100),name+' intelligence must leave usable space for editing');
+          const intelligence=await measure(),frame=intelligence['#device-agent-settings-dialog'],editor=intelligence['.agent-workspace'];
+          assert(frame && frame.w>0 && frame.h>0,name+' settings dialog must be visible');
+          closeEnough(frame.x,homeSettings.x,name+' settings share the home dialog x');
+          closeEnough(frame.y,homeSettings.y,name+' settings share the home dialog y');
+          closeEnough(frame.w,homeSettings.w,name+' settings share the home dialog width');
+          closeEnough(frame.h,homeSettings.h,name+' settings share the home dialog height');
+          const dialog=await page.$eval('#device-agent-settings-dialog',node=>{
+            const style=getComputedStyle(node);
+            return {sharedFrame:node.matches('.management-dialog.settings-dialog'),borderRadius:style.borderRadius,
+              background:style.backgroundColor,border:style.borderColor,shadow:style.boxShadow,
+              portal:node.closest('#root')===null,identity:!!node.querySelector('.companion-avatar'),
+              title:node.querySelector('#device-agent-settings-title')?.textContent};
+          });
+          assert(dialog.sharedFrame && dialog.portal,name+' settings must reuse the global shared frame');
+          assert(dialog.identity,name+' settings identity must show its device avatar');
+          assert.equal(dialog.title,'智能体设定');
+          for(const property of ['borderRadius','background','border','shadow'])assert.equal(dialog[property],homeSettings[property],name+' settings share the home '+property);
+          assert.equal(await page.$eval('#root',node=>node.inert),true,name+' settings must make background controls inert');
+          assert(editor.scrollWidth<=editor.clientWidth+1,name+' settings editor overflows horizontally');
+          assert(frame.x>=0 && frame.right<=width+1 && frame.bottom<=height+1,name+' settings leave the viewport');
+          if(desktop)assert(frame.w>intelligence['.device-page__chat'].w,name+' settings must not inherit the chat-column width');
+          assert(await page.$eval('.agent-workspace__content',node=>node.clientHeight>=100),name+' settings must leave usable space for editing');
+          assert.equal(await page.$$eval('#device-agent-settings-dialog .agent-workspace__nav button',nodes=>nodes.some(node=>node.textContent.trim()==='地点')),kind==='go2',name+' settings must preserve role-specific categories');
           await save(name+'-agent',intelligence);
-          await page.click('[data-device-view="orchestration"]');
-          await page.waitForSelector('#device-orchestration-workspace',{visible:true});
-          assert.equal(await page.$eval('.behavior-board__world',node=>node.innerHTML),graph,name+' view switching rebuilt the graph');
+          await page.keyboard.press('Escape');
+          await page.waitForSelector('#device-agent-settings-dialog',{hidden:true});
+          assert.equal(await page.$eval('#root',node=>node.inert),false,name+' settings left background controls inert');
+          assert.equal(await page.$eval('[data-device-agent-settings]',node=>node===document.activeElement),true,name+' closing settings must restore focus to the avatar entry');
+          assert.equal(await page.evaluate(()=>document.querySelector('.behavior-board__world')===__originalLayoutGraph),true,name+' settings remounted the graph');
+          assert.equal(await page.$eval('.behavior-board__world',node=>node.style.transform),transform,name+' settings lost graph zoom or pan');
+          assert.equal(await page.evaluate(()=>__sources.length),sourceCount,name+' settings recreated device state/media streams');
         }
       }
     }

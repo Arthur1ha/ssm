@@ -10,7 +10,7 @@ const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
 const scenarios=['--creation','--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
-scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-view');
+scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -230,7 +230,7 @@ const html = fs.readFileSync('app/index.html','utf8');
         const result=autoLayout(...args);
         return delayed?result.then(value=>new Promise(resolve=>{window.__releaseLayout=()=>resolve(value);})):result;
       };
-      window.__fixtures=fixture;window.__writes=[];window.__proposals=[];window.__records=[];window.__policies=[];window.__boards=[];
+      window.__fixtures=fixture;window.__writes=[];window.__proposals=[];window.__records=[];window.__policies=[];window.__boards=[];window.__agentProfiles={};
       window.__state={epoch:'editor-test',revision:1,connected:true,connection_state:'online',
         life_state:'idle',body_state:'standing',body_confirmation:'observed',body_telemetry_fresh:true,
         available_actions:['StandUp','StandDown','Sit','RiseSit','Hello','Stretch','Dance1','Dance2','Move','EnterMoveControl','StopMove'],
@@ -258,8 +258,18 @@ const html = fs.readFileSync('app/index.html','utf8');
         // Authoring scenarios deliberately disconnect media. Real video
         // negotiation is exercised by check_go2_media_frontend.cjs.
         if(url.split('?')[0]==='/api/go2/video/config')return {enabled:false,ice_servers:[]};
-        if(url.endsWith('/personality'))return {name:'呆呆狗',prompt:'热情而简短地回应。',autonomy_prompt:'',revision:1,
-          traits:{curiosity:70},trait_specs:{curiosity:{label:'好奇心',description:'影响空闲探索评估。',category:'autonomy',min:0,max:100}}};
+        if(url.endsWith('/personality')) {
+          const id=decodeURIComponent(url.split('/')[3]);
+          const profile=__agentProfiles[id] ||= {agent_id:id,name:id==='go2'?'呆呆狗':'皮皮灯',prompt:'热情而简短地回应。',autonomy_prompt:'',revision:1,
+            traits:{curiosity:70},trait_specs:{curiosity:{label:'好奇心',description:'影响空闲探索评估。',category:'autonomy',min:0,max:100}}};
+          if(options.method==='PUT') {
+            __writes.push({url,body:structuredClone(options.body)});
+            if(options.body.revision!==profile.revision)throw Object.assign(new Error('stale'),{status:409});
+            if(window.__holdAgentSave)await new Promise(resolve=>{window.__finishAgentSave=resolve;});
+            Object.assign(profile,structuredClone(options.body),{revision:profile.revision+1});
+          }
+          return structuredClone(profile);
+        }
         if(options.method && options.method!=='GET') __writes.push({url,body:structuredClone(options.body)});
         if(url.endsWith('/workboards'))return {unit_id:__fixtures[__key].card.unit_id,space_id:'main',
           boards:structuredClone(__boards.filter(item=>item.desired_status!=='removed')),owned_behavior_ids:[...new Set(__boards.map(item=>item.behavior_id).filter(Boolean))],cursor:__boards.reduce((sum,item)=>sum+item.revision,0)};
@@ -397,33 +407,55 @@ const html = fs.readFileSync('app/index.html','utf8');
     assert.equal(await page.$('[data-capability-tab="skills"]'),null,'Skills share the Actions category');
     assert.equal(await page.$eval('[data-capability-tab][aria-selected="true"]',node=>node.dataset.capabilityTab),'states',
       'First entry displays the device states');
-    if(process.argv.includes('--agent-view')) {
+    if(process.argv.includes('--agent-settings')) {
       assert.equal(await page.$('.device-header__settings,.device-settings-panel'),null);
       assert.equal(await page.$('a[href$="/agent"]'),null,'Agent Card is API-only');
+      assert.equal(await page.$('[data-device-view],#device-agent-workspace'),null,'Retired split intelligence view remains');
+      assert.equal(await page.$('.device-page__chat .chat-input__avatar'),null,'Device chat repeats the header companion');
+      assert(await page.$('[data-device-agent-settings] .companion-avatar'),'Settings entry uses the device companion');
       await page.evaluate(()=>{window.__originalGraph=document.querySelector('.behavior-board__world');});
       const before=await page.$eval('.behavior-board__world',node=>node.style.transform);
-      await page.click('[data-device-view="agent"]');
+      await page.click('[data-device-agent-settings]');
+      await page.waitForSelector('#device-agent-settings-dialog',{visible:true});
       await page.waitForSelector('#agent-autonomy-go2',{visible:true});
-      assert.equal(await page.$eval('#device-orchestration-workspace',node=>getComputedStyle(node).display),'none');
+      assert.equal(await page.$eval('#root',node=>node.inert),true,'Background remains interactive behind settings');
+      assert.equal(await page.$eval('#device-orchestration-workspace',node=>node.getClientRects().length>0),true,'Opening settings hides the behavior workspace');
+      assert.equal(await page.$eval('#device-agent-settings-title',node=>node.textContent),'智能体设定');
+      assert(await page.$('#device-agent-settings-dialog .companion-avatar'),'Settings includes the device identity');
       await page.type('#agent-autonomy-go2','有真实发现时再分享。');
       await page.click('.agent-workspace__nav button[aria-controls$="-profile"]');
       await page.type('#agent-name-go2','同伴');
       const draftName=await page.$eval('#agent-name-go2',node=>node.value);
-      await page.click('[data-device-view="orchestration"]');
-      await page.waitForSelector('#device-orchestration-workspace',{visible:true});
-      assert.equal(await page.evaluate(()=>document.querySelector('.behavior-board__world')===__originalGraph),true,'Switching work views remounted the graph');
-      assert.equal(await page.$eval('.behavior-board__world',node=>node.style.transform),before,'Switching work views lost graph zoom or pan');
-      await page.click('[data-device-view="agent"]');
-      await page.waitForSelector('#agent-name-go2',{visible:true});
-      assert.equal(await page.$eval('#agent-name-go2',node=>node.value),draftName,'Returning to intelligence lost its unsaved draft');
-      assert.equal(await page.$eval('#agent-autonomy-go2',node=>node.value),'有真实发现时再分享。','Category switching lost autonomous guidance');
-      await page.click('[aria-label="返回空间"]');
+      await page.click('[aria-label="关闭智能体设定"]');
       await page.waitForSelector('.confirmation-dialog',{visible:true});
       await page.click('.confirmation-dialog__actions button:first-child');
-      assert.equal(await page.$eval('#agent-name-go2',node=>node.value),draftName,'Cancelling navigation discarded the draft');
-      assert.equal(await page.evaluate(()=>__writes.length),0,'Browsing or drafting intelligence dispatched a command or saved without consent');
+      assert.equal(await page.$eval('#agent-name-go2',node=>node.value),draftName,'Cancelling close discarded the draft');
+      await page.click('[aria-label="关闭智能体设定"]');
+      await page.waitForSelector('.confirmation-dialog',{visible:true});
+      await page.click('.confirmation-dialog__actions button:last-child');
+      await page.waitForSelector('#device-agent-settings-dialog',{hidden:true});
+      assert.equal(await page.$eval('#root',node=>node.inert),false);
+      assert.equal(await page.$eval('[data-device-agent-settings]',node=>node===document.activeElement),true,'Close did not restore the companion button focus');
+      assert.equal(await page.evaluate(()=>document.querySelector('.behavior-board__world')===__originalGraph),true,'Settings remounted the graph');
+      assert.equal(await page.$eval('.behavior-board__world',node=>node.style.transform),before,'Settings lost graph zoom or pan');
+      await page.click('[data-device-agent-settings]');
+      await page.waitForSelector('#agent-name-go2',{visible:true});
+      assert.equal(await page.$eval('#agent-name-go2',node=>node.value),draftName,'Reopening settings lost its unsaved draft');
+      assert.equal(await page.$eval('#agent-autonomy-go2',node=>node.value),'有真实发现时再分享。','Category switching lost autonomous guidance');
+      assert.equal(await page.evaluate(()=>__writes.length),0,'Browsing or drafting settings saved without consent');
+      await page.evaluate(()=>{window.__holdAgentSave=true;});
+      await page.click('#device-agent-settings-dialog .agent-workspace__footer button[type="submit"]');
+      await page.waitForFunction(()=>typeof __finishAgentSave==='function');
+      assert.equal(await page.$eval('[aria-label="关闭智能体设定"]',node=>node.disabled),true,'Pending save permits closing');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.$eval('#device-agent-settings-dialog',node=>node.getClientRects().length>0),true,'Escape closed during a pending save');
+      await page.evaluate(()=>{__holdAgentSave=false;__finishAgentSave();});
+      await page.waitForFunction(()=>document.querySelector('#device-agent-settings-dialog .agent-workspace__footer [role="status"]')?.textContent==='已保存');
+      await page.click('[aria-label="关闭智能体设定"]');
+      await page.waitForSelector('#device-agent-settings-dialog',{hidden:true});
+      assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action)),false,'Settings invoked a physical command');
       assert.deepEqual(errors,[]);
-      console.log('PASS: device views preserve the mounted graph, zoom and both intelligence drafts; navigation protects unsaved changes; retired settings/Card UI stay absent.');
+      console.log('PASS: companion settings entry, shared modal identity, draft retention, close/save guards, focus restoration and mounted behavior canvas; retired split view and chat companion are absent.');
       return;
     }
     if(process.argv.includes('--trigger-labels')) {

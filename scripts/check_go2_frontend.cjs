@@ -173,7 +173,7 @@ async function checkInteractions() {
       async command(unitId,action,params){calls.push({kind:'command',unitId,action,params});return {result:'accepted'};},
       async executeBehavior(unitId,payload){calls.push({kind:'behavior',unitId,payload});return {result:'ok'};}},
     EventSource:function(){sources.push(this);this.close=()=>{};},
-    AgentWorkspace:()=>null,apiErrorText:error=>error.message});
+    DeviceAgentSettingsDialog:()=>null,apiErrorText:error=>error.message});
   for(const file of files)vm.runInContext(compile(file),ui,{filename:file});
   vm.runInContext(read('app/src/utils/behaviorDraft.js'),ui);
   ui.BehaviorDraft=ui.window.BehaviorDraft;
@@ -244,23 +244,28 @@ async function checkInteractions() {
   await board(render()).props.onSave({definition,name:'新草案'});tree=render();
   assert.equal(board(tree).props.proposal,null,'A confirmed proposal remained editable as a new proposal');
   assert.equal(board(tree).props.record.revision,2,'The saved server revision was lost after confirmation');
-  const findView=(node,view)=>!node || typeof node!=='object'?null:Array.isArray(node)
-    ? node.map(item=>findView(item,view)).find(Boolean)
-    : node.props?.['data-device-view']===view?node:findView(node.props?.children,view);
+  const findSettingsButton=node=>!node || typeof node!=='object'?null:Array.isArray(node)
+    ? node.map(findSettingsButton).find(Boolean)
+    : Object.hasOwn(node.props || {},'data-device-agent-settings')?node:findSettingsButton(node.props?.children);
   const originalFocus=find(tree,ChatPanel).props.focusKey;
-  findView(tree,'agent').props.onClick();tree=render();
-  assert.equal(board(tree).props.active,false,'The hidden graph remained interactive');
-  assert.ok(find(tree,ui.AgentWorkspace),'Agent view must mount the shared workspace');
-  assert.equal(find(tree,ChatPanel).props.focusKey,null,'Hidden teaching focus leaked into agent chat');
-  find(tree,ChatPanel).props.onSend('普通聊天不应编辑隐藏的编排');
+  assert.equal(findSettingsButton(tree).props['aria-label'],'打开智能体设定');
+  assert.equal(find(tree,ChatPanel).props.inputAvatar,undefined,'Device chat still repeats its header avatar');
+  findSettingsButton(tree).props.onClick();tree=render();
+  assert.equal(board(tree).props.active,false,'The graph remained interactive behind settings');
+  assert.equal(find(tree,ui.DeviceAgentSettingsDialog).props.open,true,'The avatar must open settings');
+  const chatCount=calls.filter(call=>call.action==='chat').length;
+  find(tree,ChatPanel).props.onSend('设置打开时背景聊天不应派发');
   await new Promise(resolve=>setImmediate(resolve));
-  const unscoped=calls.findLast(call=>call.action==='chat');
-  assert.equal(Object.hasOwn(unscoped.params,'selection'),false);
-  assert.equal(Object.hasOwn(unscoped.params,'behavior_draft'),false);
-  findView(render(),'orchestration').props.onClick();tree=render();
+  assert.equal(calls.filter(call=>call.action==='chat').length,chatCount,'Background chat dispatched behind the modal');
+  find(tree,ui.DeviceAgentSettingsDialog).props.onBusyChange(true);tree=render();
+  find(tree,ui.DeviceAgentSettingsDialog).props.onClose();tree=render();
+  assert.equal(find(tree,ui.DeviceAgentSettingsDialog).props.open,true,'Settings closed while a save was pending');
+  find(tree,ui.DeviceAgentSettingsDialog).props.onBusyChange(false);tree=render();
+  find(tree,ui.DeviceAgentSettingsDialog).props.onClose();tree=render();
+  assert.equal(find(tree,ui.DeviceAgentSettingsDialog).props.open,false);
   assert.equal(board(tree).props.active,true);
   assert.equal(board(tree).props.record.revision,2);
-  assert.deepEqual(find(tree,ChatPanel).props.focusKey,originalFocus,'View switching discarded the selected teaching');
+  assert.deepEqual(find(tree,ChatPanel).props.focusKey,originalFocus,'Closing settings discarded the selected teaching');
   training.records=[record];render();
   sources[0].onmessage({data:JSON.stringify({...initial,epoch:'b',revision:1,body_state:null})});
   assert.equal(board(render()).props.liveState.body_state,null);
@@ -285,7 +290,7 @@ async function checkInteractions() {
   assert.equal(requests.includes('/api/go2/autonomy'),false,'Hidden autonomy management still loaded state');
   assert.equal(requests.includes('/api/go2/other-mode'),true,'Other declared settings stopped loading');
   hooks.forEach(hook=>hook?.cleanup?.());
-  console.log('PASS: triangle identity, draft isolation across agent views, confirmed revisions, child facts, SSE/device isolation, and Card modes.');
+  console.log('PASS: triangle identity, avatar settings and busy protection, background chat isolation, confirmed revisions, child facts, SSE/device isolation, and Card modes.');
 }
 
 (async()=>{

@@ -138,7 +138,7 @@ function AdminSpaceDrawer({ open, onClose, onDevicesChanged, onSpaceRenamed,
     || { device_id: id, name: id, description: '设备信息暂不可用', online: null });
   const contents = <div ref={bodyRef} className={embedded ? 'space-settings-section space-settings-assets' : 'space-drawer__body'} aria-busy={loading}>
     {embedded && <div className="space-settings-section__heading">
-      <h2 tabIndex={-1}>{section === 'devices' ? '设备' : '基本信息'}{section === 'devices' && space && <span className="space-settings-section__count">{members.length} 台</span>}</h2>
+      <h2 tabIndex={-1}>{section === 'devices' ? '设备' : '空间信息'}{section === 'devices' && space && <span className="space-settings-section__count">{members.length} 台</span>}</h2>
       {section === 'devices' && <div className="space-settings-section__actions">{refresh}{addDevice}</div>}
     </div>}
     {feedback('refresh')}

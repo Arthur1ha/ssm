@@ -34,7 +34,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     for (const file of ['utils/inputAttributes.js','utils/agentMeta.js','utils/qrLibrary.js','utils/qrcode.vendor.js',
       'ApiClient.js','components/Icon.jsx','components/Toast.jsx','components/ConfirmationDialog.jsx','components/SessionGate.jsx',
       'components/SpaceMenu.jsx','components/AdminSpaceDrawer.jsx','components/SpacePeopleDrawer.jsx',
-      'components/AgentWorkspace.jsx','components/SpaceSettingsDialog.jsx'])
+      'components/SettingsDialog.jsx','components/AgentWorkspace.jsx','components/SpaceSettingsDialog.jsx'])
       await page.addScriptTag({content:compile('app/src/'+file)});
     if (process.env.SSM_CHECK_FONT) {
       await page.evaluate(async data => {
@@ -144,7 +144,9 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       assert.equal(await page.$eval(panel,node=>node.inert),false);
       assert.equal(await page.$$eval(`${panel} [data-settings-section]`,nodes=>nodes.every(node=>
         document.getElementById(node.getAttribute('aria-controls')))),true,'Each settings category controls a stable existing panel');
-      for(const key of ['general','devices','people','steward','share']){
+      assert.equal(await page.$(`${panel} [data-settings-section="share"]`),null,'Sharing belongs to space information');
+      assert.equal(await page.$eval(section('general'),node=>node.textContent.trim()),'空间信息');
+      for(const key of ['general','devices','people','steward']){
         if(process.env.SSM_CHECK_VERBOSE)console.log('Checking settings:',width,key);
         await navigate(key);
         await assertLayout();
@@ -152,6 +154,10 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           await page.waitForSelector('#space-name');
           assert.equal(await page.$$eval('.space-settings-assets button[aria-label*="刷新"]',nodes=>nodes.filter(node=>node.getClientRects().length).length),0,
             'A name form does not need a persistent refresh control');
+          await page.waitForSelector('.space-settings-sharing .invite-pass__qr canvas');
+          await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedInvite=text;}}}));
+          await page.click('[aria-label="复制邀请链接"]');
+          await page.waitForFunction(()=>window.__copiedInvite?.includes('#invite=simulated-stable-space-share-code'));
         }
         if(key==='devices'){
           await page.waitForSelector('.space-device-option');
@@ -178,12 +184,6 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           await page.waitForSelector('#agent-autonomy-cloud_orchestrator');
           assert((await page.$eval('#agent-autonomy-cloud_orchestrator',node=>node.getBoundingClientRect().height))<=136,
             'Short instructions use a compact editor inside settings');
-        }
-        if(key==='share'){
-          await page.waitForSelector('.invite-pass__qr canvas');
-          await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedInvite=text;}}}));
-          await page.click('[aria-label="复制邀请链接"]');
-          await page.waitForFunction(()=>window.__copiedInvite?.includes('#invite=simulated-stable-space-share-code'));
         }
         await screenshot(`settings-${key}-${width}`);
       }
