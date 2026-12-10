@@ -11,6 +11,41 @@ ANGULAR_ACCELERATION = 1.2  # rad/s²
 CONTROL_INTERVAL_S = .05
 COMMAND_TTL_S = .3
 MIN_TURN_TARGET = .35  # target floor; not a measured guarantee of hardware motion
+STOP_LINEAR_SPEED_M_S = .035
+STOP_ANGULAR_SPEED_RAD_S = .08
+STOP_EVIDENCE_FRESH_S = .5
+STOP_SETTLE_S = .2
+
+
+class VelocityDeadlines:
+    """One output deadline plus an optional independent input deadline.
+
+    A resampler proves the output is alive, never that its user is still there.
+    These clocks have different evidence, but share one earliest-expiry timer.
+    """
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.output_at = None
+        self.input_at = None
+
+    def sent(self, now, ttl=COMMAND_TTL_S):
+        if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
+            raise ValueError('invalid_velocity_deadline')
+        self.output_at = now + min(ttl, COMMAND_TTL_S)
+
+    def received(self, now, ttl):
+        if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
+            raise ValueError('invalid_velocity_input_deadline')
+        self.input_at = now + ttl
+
+    @property
+    def next(self):
+        deadlines = [(value, kind) for value, kind in (
+            (self.output_at, 'output'), (self.input_at, 'input')) if value is not None]
+        return min(deadlines) if deadlines else (None, None)
 
 
 class TurnProgress:

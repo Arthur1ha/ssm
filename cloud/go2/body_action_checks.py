@@ -32,8 +32,11 @@ def robot(monkeypatch, tmp_path):
         robot.sent.append(options['api_id'])
         return {'data': {'header': {'status': {'code': 0}}}}
 
+    def stream(topic, *, data, **kwargs):
+        robot.sent.append(data['header']['identity']['api_id'])
+
     robot._conn = SimpleNamespace(datachannel=SimpleNamespace(pub_sub=SimpleNamespace(
-        publish_request_new=publish, publish_without_callback=lambda *a, **kw: None)))
+        publish_request_new=publish, publish_without_callback=stream)))
     # This suite isolates posture preparation; connection gait setup has its
     # own checks and must not add mode/gait RPCs to the asserted body sequence.
     robot._native_motion_connection = robot._classic_walk_connection = robot._conn
@@ -64,8 +67,9 @@ async def start(robot, command, **kwargs):
 
 
 async def finish_target(robot, command):
+    expected_api = 2049 if command == 'EnterMoveControl' else ACTIONS[command].api_id
     for _ in range(100):
-        if robot.sent and robot.sent[-1] == ACTIONS[command].api_id:
+        if robot.sent and robot.sent[-1] == expected_api:
             break
         await asyncio.sleep(.01)
     if command != 'EnterMoveControl':
@@ -88,7 +92,7 @@ async def test_every_standing_action_waits_for_correct_rise_receipt(robot, sourc
     assert result['result'] == ('accepted' if command == 'EnterMoveControl' else 'ok')
     assert result['preparation']['result'] == 'ok'
     if command == 'EnterMoveControl':
-        assert robot.sent == [ACTIONS[stand].api_id, ACTIONS['StopMove'].api_id]
+        assert robot.sent == [ACTIONS[stand].api_id, 2049]
         assert robot.runtime.data['control_mode'] == 'remote'
     else:
         assert robot.sent == [ACTIONS[stand].api_id, ACTIONS[command].api_id]
@@ -160,7 +164,7 @@ async def test_task_cancellation_cancels_preparation_and_prevents_target(robot, 
     await router.go2_task_cancel(record.task_id, USER)
     await chat_tasks.wait(record, 1)
     assert record.task.cancelled(), record.result
-    assert robot.sent == [ACTIONS['RiseSit'].api_id]
+    assert robot.sent == [ACTIONS['RiseSit'].api_id, ACTIONS['StopMove'].api_id]
 
 
 @pytest.mark.asyncio
@@ -205,7 +209,7 @@ async def test_moving_to_body_action_waits_for_observed_stop(robot):
     assert robot.runtime.data['control_mode'] == 'normal'
     robot.move_velocity(0, 0, 0)  # disabling the UI also releases its stick
     for _ in range(3):
-        robot._on_state({'data':{'velocity':[0,0,0]}})
+        robot._on_state({'data':{'velocity':[0,0,0], 'yaw_speed': 0}})
     await finish_target(robot, 'Sit')
     result = await chat_tasks.wait(record, 5)
     assert result['result'] == 'ok'

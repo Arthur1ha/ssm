@@ -48,8 +48,8 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 - `state_field` 缺省绑定主区域；`enabled_when` 为字段到标量或标量数组的 AND 匹配，不执行表达式。`requires_connection/preview_only` 分别约束连接及当前态预览。
 - `modes[]` 含 `id/label/options/get/set_action`，可用 `state_field` 绑定实时值并优先于初始化 GET；切换经 `/api/commands/{unit_id}` 校验管理员及允许值。模式不代表当前物理状态。
 - 原生按钮由认证入口标记 `direct_control`，按确切动作及参数执行，不加载教导或合并教导默认值。浏览器、模型及内部 Header 均不能声明该标记；权限、目标代次、账本与设备门禁照常校验。
-- 持续移动通过转换 `velocity_control={action,prepare_action,stop_action,params_schema,directions}` 声明方向及速度，标记 `training_disabled=true`。每个手势使用新 `controller_id`、递增 `sequence`；停止先到也须退役该 ID，旧帧不得恢复控制。`superseded_velocity` 仅丢弃旧帧，`velocity_controller_closed` 终止续传。
-- 区域 `prepare_action:{via,action}` 要求先确认准备姿态再执行后续动作。Go2 使用原生 `StopMove`；停止、取消任务与停止探索分别处理，清理成功不表示真实停稳。
+- 持续移动通过转换 `velocity_control={action,prepare_action,stop_action,params_schema,directions}` 声明方向及速度，标记 `training_disabled=true`。准备只建立移动通道及必要步态，不隐含位移或原生停止。每次连续控制使用新 `controller_id`、递增 `sequence`；停止先到也须退役该 ID，旧帧不得恢复控制。`superseded_velocity` 仅丢弃旧帧，`velocity_controller_closed` 终止续传。输入有效期与速度输出有效期分别判断，设备侧重采样不得刷新原输入期限；运动入口共享输出和停止生命周期。
+- 区域 `prepare_action:{via,action}` 要求先确认准备姿态再执行后续动作。Go2 使用原生 `StopMove`；停止、取消任务与停止探索分别处理，停止请求或清理成功不表示真实停稳，也不能完成待确认的原生身体动作。同一目标、连接、定位会话、租约及运动代次内可复用仍新鲜的真实停稳证据；新动作、权属变化、取消或证据失效后须重新确认。
 
 ## 教导与事件
 

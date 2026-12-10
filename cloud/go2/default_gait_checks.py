@@ -66,7 +66,7 @@ async def test_tasks_and_joystick_reselect_classic_after_native_stop():
     robot, rpc, packets = robot_at_stand()
     robot._classic_walk_connection = None
     await robot.send_command('EnterMoveControl')
-    assert [c.args[1]['api_id'] for c in rpc.await_args_list] == [1003, 2049]
+    assert [c.args[1]['api_id'] for c in rpc.await_args_list] == [2049]
     assert rpc.await_args.args[1]['parameter'] == {'data': True}
     packets.assert_not_called()
     try:
@@ -81,7 +81,7 @@ async def test_tasks_and_joystick_reselect_classic_after_native_stop():
         replacement, replacement_rpc, _ = robot_at_stand()
         robot._conn = replacement._conn
         await robot.send_command('EnterMoveControl')
-        assert [c.args[1]['api_id'] for c in replacement_rpc.await_args_list] == [1003, 2049]
+        assert [c.args[1]['api_id'] for c in replacement_rpc.await_args_list] == [2049]
     finally:
         robot.move_velocity(0, 0, 0)
 
@@ -188,7 +188,8 @@ async def test_unconfirmed_gait_blocks_move_and_keeps_stop_available(reply):
     packets.assert_not_called()  # Rejected Move never started a velocity stream.
     rpc.return_value = {'data': {'header': {'status': {'code': 0}}}}
     assert (await robot.send_command('StopMove'))['result'] == 'accepted'
-    assert rpc.await_args.args[1]['api_id'] == 1003
+    assert [c.args[1]['api_id'] for c in rpc.await_args_list] == [2049]
+    packets.assert_not_called()  # Already stationary; no extra native action.
 
 
 @pytest.mark.asyncio

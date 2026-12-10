@@ -87,7 +87,8 @@ def test_old_life_completion_cannot_end_new_task_or_new_epoch():
     assert state.snapshot()['life_state'] == 'idle'
 
 
-def test_elapsed_time_does_not_block_confirmed_body_motion_or_rest(monkeypatch):
+@pytest.mark.asyncio
+async def test_elapsed_time_does_not_block_confirmed_body_motion_or_rest(monkeypatch):
     from cloud.go2.tools import executor
     robot = robot_at('standing')
     before = robot.state_snapshot()
@@ -106,6 +107,7 @@ def test_elapsed_time_does_not_block_confirmed_body_motion_or_rest(monkeypatch):
         executor.check_motion_preconditions(name, {}, context)
     robot.move_velocity(.1, 0, 0)
     robot._conn.datachannel.pub_sub.publish_without_callback.assert_called()
+    robot.move_velocity(0, 0, 0)
 
 
 @pytest.mark.asyncio

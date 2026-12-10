@@ -17,7 +17,9 @@ from cloud.go2.connection.fsm import CommandBlocked
 from cloud.go2.control import control_lease, LeaseConflict
 from cloud.go2.actions import (VELOCITY_LIMITS, resolve_move_speed,
     MOVE_DISTANCE_TOLERANCE_M, MOVE_ANGLE_TOLERANCE_RAD)
-from cloud.go2.motion import COMMAND_TTL_S, CONTROL_INTERVAL_S, TurnProgress, VelocityProfile, turn_velocity
+from cloud.go2.motion import (COMMAND_TTL_S, CONTROL_INTERVAL_S, TurnProgress, VelocityProfile,
+                             turn_velocity, STOP_EVIDENCE_FRESH_S, STOP_LINEAR_SPEED_M_S,
+                             STOP_ANGULAR_SPEED_RAD_S, STOP_SETTLE_S)
 from cloud.observability import emit_agent_event
 
 logger = logging.getLogger(__name__)
@@ -102,6 +104,8 @@ class MotionController:
         self.task_records: dict[str, dict] = {}
         self._life_tokens = {}
         self.last_stop_diagnostics = {}
+        self._stop_evidence = None
+        self._stop_generation = 0
 
     @property
     def localization_session(self):
@@ -123,6 +127,8 @@ class MotionController:
         if runtime is not None and (runtime.active_reason() or go2.body_ready_reason() or go2.body_state not in {'standing', 'moving'} or go2.pending_action):
             raise ValueError(runtime.active_reason() or 'body_not_ready')
         self.stop()
+        self._stop_evidence = None
+        self._stop_generation += 1
         self.task_id = uuid.uuid4().hex
         if runtime is not None and runtime.life_task_available:
             self._life_tokens[self.task_id] = runtime.begin_life('play', owner_session_id, self.task_id)
@@ -366,6 +372,7 @@ class MotionController:
             async def send_motion(vx, vy, yaw, pose):
                 """Require progress in the dimension actually being commanded."""
                 nonlocal last_command, motion_started, last_control_stamp, motion_gap_since, run_lease
+                self._stop_evidence = None
                 from cloud.go2.navigation.scope import check_navigation_motion
                 try:
                     check_navigation_motion()
@@ -1009,7 +1016,7 @@ class MotionController:
                         owner and owner.owner_session_id == self.owner_session_id
                         and (not loc.get('_move_control') or self._owns_move_control(loc['_move_control']))
                         and loc["session_id"] == getattr(go2, "_odom_session_id", None))):
-                    go2.move_velocity(0, 0, 0)
+                    self._request_stop()
             except (RuntimeError, ValueError):
                 logger.warning("[Go2/Nav] stop packet could not be sent")
             if planning_task is not None:
@@ -1136,17 +1143,122 @@ class MotionController:
         return (odom, grid), None
 
 
+    def _stop_identity(self):
+        from cloud.space.execution import current_context
+        context = current_context()
+        owner = control_lease.snapshot()
+        return (id(go2), id(getattr(go2, '_conn', None)),
+                getattr(go2, '_odom_session_id', None), getattr(go2, '_motion_epoch', None),
+                context.session_id, context.goal_revision,
+                (owner.owner_session_id, owner.generation) if owner else None,
+                self._stop_generation)
+
+    @staticmethod
+    def _pose_speeds(previous, pose, dt):
+        if not previous or dt <= 0:
+            return math.inf, math.inf
+        return (math.hypot(pose['x'] - previous['x'], pose['y'] - previous['y']) / dt,
+                abs(_normalize_angle(pose['heading'] - previous['heading'])) / dt)
+
+    @staticmethod
+    def _sport_speeds():
+        # Pose-only adapters use timestamped odometry. A sport-capable adapter
+        # must supply fresh complete velocities rather than silently downgrade.
+        if not hasattr(go2, '_sport_state_observed_at') and not hasattr(go2, '_robot_state'):
+            return None
+        stamp = getattr(go2, '_sport_state_observed_at', None)
+        sport = getattr(go2, '_robot_state', {})
+        velocity, yaw = sport.get('velocity'), sport.get('yaw_speed')
+        if (type(stamp) not in (int, float) or not math.isfinite(stamp)
+                or not 0 <= time.monotonic() - stamp <= STOP_EVIDENCE_FRESH_S
+                or not isinstance(velocity, (list, tuple)) or len(velocity) < 2
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in velocity[:2])
+                or type(yaw) not in (int, float) or not math.isfinite(yaw)):
+            return math.inf, math.inf
+        return math.hypot(*velocity[:2]), abs(yaw)
+
+    def _usable_stop_evidence(self):
+        evidence = self._stop_evidence
+        if evidence is None:
+            return False
+        from cloud.space.execution import current_context
+        from cloud.space.user_goals import get_goal_registry
+        context = current_context()
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            task = None
+        stamp = getattr(go2, 'odom_received_at', None)
+        pose = go2.odom
+        runtime = runtime_for(go2)
+        usable = (evidence['identity'] == self._stop_identity()
+                  and getattr(go2, '_motion_epoch', None) is not None
+                  and getattr(go2, 'is_connected', False)
+                  and getattr(go2, 'odom_frame_id', None) == 'odom'
+                  and (not context.expires_at or context.expires_at > time.time())
+                  and (not context.goal_revision or get_goal_registry().is_current(context.goal_revision))
+                  and not (task and task.cancelling())
+                  and type(stamp) in (int, float) and math.isfinite(stamp)
+                  and 0 <= time.monotonic() - stamp <= STOP_EVIDENCE_FRESH_S
+                  and stamp >= evidence['stamp']
+                  and pose and all(type(pose.get(k)) in (int, float) and math.isfinite(pose[k])
+                                   for k in ('x', 'y', 'heading'))
+                  and getattr(go2, 'pending_action', None) is None
+                  and not getattr(go2, '_velocity_command_active', False)
+                  and (runtime is None or (
+                      runtime.data.get('body_state') == 'standing'
+                      and runtime.data.get('body_confirmation') == 'observed'
+                      and runtime.data.get('body_telemetry_fresh') is True)))
+        if usable:
+            if stamp == evidence['stamp']:
+                usable = all(pose[k] == evidence['pose'][k] for k in ('x', 'y', 'heading'))
+            else:
+                linear, angular = self._pose_speeds(evidence['pose'], pose, stamp - evidence['stamp'])
+                usable = linear <= STOP_LINEAR_SPEED_M_S and angular <= STOP_ANGULAR_SPEED_RAD_S
+            sport = self._sport_speeds()
+            if sport is not None:
+                usable = usable and sport[0] <= STOP_LINEAR_SPEED_M_S and sport[1] <= STOP_ANGULAR_SPEED_RAD_S
+        if not usable:
+            self._stop_evidence = None
+        return bool(usable)
+
+    def _request_stop(self):
+        if not self._usable_stop_evidence():
+            go2.move_velocity(0, 0, 0)
+
+
     async def _confirm_stopped(self, goal, heading, arrival_tolerance=ARRIVAL_THRESHOLD,
                                heading_tolerance=HEADING_THRESHOLD,
                                *, _move_control=None, _turn_progress=None, _lease=None):
+        owner = control_lease.snapshot()
+        if ((_lease is not None and (owner is None or
+                (owner.owner_session_id, owner.generation) != (_lease.owner_session_id, _lease.generation)))
+                or _move_control and not self._owns_move_control(_move_control)):
+            self._stop_evidence = None
+            self.last_stop_diagnostics = {'reason': 'control_owner_changed', 'samples': 0}
+            return False
+        if self._usable_stop_evidence():
+            pose = go2.odom
+            near_goal = goal is None or math.hypot(pose['x'] - goal[0], pose['y'] - goal[1]) < arrival_tolerance
+            heading_ok = heading is None or abs(_normalize_angle(pose['heading'] - heading)) <= heading_tolerance
+            if near_goal and heading_ok:
+                self.last_trusted_pose = pose.copy()
+                if _turn_progress is not None:
+                    _turn_progress.observe(pose['heading'], go2.odom_received_at)
+                self.last_stop_diagnostics = {**self._stop_evidence['diagnostics'], 'reused': True}
+                return True
+        self._stop_evidence = None
         started = time.monotonic()
         self.last_stop_diagnostics = {"reason": "awaiting_fresh_pose", "samples": 0}
         go2.move_velocity(0, 0, 0)
         motion_epoch = getattr(go2, '_motion_epoch', None)
+        stop_identity = self._stop_identity()
         previous_stamp = getattr(go2, "odom_received_at", None)
         previous_pose = go2.odom
+        previous_sport_stamp = getattr(go2, '_sport_state_observed_at', None)
         expected_session = getattr(go2, "_odom_session_id", None)
         samples = 0
+        stable_since = None
         deadline = started + STOP_CONFIRMATION_S
         # Movement starts from observed standing. Reaching an odom goal alone
         # cannot finish before the body's own feedback has settled as well.
@@ -1186,16 +1298,21 @@ class MotionController:
             if getattr(go2, "odom_frame_id", None) != "odom":
                 diagnostic("odom_frame_mismatch")
                 return False
+            if self._stop_identity() != stop_identity:
+                diagnostic('motion_or_control_changed')
+                return False
             age = None if stamp is None else time.monotonic() - stamp
             if (type(stamp) not in (int, float) or not math.isfinite(stamp)
-                    or age < 0):
+                    or not 0 <= age <= STOP_EVIDENCE_FRESH_S):
                 # Zero velocity is already sent. A receiver scheduling gap may
                 # recover within the original stop window, but earns no proof.
                 samples = 0
+                stable_since = None
+                unchanged = stamp == previous_stamp
                 previous_stamp, previous_pose = stamp, None
-                diagnostic("localization_unavailable", pose_age_s=age)
+                diagnostic('awaiting_new_pose' if unchanged else 'localization_unavailable', pose_age_s=age)
                 continue
-            if stamp == previous_stamp:
+            if previous_stamp is not None and stamp <= previous_stamp:
                 diagnostic("awaiting_new_pose", pose_age_s=age)
                 continue
             pose = go2.odom
@@ -1213,23 +1330,45 @@ class MotionController:
             near_goal = goal is None or math.hypot(pose["x"] - goal[0], pose["y"] - goal[1]) < arrival_tolerance
             heading_ok = (heading is None or
                           abs(_normalize_angle(pose["heading"] - heading)) <= heading_tolerance)
-            still = math.hypot(pose["x"] - previous_pose["x"],
-                               pose["y"] - previous_pose["y"]) <= 0.02
-            still = still and abs(_normalize_angle(pose["heading"] - previous_pose["heading"])) <= .03
+            dt = stamp - previous_stamp if previous_stamp is not None else 0.
+            linear_speed, angular_speed = self._pose_speeds(previous_pose, pose, dt)
+            sport = self._sport_speeds()
+            if sport is not None:
+                linear_speed, angular_speed = sport
+                sport_stamp = getattr(go2, '_sport_state_observed_at', None)
+                if (math.isfinite(linear_speed) and math.isfinite(angular_speed)
+                        and previous_sport_stamp is not None and sport_stamp <= previous_sport_stamp):
+                    diagnostic('awaiting_new_velocity', pose_age_s=age)
+                    previous_stamp, previous_pose = stamp, pose
+                    continue
+                observation_stamp = sport_stamp
+                previous_sport_stamp = sport_stamp
+            else:
+                observation_stamp = stamp
+            still = linear_speed <= STOP_LINEAR_SPEED_M_S and angular_speed <= STOP_ANGULAR_SPEED_RAD_S
             if _turn_progress is not None:
                 # A small angle between samples is not a stationary angular
                 # velocity: .03 rad per .1 s still means .3 rad/s. Use the
                 # observed rate before allowing a reverse correction, with
                 # the same angular motion boundary as body telemetry.
-                still = still and abs(_turn_progress.angular_velocity) <= .08
-            samples = min(3, samples + 1) if near_goal and heading_ok and still else 0
+                still = still and abs(_turn_progress.angular_velocity) <= STOP_ANGULAR_SPEED_RAD_S
+            stable_since = (observation_stamp if stable_since is None else stable_since) if (
+                near_goal and heading_ok and still) else None
+            samples = min(3, samples + 1) if stable_since is not None else 0
+            if samples == 3 and observation_stamp - stable_since < STOP_SETTLE_S - 1e-9:
+                samples = 2
             diagnostic(("confirmed" if standing_confirmed() else "standing_unconfirmed")
                        if samples == 3 else "awaiting_stable_pose",
                        near_goal=near_goal, heading_ok=heading_ok, still=still,
-                       **({'angular_velocity_rad_s': _turn_progress.angular_velocity}
-                          if _turn_progress is not None else {}))
+                       linear_velocity_m_s=linear_speed if math.isfinite(linear_speed) else None,
+                       angular_velocity_rad_s=angular_speed if math.isfinite(angular_speed) else None,
+                       velocity_source='sport' if sport is not None else 'odometry')
             previous_stamp, previous_pose = stamp, pose
         confirmed = samples == 3 and standing_confirmed()
+        if confirmed:
+            self._stop_evidence = {'identity': stop_identity, 'connection': getattr(go2, '_conn', None),
+                                   'stamp': previous_stamp, 'pose': self.last_trusted_pose.copy(),
+                                   'diagnostics': self.last_stop_diagnostics.copy()}
         if not confirmed:
             logger.warning("[Go2/Nav] stop confirmation unavailable: %s", self.last_stop_diagnostics)
         return confirmed
@@ -1258,6 +1397,8 @@ class MotionController:
         if owner_session_id is not None and self.owner_session_id != owner_session_id:
             return False
         if self._task and not self._task.done():
+            self._stop_evidence = None
+            self._stop_generation += 1
             if not self._task.cancelling():
                 self._task.cancel()
             self.status, self.reason, self.message = "cancelled", "cancelled", "导航已取消"
@@ -1272,7 +1413,7 @@ class MotionController:
         self.patrol_stops = []
         self.owner_session_id = None
         try:
-            go2.move_velocity(0, 0, 0)
+            self._request_stop()
         except (RuntimeError, ValueError):
             pass
         return True

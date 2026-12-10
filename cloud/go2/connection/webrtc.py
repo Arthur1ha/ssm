@@ -15,7 +15,7 @@ from cloud.go2.actions import (VELOCITY_LIMITS, ACTIONS, SPORT_COMMANDS, STABLE_
 from cloud.go2.connection.sensors import Go2Sensors
 from cloud.go2.connection.video import Go2Video
 from cloud.go2.connection.manual_velocity import ManualVelocityControl
-from cloud.go2.motion import COMMAND_TTL_S
+from cloud.go2.motion import COMMAND_TTL_S, STOP_EVIDENCE_FRESH_S, VelocityDeadlines
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +42,11 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         self._completion = None
         self._motion_epoch = 0
         self._last_zero_velocity_epoch = None
+        self._last_zero_velocity_scope = None
         self._velocity_request_id = uuid.uuid4().int & 0x7fffffff
         self._action_deadline = None
         self._velocity_timer = None
+        self._velocity_deadlines = VelocityDeadlines()
         self._last_velocity_watchdog = None
         self._init_manual_velocity()
         self._move_control_active = False
@@ -71,6 +73,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         if self._velocity_timer is not None:
             self._velocity_timer.cancel()
             self._velocity_timer = None
+        self._velocity_deadlines.clear()
         self._finish_pending("cancelled", "reconnecting")
         self._motion_epoch += 1
         self.pending_action = None
@@ -220,6 +223,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         self._move_control_active = False
         if self._velocity_timer:
             self._velocity_timer.cancel()
+            self._velocity_timer = None
+        self._velocity_deadlines.clear()
         self._finish_pending("error", "disconnected")
         self._motion_epoch += 1
         self.pending_action = None
@@ -473,6 +478,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         The SDK otherwise keeps the cancelled future and a late packet calls
         set_result on it. Only this request's explicit wire identity is removed.
         """
+        if options.get('api_id') in {ACTIONS['Move'].api_id, ACTIONS['StopMove'].api_id}:
+            raise ValueError('velocity_commands_require_shared_writer')
         pub_sub = connection.datachannel.pub_sub
         try:
             return await pub_sub.publish_request_new(RTC_TOPIC['SPORT_MOD'], options)
@@ -541,6 +548,9 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         async with self._command_lock:
             waiter, response = await self._send_command(cmd, params, dispatch_only=dispatch_only)
         spec = ACTIONS[cmd]
+        if cmd == 'StopMove':
+            return {**response, 'confirmation_scope': 'request',
+                    'request_status_code': None, 'target_state': spec.expected_state}
         packet = response.get("data") if isinstance(response, dict) else None
         header = packet.get("header") if isinstance(packet, dict) else None
         status = header.get("status") if isinstance(header, dict) else None
@@ -551,7 +561,8 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                         "request_status_code": code, "body_state": self.body_state,
                         "confirmation_scope": "request"}
             last = self.pending_action or self.runtime.data.get('last_action') or {}
-            return {"result": "accepted", "confirmation": "sport_rpc" if code == 0 else "transport",
+            return {"result": "accepted", "confirmation": ("local" if cmd == 'EnterMoveControl'
+                    else "sport_rpc" if code == 0 else "transport"),
                     "confirmation_scope": "request", "body_state": self.body_state,
                     **({'request_id': last.get('request_id')} if dispatch_only else {}),
                     **({'dispatch_only': True} if dispatch_only else {}),
@@ -594,24 +605,18 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             raise CommandBlocked('mixed_motion_command')
         spec = ACTIONS[cmd]
         if cmd == "EnterMoveControl":
-            # Prepare the explicit Sport Move channel without entering
-            # BalanceStand, whose joystick input controls body attitude.
-            waiter, response = await self._send_command('StopMove', None)
-            if waiter is not None:
-                return waiter, response
-            packet = response.get('data') if isinstance(response, dict) else None
-            header = packet.get('header') if isinstance(packet, dict) else None
-            status = header.get('status') if isinstance(header, dict) else None
-            code = status.get('code') if isinstance(status, dict) else None
-            if type(code) is not int:
-                raise ValueError('机器狗尚未确认移动准备')
-            if code != 0:
-                return None, response
+            # This is admission to a velocity channel, not a physical action.
+            # Observed standing and goal handoff are checked before admission;
+            # an extra StopMove here only resets the prepared gait.
             await self._ensure_classic_walk()
             self._validate_motion(cmd)
             self._move_control_active = True
-            logger.info('[Go2/Conn] 移动准备已确认（Sport Move/StopMove）')
-            return None, response
+            logger.info('[Go2/Conn] 移动通道已准备（Sport Move）')
+            return None, None
+        if cmd == 'StopMove':
+            # Every stop, including native buttons and exploration, retires
+            # the same velocity session. Sending is not physical stop proof.
+            return None, self.stop_velocity()
         if cmd == 'Move':
             await self._ensure_classic_walk()
             self._validate_motion(cmd, params)
@@ -790,12 +795,6 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             self.pending_action = {**self.pending_action,
                                    "phase": "executing" if observation['motion_seen'] else
                                    "accepted" if code == 0 else "sent"}
-        elif cmd == "StopMove":
-            self._velocity_command_active = False
-            self._move_control_active = False
-            if self.pending_action is not None:
-                self.pending_action = {**self.pending_action, "phase": "stop_requested_unconfirmed"}
-            self.body_state = next_state
         logger.info("[Go2/Conn] 发送命令: %s request=%s code=%s", cmd, request_id, code)
         return waiter, response
 
@@ -963,9 +962,21 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         This method does not await and cannot interleave two physical writes.
         """
         active = any((vx, vy, vyaw))
+        if active:
+            # No caller can accidentally create an unbounded velocity command.
+            # Real SDK output belongs to its running communication loop.
+            loop = asyncio.get_running_loop()
+            expires_at, _ = self._velocity_deadlines.next
+            if expires_at is not None and loop.time() >= expires_at:
+                # An overdue producer may run before the overdue timer after
+                # a loop stall. It must not renew an already expired stream.
+                self._expire_velocity()
+                raise CommandBlocked('velocity_stream_expired')
+            self._velocity_deadlines.sent(loop.time(),
+                COMMAND_TTL_S if deadman_s is None else deadman_s)
         yaw_speed = self._robot_state.get('yaw_speed')
         observed_at = getattr(self, '_sport_state_observed_at', None)
-        stationary = (observed_at is not None and 0 <= time.monotonic() - observed_at <= .5
+        stationary = (observed_at is not None and 0 <= time.monotonic() - observed_at <= STOP_EVIDENCE_FRESH_S
                       and type(yaw_speed) in (int, float) and math.isfinite(yaw_speed)
                       and self._planar_moving(self._robot_state.get('velocity'), yaw_speed) is False)
         # Native StopMove can raise a seated Go2. A software release is not
@@ -978,17 +989,39 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                 or self.body_state not in STABLE_BODY_STATES
                 or self.pending_action is not None or bool(self.body_ready_reason())
                 or not stationary)
+        pending = self.pending_action
+        stop_scope = None
+        if not active:
+            from cloud.space.execution import current_context
+            context = current_context()
+            stop_scope = (id(self._conn), self._odom_session_id,
+                          context.session_id, context.goal_revision)
+        already_stopping = (not active and not self._velocity_command_active
+                            and (pending is None or pending.get('phase') == 'stop_requested_unconfirmed')
+                            and self._last_zero_velocity_epoch == self._motion_epoch
+                            and self._last_zero_velocity_scope == stop_scope)
+        if already_stopping:
+            send = False
         if not manual_tick:
             self._cancel_manual_velocity()
         if send:
             if not active:
                 self._classic_walk_connection = None
             self._publish_velocity(vx, vy, vyaw, source=source)
-            self._finish_pending("cancelled", "velocity_override")
-        self._motion_epoch += 1
+            if active:
+                self._finish_pending("cancelled", "velocity_override")
+            elif pending is not None:
+                # Stopping translation is not proof that a jump, posture or
+                # other native action has finished. Keep its original receipt.
+                self.pending_action = {**pending, 'phase': 'stop_requested_unconfirmed'}
+        # Repeating the same stop request neither sends another native action
+        # nor invalidates the real stop evidence collected for this epoch.
+        if active or not already_stopping:
+            self._motion_epoch += 1
         was_active = self._velocity_command_active
         self._velocity_command_active = active
         self._last_zero_velocity_epoch = self._motion_epoch if not active else None
+        self._last_zero_velocity_scope = stop_scope
         if active:
             self._motion_observation_enabled = True
             self._stationary_samples = 0
@@ -999,12 +1032,25 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
         # every control tick (as with the joystick's periodic stream).
         if active != was_active:
             self._state_changed()
-        if not manual_tick and self._velocity_timer:
+        if active:
+            self._arm_velocity_watchdog()
+        else:
+            self._velocity_deadlines.clear()
+            if self._velocity_timer is not None:
+                self._velocity_timer.cancel()
+                self._velocity_timer = None
+        return send
+
+    def _arm_velocity_watchdog(self):
+        deadline, _ = self._velocity_deadlines.next
+        if self._velocity_timer is not None:
+            if self._velocity_timer.when() == deadline:
+                return
             self._velocity_timer.cancel()
             self._velocity_timer = None
-        if not manual_tick and deadman_s and active:
-            self._velocity_timer = asyncio.get_running_loop().call_later(deadman_s, self._expire_velocity)
-        return send
+        if deadline is not None:
+            self._velocity_timer = asyncio.get_running_loop().call_at(
+                deadline, self._expire_velocity, self._conn, deadline)
 
     def stop_velocity(self) -> dict:
         """Retire velocity control; preserve a confirmed idle body posture."""
@@ -1049,12 +1095,16 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
             await asyncio.sleep(.05)
         return {'result': 'blocked', 'physical_stop': 'unknown', 'reason': 'stop_unconfirmed'}
 
-    def _expire_velocity(self):
+    def _expire_velocity(self, connection=None, deadline=None):
+        if connection is not None and (connection is not self._conn
+                or self._velocity_deadlines.next[0] != deadline):
+            return
         now = time.monotonic()
         timer = self._velocity_timer
         packet = self._last_velocity_packet or {}
         odom_at = self.odom_received_at
         state_at = self._last_state_received_at
+        deadline_kind = self._velocity_deadlines.next[1]
         self._velocity_timer = None
         try:
             self.move_velocity(0, 0, 0, source='watchdog')
@@ -1069,6 +1119,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                 'odom_interval_s': self._odom_interval_s,
                 'body_feedback_age_s': round(now - state_at, 4) if state_at is not None else None,
                 'source': packet.get('source'),
+                'deadline_kind': deadline_kind,
                 'buffered_bytes': getattr(getattr(getattr(self._conn, 'datachannel', None),
                                                 'channel', None), 'bufferedAmount', None),
                 'communication': self._communication_diagnostics(),

@@ -4,6 +4,7 @@ import time
 
 from cloud.go2.actions import ACTIONS, SPORT_COMMANDS, fsm_transitions
 from cloud.go2.state import Go2State, STABLE_BODY_STATES
+from cloud.go2.motion import STOP_LINEAR_SPEED_M_S, STOP_ANGULAR_SPEED_RAD_S
 
 logger = logging.getLogger(__name__)
 POSTURE_SETTLE_S = .4
@@ -218,8 +219,9 @@ class Go2FSM:
             return None
         if not all(type(v) in (int, float) and math.isfinite(v) for v in velocity[:2]):
             return None
-        turning = type(yaw_speed) in (int, float) and math.isfinite(yaw_speed) and abs(yaw_speed) > .08
-        return math.hypot(*velocity[:2]) > .035 or bool(turning)
+        turning = (type(yaw_speed) in (int, float) and math.isfinite(yaw_speed)
+                   and abs(yaw_speed) > STOP_ANGULAR_SPEED_RAD_S)
+        return math.hypot(*velocity[:2]) > STOP_LINEAR_SPEED_M_S or bool(turning)
 
     def _observed_posture(self, sport, low):
         """Classify physical posture from joint geometry, not the RPC or mode=0.

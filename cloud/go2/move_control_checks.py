@@ -87,11 +87,8 @@ async def test_entry_prepares_sport_channel_without_entering_balance_stand():
     result = await robot.send_command('EnterMoveControl')
     assert result['result'] == 'accepted'
     assert robot.runtime.data['control_mode'] == 'remote'
-    assert [call.args[1]['api_id'] for call in publish.await_args_list] == [1003, 2049]
-    prepare = publish.await_args_list[0].args[1]
-    assert prepare['api_id'] == 1003
-    assert type(prepare['id']) is int and prepare['id'] > 0
-    assert all(call.args[0] == RTC_TOPIC['SPORT_MOD'] for call in publish.await_args_list)
+    publish.assert_not_awaited()  # Existing gait preparation remains valid.
+    assert result['confirmation'] == 'local'
     sticks.assert_not_called()  # selecting movement never starts driving
     robot.move_velocity(.2, -.1, .3)
     assert sticks.call_args.args == (RTC_TOPIC['SPORT_MOD'],)
@@ -116,13 +113,10 @@ async def test_entry_prepares_sport_channel_without_entering_balance_stand():
 @pytest.mark.parametrize('response',[{}, {'data':{'header':{'status':{'code':7}}}}])
 async def test_unconfirmed_or_rejected_activation_never_enables_control(response):
     robot, publish, sticks = robot_at_stand()
+    robot._classic_walk_connection = None
     publish.return_value = response
-    if response:
-        result = await robot.send_command('EnterMoveControl')
-        assert result['result'] == 'error'
-    else:
-        with pytest.raises(ValueError, match='尚未确认'):
-            await robot.send_command('EnterMoveControl')
+    with pytest.raises(ValueError, match='尚未确认'):
+        await robot.send_command('EnterMoveControl')
     assert publish.await_count == 1
     assert robot.runtime.data['control_mode'] == 'normal'
     sticks.assert_not_called()
@@ -131,6 +125,7 @@ async def test_unconfirmed_or_rejected_activation_never_enables_control(response
 @pytest.mark.asyncio
 async def test_zero_during_activation_cannot_later_enable_control():
     robot, publish, sticks = robot_at_stand()
+    robot._classic_walk_connection = None
     entered, release = asyncio.Event(), asyncio.Event()
     async def delayed(*args):
         entered.set()
@@ -141,7 +136,8 @@ async def test_zero_during_activation_cannot_later_enable_control():
     await entered.wait()
     robot.stop_velocity()
     release.set()
-    assert (await task)['result'] == 'cancelled'
+    with pytest.raises(ValueError, match='步态尚未确认'):
+        await task
     assert publish.await_count == 1
     assert robot.runtime.data['control_mode'] == 'normal'
     assert all(call.args[0] == RTC_TOPIC['SPORT_MOD']
@@ -166,7 +162,10 @@ async def test_leaving_control_zeros_the_stick_before_body_rpc(command):
     assert order[0][0] == 'stick'
     assert order[0][1]['header']['identity']['api_id'] == 1003
     assert order[0][1]['parameter'] == ''
-    assert order[1][0] == 'rpc'
+    if command == 'StopMove':
+        assert len(order) == 1  # Stop uses the same physical velocity writer.
+    else:
+        assert order[1][0] == 'rpc'
     assert robot.runtime.data['control_mode'] == 'normal'
 
 

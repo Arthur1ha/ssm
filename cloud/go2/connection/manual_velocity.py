@@ -1,4 +1,4 @@
-"""Resample manual velocity targets without tying hardware timing to HTTP RTT."""
+"""Resample continuous controls; the connection owns all velocity deadlines."""
 
 import asyncio
 import logging
@@ -25,6 +25,7 @@ class ManualVelocityControl:
         if self._manual_velocity_handle is not None:
             self._manual_velocity_handle.cancel()
         self._init_manual_velocity()
+        self._velocity_deadlines.input_at = None
         return active
 
     def _stop_manual_velocity(self):
@@ -54,6 +55,8 @@ class ManualVelocityControl:
         if self._command_lock.locked():
             raise CommandBlocked('command_in_flight')
         loop = asyncio.get_running_loop()
+        self._velocity_deadlines.received(loop.time(), deadman_s)
+        input_deadline = self._velocity_deadlines.input_at
         if self._manual_velocity_connection is None:
             first = slew_velocity((0, 0, 0), target, _INTERVAL_S)
             self.move_velocity(*first, source='joystick')
@@ -62,10 +65,10 @@ class ManualVelocityControl:
             self._manual_velocity_at = loop.time()
         self._manual_velocity_target = target
         self._manual_velocity_guard = can_continue
-        # Only fresh user input renews this deadline. Hardware ticks never do.
-        if self._velocity_timer is not None:
-            self._velocity_timer.cancel()
-        self._velocity_timer = loop.call_later(deadman_s, self._expire_velocity)
+        # Input validity and physical output liveness are separate clocks,
+        # managed by one connection-owned earliest-expiry watchdog.
+        self._velocity_deadlines.input_at = input_deadline
+        self._arm_velocity_watchdog()
         if self._manual_velocity_handle is None:
             self._manual_velocity_handle = loop.call_later(_INTERVAL_S, self._tick_manual_velocity)
         return {'result': 'accepted', 'confirmation': 'transport', 'body_state': body}

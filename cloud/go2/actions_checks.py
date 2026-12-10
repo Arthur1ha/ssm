@@ -98,6 +98,9 @@ async def test_device_rejection_cannot_become_success_or_a_target_pose(command, 
 @pytest.mark.asyncio
 async def test_stop_request_does_not_resolve_unconfirmed_jump_or_invent_standing():
     robot, sent = robot_at()
+    stopped_packets = []
+    robot._conn.datachannel.pub_sub.publish_without_callback = (
+        lambda *args, **kwargs: stopped_packets.append(kwargs['data']))
     await robot.send_command("FrontJump")
     request_id = robot.pending_action["request_id"]
     stopped = await robot.send_command("StopMove")
@@ -109,7 +112,9 @@ async def test_stop_request_does_not_resolve_unconfirmed_jump_or_invent_standing
     assert robot.body_state is None
     with pytest.raises(CommandBlocked):
         await robot.send_command("Hello")
-    assert len(sent) == 2
+    assert len(sent) == 1  # Native body RPC retains its original receipt.
+    assert len(stopped_packets) == 1
+    assert stopped_packets[0]['header']['identity']['api_id'] == 1003
 
 
 @pytest.mark.asyncio

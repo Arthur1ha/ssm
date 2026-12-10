@@ -87,6 +87,9 @@ async def test_takeover_during_stop_cannot_be_cleared_by_old_movement(owned_moti
 
     async def confirm(*args, **kwargs):
         if kwargs.get('_move_control'):
+            # Exercise takeover during a required fresh confirmation window.
+            # A still-valid proof legitimately returns without waiting.
+            h.nav._stop_evidence = None
             async def changed(delay):
                 await old_sleep(delay)
                 if takeover == 'reconnect':
