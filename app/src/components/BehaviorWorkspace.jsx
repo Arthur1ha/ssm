@@ -1222,9 +1222,11 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     setError('');selectEdge(item,{expand:false});setSubmitting(true);
     try{
       const manual=graphRef.current.behaviorGraph && item.definition?.trigger?.event_id==='user.request';
-      const payload=manual?{...wholePayload(),user_transition_id:item.id,
-        ...(graphRef.current.runtime_graph_run_id && graphRef.current.runtime_graph_waiting?{resume_graph_run_id:graphRef.current.runtime_graph_run_id}:{})}:payloadFor(item);
-      if(manual && !payload.complete)throw new Error(payload.issues.join('；') || '请先完成当前编排。');
+      const payload=graphRef.current.behaviorGraph?{...wholePayload(),...(manual?{user_transition_id:item.id,
+        ...(graphRef.current.runtime_graph_run_id && graphRef.current.runtime_graph_waiting?{resume_graph_run_id:graphRef.current.runtime_graph_run_id}:{})}:{})}:payloadFor(item);
+      if(!payload.complete)throw new Error(payload.issues.join('；') || '请先完成当前编排。');
+      if(payload.dirty || !payload.teaching_id || !Number.isInteger(payload.revision) || payload.revision<1)
+        throw new Error('请先保存当前编排，再执行已保存版本。');
       const result=await callbacks.current.onExecute(payload);
       if(result?.training_graph_run_id)setGraph(previous=>({...previous,runtime_graph_run_id:result.training_graph_run_id,runtime_graph_waiting:!!result.behavior_graph_waiting}));
       const runId=result?.run_id || result?.task?.run_id;
@@ -1550,12 +1552,29 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       :!!controlIssue || !onControl || (!immediate && (busy || submitting));
     return {selected,spec,definition,params,native,velocityPhase,velocityActive,navigation,isNavigation,actionOptions,controlIssue,immediate,disabled};
   };
-  const nativeControlFor=item=>item.controlTransition && !item.editing && !item.base_source_transition_id?item
-    :item.base_source_transition_id && !item.editing && !item.base_record && !item.dirty && !pendingActions[item.id]?item.controlOriginal || item:null;
-  const executionDisabled=item=>busy || submitting || !onExecute || issuesFor(item).length>0;
+  const nativeControlFor=item=>{
+    if(item.controlTransition && !item.editing && !item.base_source_transition_id)return item;
+    if(!item.base_source_transition_id || item.base_record || pendingActions[item.id])return null;
+    const original=item.controlOriginal || item;
+    if(!item.editing && !item.dirty)return original;
+    // Parameters on one unchanged native command remain ordinary direct
+    // control. Authored events, guards and sequences require a saved object.
+    const steps=item.definition?.steps || [],step=steps[0];
+    if(steps.length!==1 || item.response_trigger && item.response_trigger.event_id!=='user.request'
+      || item.conditions?.length || step.conditions?.length || step.goal_state)return null;
+    const alternatives=(original.alternatives || []).filter(choice=>step.transition_ids.includes(choice.controlSpec?.id))
+      .map(choice=>({...choice,controlParams:B.copy(step.defaults || {})}));
+    return alternatives.length?{...original,alternatives}:null;
+  };
+  const savedExecutionIssue=item=>{
+    const payload=graph.behaviorGraph?wholePayload():payloadFor(item);
+    return payload.dirty || !payload.teaching_id || !Number.isInteger(payload.revision) || payload.revision<1
+      ?'请先保存当前编排，再执行已保存版本。':!payload.complete?payload.issues[0] || '请先完成当前编排。':'';
+  };
+  const executionDisabled=item=>busy || submitting || !onExecute || !!savedExecutionIssue(item) || issuesFor(item).length>0;
   const connectionIsAvailable=original=>{
-    // Graph triangles test actions in isolation, rather than promising that an
-    // event or decision branch is currently eligible to run.
+    // Playing a saved graph starts the whole object; an individual branch's
+    // source state does not promise that the configured entry is available.
     if(graph.behaviorGraph || original.readOnly || original.observation || original.structural)return false;
     const item=graph.kind==='base'?baseEditorItem(original) || original:original;
     const control=nativeControlFor(item);
@@ -1666,7 +1685,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const nativeControl=nativeControlFor(item);
     const nativeButton=nativeControl?renderControlTransition(nativeControl,geometry,{focused,executionOnly:true}):null;
     const userRequested=graph.behaviorGraph && definition.trigger?.event_id==='user.request';
-    const executeButton=nativeButton || <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`${userRequested?'请求转换':graph.behaviorGraph?'测试转换':'执行转换'}：${item.name}`} title={!onExecute?'请先保存，再测试动作。':issuesFor(item)[0] || (userRequested?'请求执行此转换，按编排继续；等待中的原运行将从这里续接':graph.behaviorGraph?'仅测试此转换的动作，不启动整个行为':'手动执行这条转换的全部动作')}
+    const executeButton=nativeButton || <button type="button" className="behavior-execute" data-behavior-play={item.id} aria-label={`${userRequested?'请求转换':'执行已保存行为'}：${item.name}`} title={!onExecute?'请先保存当前编排，再执行已保存版本。':savedExecutionIssue(item) || issuesFor(item)[0] || (userRequested?'请求执行已保存图中的此转换，按编排继续；等待中的原运行将从这里续接':'执行整个已保存编排，按其中的事件与条件继续')}
         disabled={executionDisabled(item)}
         onClick={event=>{event.stopPropagation();execute(item);}}>{graph.behaviorGraph?'▷':'▶'}</button>;
     if(executionOnly)return executeButton;

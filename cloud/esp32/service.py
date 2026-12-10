@@ -117,14 +117,14 @@ class ESP32Agent(ReactiveMind):
         return busy or self._state.has_pending_tasks()
 
     def get_autonomy_mode(self) -> str:
-        """返回当前自主模式：manual（仅听命令）/ reactive（自发调光）。"""
+        """返回自主调光开关；两种模式均监听已确认事件响应。"""
         return self._autonomy_mode
 
     def control_snapshot(self) -> dict:
         """Project cloud control facts without changing the edge lighting state."""
         with self._control_view_lock:
             mode = self._autonomy_mode
-            holding = mode == "reactive" and time.time() < self._user_hold_until
+            holding = time.time() < self._user_hold_until
             state = "holding" if holding else "ready" if mode == "reactive" else "manual"
             hold_until = self._user_hold_until if holding else None
             signature = (mode, state, hold_until)
@@ -138,10 +138,8 @@ class ESP32Agent(ReactiveMind):
         """切换自主模式；非法值抛 ValueError。"""
         if mode not in _VALID_AUTONOMY_MODES:
             raise ValueError(f"未知自主模式: {mode}")
-        from cloud.agents.common.training.graph_runtime import cancel_active_behavior
-        cancel_active_behavior(self._find_led_unit())
-        with self._control_view_lock:
-            self._command_epoch += 1
+        # A mode preference revokes autonomous decisions, not saved responses
+        # or the real user/peer control generation.
         self._autonomy_epoch += 1
         self._autonomy_since = time.time()
         self._autonomy_mode = mode
@@ -160,19 +158,15 @@ class ESP32Agent(ReactiveMind):
             self._work_start_ts = 0.0
             self._last_act_ts = 0.0
             self._reply_gate.reset()
-        else:
-            self._user_hold_until = 0.0
         logger.info("autonomy mode → %s", mode)
 
     def mark_user_command(self, unit_id: str) -> None:
-        """Invalidate older behaviors; reactive mode also yields temporarily."""
+        """Invalidate older work and let the user's control hold in either mode."""
         from cloud.agents.common.training.graph_runtime import cancel_active_behavior
         cancel_active_behavior(unit_id)
         with self._control_view_lock:
             self._command_epoch += 1
         self._game_output_preserved_since = None
-        if self._autonomy_mode != "reactive":
-            return
         self._autonomy_epoch += 1
         self._user_hold_until = time.time() + USER_HOLD_TTL
         from cloud.peers.gateway import cancel_pending
@@ -186,8 +180,6 @@ class ESP32Agent(ReactiveMind):
         cancel_active_behavior(unit_id)
         with self._control_view_lock:
             self._command_epoch += 1
-        if self._autonomy_mode != "reactive":
-            return
         self._autonomy_epoch += 1
         self._user_hold_until = max(self._user_hold_until, time.time() + PEER_HOLD_TTL)
         logger.info("peer command on %s → 自主调光让位 %ds", unit_id, PEER_HOLD_TTL)

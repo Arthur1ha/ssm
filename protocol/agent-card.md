@@ -157,7 +157,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | `GET /api/devices/{unit_id}/workboards` | 返回 `{unit_id,space_id,boards,owned_behavior_ids,cursor}`；`boards` 不含已删除白板 |
 | `POST /api/training/workboards/save` | `SaveWorkboard`；可附 `behavior` 主图与完整 `entries`，并支持 `policy_removals`；原子返回 `{saved:true,executed:false,board,behavior?,policies?,removed_policies?,cursor}`，无定义变更时只保存组织与布局 |
 | `DELETE /api/training/workboards/{board_id}` | `DeleteWorkboard`；校验设备、版本及能力指纹，原子删除白板、独有策略及无其他引用的专属主图，保留历史和共享资源；返回 `{saved:true,executed:false,board,removed_policies?,removed_behavior?,cursor}` |
-| `POST /api/commands/{unit_id}`，`action=run_behavior` | `params={definition,capability_hash,name,layout?}` 及 `request_id`；启动确切定义，同 ID 读取原运行，不保存配置；可附 `user_transition_id` 明确请求图内用户触发转换，由后端从其源状态定位执行位置。续接另附 `resume_graph_run_id`，须匹配原会话、目标、确切定义及当前等待转换，恢复原图检查点且不重做前步；图的等待与终结分别报告 |
+| `POST /api/commands/{unit_id}`，`action=run_behavior` | `params={teaching_id,revision}` 及 `request_id`；后端读取同设备、同空间的确切已保存版本，复核启用状态、能力与权限后正式执行，发布该行为或所属任务的执行过程事件。同 ID 读取原运行，不重发动作；不接受未保存定义，白板变更须先保存。可附 `user_transition_id` 明确请求已保存图内用户触发转换，由后端从其源状态定位执行位置；其他事件仍按原编排等待，不由手动执行伪造。续接另附 `resume_graph_run_id`，须匹配原会话、目标、确切保存版本及当前等待转换，恢复原图检查点且不重做前步；图的等待与终结分别报告 |
 
 聊天 `selection` 仅指当前查看对象；修改须确切目标及版本，新建不自动覆盖选中对象。`{unit_id,teaching_id}` 定位整个行为，可省略 `transition_id`，包括只有行为引用、没有原生动作步骤的图。若提供 `transition_id`，其必须为当前 Card 可教导转换，且属于所选行为自身的步骤；不能用图内连线 ID 或被引用子行为的转换冒充。没有确切行为 ID 时须提供有效转换 ID，不接受只有设备或草案 ID 的空选择。待确认组合草案同时提供 `proposal_id`，`teaching_id` 可以是本草案预分配且尚未落库的身份；服务端按当前会话、设备、能力指纹、预期版本和草案状态复核，未指定行为时须按转换唯一匹配，拒绝歧义及跨草案身份。选择不授予执行权。`behavior_draft` 仅提供未保存定义及布局，不授予执行权。已删除/禁用记录的加载回执只确认撤销；历史留存不表示生效。
 

@@ -945,6 +945,14 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
                 return {'result': 'blocked', 'error': 'behavior_graph_busy'}
             graph_def = prepared['record']['definition']['graph']
             entry_node = prepared.get('manual_entry_node', graph_def['entry']) if prepared.get('transient') else graph_def['entry']
+            if prepared.get('saved_user_transition_id'):
+                # Explicit entry selection is resolved against the exact saved graph.
+                selected = next((edge for edge in graph_def['transitions']
+                    if edge['id'] == prepared['saved_user_transition_id']), None)
+                if (context.origin_kind != 'user_delegated' or context.manual_behavior is not prepared
+                        or not selected or (selected.get('trigger') or {}).get('event_id') != 'user.request'):
+                    return {'result': 'blocked', 'error': 'user_transition_requires_user_request'}
+                entry_node = selected['source']
             if context.response_policy_id:
                 from cloud.agents.common.training import service, store
                 def admit():

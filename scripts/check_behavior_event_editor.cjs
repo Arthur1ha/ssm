@@ -188,10 +188,10 @@ async function editableBase(key,action) {
   focused=ui.open(base.id);
   await ui.find(node=>node.props['data-behavior-play']===base.id,focused).props.onClick({stopPropagation(){}});
   await Promise.resolve();await Promise.resolve();ui.render();
-  assert.equal(ui.executed.length,1);assert.equal(ui.executed[0].definition.graph,undefined,
-    'The triangle tests the selected action sequence rather than starting the saved event graph');
-  assert.equal(ui.executed[0].definition.trigger,null);
-  assert.equal(ui.executed[0].definition.steps[0].transition_ids[0],expectedAction);
+  assert.equal(ui.executed.length,1);
+  assert.equal(ui.executed[0].teaching_id,'base-user-'+key);
+  assert.equal(ui.executed[0].revision,1);
+  assert.equal(ui.executed[0].dirty,false,'A saved overlay executes its persisted object, never an unsaved action test');
   assert.equal(controls.length,0);
   const reloaded=workspace(fixture,{...uiProps,baseControlEdits:plain(ui.props.baseControlEdits)});
   await reloaded.settleLayout();
@@ -916,6 +916,7 @@ async function userRequestTransitions() {
       button.props.onClick({stopPropagation(){}});await Promise.resolve();await Promise.resolve();ui.render();
     };
     await execute('first');
+    assert.equal(calls[0].teaching_id,'saved-behavior');assert.equal(calls[0].revision,2);
     assert.equal(calls[0].user_transition_id,'first');
     assert.equal(calls[0].definition.graph.transitions.length,2,'A user request sends the exact whole graph with its selected transition.');
     assert.equal(calls[0].resume_graph_run_id,undefined);
@@ -924,9 +925,14 @@ async function userRequestTransitions() {
     assert.equal(calls[1].definition.graph.transitions.length,2,'Continuing uses the original graph rather than a detached action chain.');
     ui.find(node=>node.props['aria-label']==='触发事件',ui.decision('second')).props.onChange({target:{value:observation.event_id}});ui.render();
     assert.deepEqual(plain(ui.drafts.at(-1).definition.graph.transitions.find(row=>row.id==='second').trigger),observation);
+    ui.open('second');
+    assert.equal(ui.find(node=>node.props['data-behavior-play']==='second').props.disabled,true,
+      'An edited definition cannot execute under the previous saved identity.');
+    await ui.find(node=>node.props['aria-label']==='保存状态机').props.onClick();ui.render();
     await execute('second');
     assert.equal(calls[2].user_transition_id,undefined);assert.equal(calls[2].resume_graph_run_id,undefined);
-    assert.equal(calls[2].definition.graph,undefined,'Ordinary event action tests retain the existing single-transition payload.');
+    assert.equal(calls[2].definition.graph.transitions.length,2,'Event transitions start the whole saved graph without a detached action test.');
+    assert.equal(calls[2].revision,3);
   }
   const ui=workspace(fixture),C=ui.context.Statechart;
   const graph={entry:'ready',terminals:['done'],nodes:plain(definition.graph.nodes),transitions:[

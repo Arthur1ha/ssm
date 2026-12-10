@@ -40,8 +40,10 @@ async def run_training_behavior(prepared, context, *, run_id, agent, dispatch=No
         if getattr(agent, '_command_epoch', 0) != command_epoch:
             return False
         if context.origin_kind == 'agent_autonomous' and (
-                agent.get_autonomy_mode() != 'reactive' or agent._in_user_hold()
-                or getattr(agent, '_autonomy_epoch', 0) != autonomy_epoch):
+                (not context.response_policy_id and agent.get_autonomy_mode() != 'reactive')
+                or agent._in_user_hold()
+                or (not context.response_policy_id
+                    and getattr(agent, '_autonomy_epoch', 0) != autonomy_epoch)):
             return False
         return availability is None or availability()
 
@@ -158,6 +160,15 @@ class ReactiveMind:
             return False
         return True
 
+    def _can_respond(self) -> bool:
+        """Saved responses listen in either mode, while existing work keeps control."""
+        if (self._in_user_hold() or getattr(self, '_training_behavior_run_id', None)
+                or getattr(self, '_peer_game_id', None)
+                or getattr(self, '_conversations', 0)
+                or getattr(self, '_reactive_dispatches', 0)):
+            return False
+        return not self._state.has_pending_tasks()
+
     def _device_online(self) -> bool:
         from cloud.cards.registry import get_registry
         card = get_registry().get_card(self._find_led_unit())
@@ -176,7 +187,8 @@ class ReactiveMind:
                                "enqueue_ts": now,
                                "goal_revision": get_goal_registry().current()['revision'],
                                "autonomy_epoch": self._autonomy_epoch,
-                               "eligible_at_arrival": self._should_act()})
+                               "command_epoch": self._command_epoch,
+                               "eligible_at_arrival": self._can_respond()})
 
     def push_training_event(self, event: dict) -> bool:
         """Queue a trusted shared fact on the existing lamp sensor worker.
@@ -201,7 +213,7 @@ class ReactiveMind:
                         and type(event.get('response_policy_revision')) is int
                         and event['response_policy_revision'] >= 1)):
             return False
-        if event['id'] == 'system.timer' and (not self._should_act() or not self._device_online()):
+        if event['id'] == 'system.timer' and (not self._can_respond() or not self._device_online()):
             return False
         try:
             occurrence = event_cause(event)
@@ -211,7 +223,8 @@ class ReactiveMind:
             occurrence['goal_revision'] = get_goal_registry().current()['revision']
         self._event_queue.put({'kind': 'training_event', 'trigger_event': deepcopy(occurrence),
                                'enqueue_ts': time.time(), 'autonomy_epoch': self._autonomy_epoch,
-                               'eligible_at_arrival': self._should_act() and (
+                               'command_epoch': self._command_epoch,
+                               'eligible_at_arrival': self._can_respond() and (
                                    occurrence['id'] != 'system.timer' or self._device_online())})
         return True
 

@@ -49,8 +49,8 @@ function activityMemberView(card, state, membership, connected, now) {
   const label = activityPhysicalLabel(card, state);
   const join = {joined:'自主活动中',offline:'未加入 · 设备离线',unavailable:'暂未加入',
     unknown:'参与状态待确认',left:'已退出活动'}[membership?.status] || '';
-  const mode = membership?.status === 'joined' && state.autonomy_mode === 'manual' ? '仅听指令'
-    : membership?.status === 'joined' && state.control_state === 'holding' ? '暂时保留你的设置' : join;
+  const mode = membership?.status === 'joined' && state.control_state === 'holding' ? '暂时保留你的设置'
+    : membership?.status === 'joined' && state.autonomy_mode === 'manual' ? '自主行动已关闭' : join;
   const brightness = state.ism && state.ism !== 'OFF' && Number.isInteger(state.brightness)
     && state.brightness >= 0 && state.brightness <= 255
     ? `亮度${state.brightness <= 85 ? '偏暗' : state.brightness <= 170 ? '适中' : '偏亮'}` : '';

@@ -250,6 +250,14 @@ class BehaviorDraft(StrictModel):
         description='仅显式续接原等待图；须匹配原会话、目标代次、确切定义及所选用户请求转换。')
 
 
+class SavedBehaviorRun(StrictModel):
+    """Execute one exact saved object; authored definitions never authorize play."""
+    teaching_id: Identifier
+    revision: StrictInt = Field(ge=1)
+    user_transition_id: Identifier | None = None
+    resume_graph_run_id: Annotated[StrictStr, Field(min_length=1, max_length=200)] | None = None
+
+
 class ConfirmRequest(StrictModel):
     expected_revision: StrictInt = Field(ge=0)
     capability_hash: CapabilityHash

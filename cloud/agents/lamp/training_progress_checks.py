@@ -19,8 +19,10 @@ from edge.lamp_contract import FSM_VERSION, capabilities
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('graph', [False, True])
+@pytest.mark.parametrize('mode', ['manual', 'reactive'])
+@pytest.mark.parametrize('change_mode', [False, True])
 async def test_progress_failure_preserves_policy_chain_receipts_and_never_redispatches(
-        monkeypatch, tmp_path, graph, caplog):
+        monkeypatch, tmp_path, graph, mode, change_mode, caplog):
     for name in ('SSM_TRAINING_DIR', 'SSM_CHECKPOINT_DIR', 'SSM_EFFECT_LEDGER_DIR',
                  'SSM_RUN_INDEX_DIR', 'SSM_USER_GOALS_DIR', 'SPACE_DATA_DIR'):
         monkeypatch.setenv(name, str(tmp_path / name))
@@ -71,7 +73,8 @@ async def test_progress_failure_preserves_policy_chain_receipts_and_never_redisp
     state.on_agent_msg(unit_id, 'state', {'ism': 'OFF', 'brightness': 100}, received_at=time.time())
     agent = SimpleNamespace(_state=state, _conversation_lock=RLock(), _command_epoch=1,
         _autonomy_epoch=1, _training_behavior_run_id=None, _peer_game_id=None,
-        get_autonomy_mode=lambda: 'reactive', _in_user_hold=lambda: False)
+        get_autonomy_mode=lambda: 'manual' if agent._autonomy_epoch != 1 else mode,
+        _in_user_hold=lambda: False)
     now = time.time()
     occurrence = {'id': 'sensor.sound_detected', 'event_id': 'sound-current',
                   'ts': now, 'deadline': now + 5, 'goal_revision': 0,
@@ -95,7 +98,12 @@ async def test_progress_failure_preserves_policy_chain_receipts_and_never_redisp
     dispatches = []
 
     def dispatch(unit, action, params, trusted, source, *, task_id):
+        assert source == 'lamp_training'
+        assert trusted.origin_kind == 'agent_autonomous'
+        assert agent._command_epoch == 1
         dispatches.append((action, task_id))
+        if change_mode and len(dispatches) == 1:
+            agent._autonomy_epoch += 1
         state.on_agent_msg(unit, 'state', {'ism': 'ON' if action == 'SET_STEADY' else 'OFF',
                                           'brightness': 100, **params}, received_at=time.time())
         state.store_task_result(task_id, {'result': 'ok'})

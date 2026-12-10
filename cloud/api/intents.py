@@ -257,12 +257,13 @@ def validate_behavior_input(value, session, *, unit_id, editing=False):
     if value is None:
         return None
     from cloud.agents.common.training import service
-    from cloud.agents.common.training.board import validate_draft
+    from cloud.agents.common.training.board import validate_draft, saved_run
     try:
         card = service._target(unit_id, session.get('space_id', DEFAULT_SPACE_ID))
-        return validate_draft(value, card, actor=session['actor'] if editing else 'admin')
+        return (validate_draft(value, card, actor=session['actor']) if editing else
+                saved_run(value, card, space_id=session.get('space_id', DEFAULT_SPACE_ID))[0])
     except (ValueError, KeyError) as exc:
-        raise HTTPException(422, detail='invalid_behavior_draft: ' + str(exc)) from exc
+        raise HTTPException(422, detail=('invalid_behavior_draft: ' if editing else 'invalid_saved_behavior: ') + str(exc)) from exc
 
 
 class IntentRequest(BaseModel):
@@ -841,9 +842,9 @@ def _run_lamp_chat(agent, unit_id: str, message: str, session: dict[str, Any],
         behavior_draft=session.get('_behavior_draft'),
     )
     if session.get('_manual_behavior_input'):
-        from cloud.agents.common.training.board import prepare_manual
+        from cloud.agents.common.training.board import prepare_saved
         from dataclasses import replace
-        context = replace(context, manual_behavior=prepare_manual(
+        context = replace(context, manual_behavior=prepare_saved(
             session['_manual_behavior_input'], _configured_card(unit_id), context, request_id=run_id))
     def dispatch(uid, action, params, _context, source, *, task_id=None):
         return _dispatch_mqtt_task(uid, action, params, session, source=source,
@@ -881,10 +882,10 @@ async def execute_lamp_chat(unit_id: str, message: str, session: dict[str, Any],
         if previous is None:
             raise HTTPException(status_code=404, detail="run not found")
     if session.get('_manual_behavior_input', {}).get('resume_graph_run_id'):
-        from cloud.agents.common.training.board import manual_continuation
+        from cloud.agents.common.training.board import saved_continuation
         from types import SimpleNamespace
         try:
-            state = manual_continuation(session['_manual_behavior_input'], card, session)
+            state = saved_continuation(session['_manual_behavior_input'], card, session)
             previous = SimpleNamespace(goal_revision=state['context']['goal_revision'])
         except ValueError as exc:
             raise HTTPException(409, detail=str(exc)) from exc
@@ -1005,7 +1006,7 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         behavior = (validate_behavior_input(params, session, unit_id='go2')
                     if normalized == 'run_behavior' else None)
         draft = validate_behavior_input(params.get('behavior_draft'), session, unit_id='go2', editing=True)
-        message = ('执行白板行为：' + behavior['name'] if behavior
+        message = ('执行已保存行为：' + behavior['teaching_id'] if behavior
                    else str(params.get("message") or ""))
         if not message.strip():
             raise HTTPException(status_code=400, detail="chat requires message")
@@ -1014,10 +1015,10 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
             raise HTTPException(status_code=400, detail="invalid task_id")
         previous = None
         if behavior and behavior.get('resume_graph_run_id'):
-            from cloud.agents.common.training.board import manual_continuation
+            from cloud.agents.common.training.board import saved_continuation
             from types import SimpleNamespace
             try:
-                state = manual_continuation(behavior, _configured_card('go2'), session)
+                state = saved_continuation(behavior, _configured_card('go2'), session)
                 previous = SimpleNamespace(goal_revision=state['context']['goal_revision'])
             except ValueError as exc:
                 raise HTTPException(409, detail=str(exc)) from exc
@@ -1126,8 +1127,8 @@ async def create_command(
             raise HTTPException(status_code=503, detail="ESP32 agent is unavailable")
         if str(req.params["value"]) not in {"manual", "reactive"}:
             raise HTTPException(status_code=400, detail="invalid lamp autonomy mode")
-        session = await begin_user_goal(session, req.request_id or "mode_" + uuid.uuid4().hex)
-        await take_over()
+        # Changing autonomous lighting is configuration, not a new physical
+        # goal or a takeover of an already confirmed response.
         try:
             agent.set_autonomy_mode(str(req.params["value"]))
         except ValueError as exc:
@@ -1139,7 +1140,7 @@ async def create_command(
         behavior = validate_behavior_input(req.params, session, unit_id=unit_id) if manual else None
         if manual:
             session = {**session, '_manual_behavior_input': behavior}
-        message = '执行白板行为：' + behavior['name'] if manual else str(req.params.get("message") or "")
+        message = '执行已保存行为：' + behavior['teaching_id'] if manual else str(req.params.get("message") or "")
         result = await execute_lamp_chat(unit_id, message, session,
                                          run_id=req.request_id if manual else req.params.get("run_id"),
                                          resume=req.params.get("resume") is True,

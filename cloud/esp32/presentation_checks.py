@@ -46,6 +46,9 @@ def test_control_projection_separates_configuration_hold_and_expiration(control)
     }
     agent._autonomy_mode = "manual"
     assert agent.control_snapshot()["control_state"] == "manual"
+    agent._user_hold_until = 130
+    assert agent.control_snapshot()["control_state"] == "holding"
+    assert agent.control_snapshot()["control_hold_until"] == 130
 
 
 def test_api_projection_preserves_edge_state_and_does_not_mutate_registry(control):

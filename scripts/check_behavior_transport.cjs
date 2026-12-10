@@ -23,13 +23,13 @@ async function check(unitId, runId, failFirst) {
     }}});
   vm.runInContext(source + '\nthis.bus=commandBus;',context);
   const result = await context.bus.executeBehavior(unitId,{definition,capability_hash:'catalog',
-    name:'顺序动作',run_id:runId,teaching_id:'editor-only',layout:{x:20}});
+    name:'顺序动作',run_id:runId,teaching_id:'saved-performance',revision:3,layout:{x:20}});
   assert.equal(result.result,'ok');
   const posts = calls.filter(call => call.options.method === 'POST');
   assert.equal(posts.length,1,'A lost response must query the original run, never dispatch a second behavior');
   const posted = JSON.parse(JSON.stringify(posts[0].options.body));
   assert.deepEqual(posted,{action:'run_behavior',request_id:runId,
-    params:{definition,capability_hash:'catalog',name:'顺序动作',layout:{x:20}}});
+    params:{teaching_id:'saved-performance',revision:3}});
   assert.equal(calls[1].path,unitId === 'go2'
     ? `/api/commands/go2/tasks/${runId}` : `/api/commands/${unitId}/runs/${runId}`);
 }
@@ -56,6 +56,12 @@ async function check(unitId, runId, failFirst) {
   await check('go2','go2_lost_response',true);
   await check('esp32_desk_led','lamp_original',false);
   await check('esp32_desk_led','lamp_lost_response',true);
+  const guarded=vm.createContext({crypto:webcrypto});
+  vm.runInContext(source+'\nthis.bus=commandBus;',guarded);
+  guarded.bus.command=()=>{throw new Error('An unsaved editor must not dispatch');};
+  for(const draft of [{definition},{teaching_id:'saved',revision:1,dirty:true},
+    {teaching_id:'saved',revision:0},{teaching_id:'saved',revision:'1'}])
+    assert.throws(()=>guarded.bus.executeBehavior('go2',draft),/请先保存/);
   const waitingContext=vm.createContext({});
   vm.runInContext(source+'\nthis.bus=commandBus;',waitingContext);
   assert.equal(waitingContext.bus.describe({result:'ok',status:'waiting',behavior_graph_waiting:true}),

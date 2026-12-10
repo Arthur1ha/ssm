@@ -176,6 +176,39 @@ def test_user_takeover_is_not_delayed_by_game_prize(agent):
     assert not agent._should_act()
 
 
+def test_autonomy_switch_preserves_saved_response_and_real_control_hold(agent, monkeypatch):
+    def forbidden(*_a, **_k):
+        raise AssertionError('An autonomy preference cannot cancel saved behavior')
+
+    monkeypatch.setattr('cloud.agents.common.training.graph_runtime.cancel_active_behavior', forbidden)
+    agent._user_hold_until = 1300
+    command_epoch = agent._command_epoch
+    autonomy_epoch = agent._autonomy_epoch
+    agent.set_autonomy_mode('manual')
+    assert agent._command_epoch == command_epoch
+    assert agent._autonomy_epoch == autonomy_epoch + 1
+    assert agent._user_hold_until == 1300
+    assert not agent._can_respond()
+
+
+@pytest.mark.parametrize('origin,expected_until', [('user', 1300), ('peer', 1060)])
+def test_manual_control_still_invalidates_old_events_and_holds_responses(
+        agent, monkeypatch, origin, expected_until):
+    cancelled = []
+    monkeypatch.setattr('cloud.agents.common.training.graph_runtime.cancel_active_behavior',
+                        lambda unit_id: cancelled.append(unit_id))
+    agent._peer_game_id = None
+    agent._autonomy_mode = 'manual'
+    epoch, command_epoch = agent._autonomy_epoch, agent._command_epoch
+    getattr(agent, 'mark_' + origin + '_command')('esp32_desk_led')
+    assert cancelled == ['esp32_desk_led']
+    assert agent._autonomy_epoch == epoch + 1
+    assert agent._command_epoch == command_epoch + 1
+    assert agent._user_hold_until == expected_until
+    assert agent._in_user_hold()
+    assert not agent._can_respond()
+
+
 def test_new_sensor_event_still_needs_existing_material_change_and_settle(agent, monkeypatch):
     from cloud.agents.lamp.workflows.runtime import ReactiveMind
 

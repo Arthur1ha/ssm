@@ -668,14 +668,14 @@ class ChatRequest(BaseModel):
 def _training_context(req: ChatRequest, context: ExecutionContext) -> ExecutionContext:
     """Carry a versioned configuration through the authenticated HTTP adapter."""
     if req.behavior_draft is not None or req.manual_behavior is not None:
-        from cloud.agents.common.training.board import prepare_manual, validate_draft
+        from cloud.agents.common.training.board import prepare_saved, validate_draft
         from cloud.go2.card import _build_go2_card
         card = _build_go2_card()
         try:
             context = replace(context,
                 behavior_draft=validate_draft(req.behavior_draft, card, actor=context.actor)
                     if req.behavior_draft is not None else None,
-                manual_behavior=prepare_manual(req.manual_behavior, card, context, request_id=req.task_id)
+                manual_behavior=prepare_saved(req.manual_behavior, card, context, request_id=req.task_id)
                     if req.manual_behavior is not None else None)
         except ValueError as exc:
             raise HTTPException(422, detail=str(exc)) from exc

@@ -1,7 +1,7 @@
-"""Validated visual input for the existing role and ordered training Graphs.
+"""Visual authoring and exact saved execution through the existing role Graphs.
 
-Editing never executes. Explicit play creates a transient user-delegated
-definition; it neither saves a teaching nor invents an observation of its event.
+Editing never executes. Play resolves the persisted identity and version; it
+does not save editor input or invent an observation of its event.
 """
 from copy import deepcopy
 from hashlib import sha256
@@ -110,6 +110,91 @@ def save_visual(value, session):
     service.propose({'unit_id': request.unit_id, 'capability_hash': request.capability_hash,
         'behaviors': [body]}, trusted, source_kind='visual_save', proposal_id=proposal_id)
     return service.confirm(proposal_id, 0, session, capability_hash=request.capability_hash)['behaviors'][0]
+
+
+def saved_run(value, card, *, space_id='main'):
+    """Resolve only the enabled, exact saved version in the trusted partition."""
+    from cloud.agents.common.training import store
+    from cloud.agents.common.training.catalog import capability_matches
+    from cloud.agents.common.training.models import SavedBehaviorRun
+    request = SavedBehaviorRun.model_validate(value).model_dump(exclude_none=True)
+    record = next((row for row in store.list_records(card['unit_id'], space_id=space_id)
+                   if row['teaching_id'] == request['teaching_id']), None)
+    if record is None or record['desired_status'] != 'enabled':
+        raise ValueError('training_not_enabled')
+    if record['revision'] != request['revision']:
+        raise ValueError('training_revision_changed')
+    catalog = catalog_for(card)
+    if not capability_matches(record, catalog):
+        raise ValueError('capability_changed')
+    if 'user_delegated' not in record['definition']['origins']:
+        raise ValueError('training_origin_mismatch')
+    selected = request.get('user_transition_id')
+    if request.get('resume_graph_run_id') and not selected:
+        raise ValueError('manual_continuation_requires_transition')
+    if selected:
+        edge = next((edge for edge in (record['definition'].get('graph') or {}).get('transitions', [])
+                     if edge['id'] == selected), None)
+        if not edge or (edge.get('trigger') or {}).get('event_id') != 'user.request':
+            raise ValueError('user_transition_requires_user_request')
+    return request, record, catalog
+
+
+def saved_continuation(value, card, session):
+    request, record, _ = saved_run(value, card, space_id=session.get('space_id', 'main'))
+    if not request.get('resume_graph_run_id'):
+        return None
+    from cloud.agents.common.run_index import FileRunIndex
+    from cloud.agents.common.training.graph_runtime import _head
+    from cloud.space.user_goals import get_goal_registry
+    state = _head(FileRunIndex().active_behavior(card['unit_id'], session.get('space_id', 'main')))
+    saved = (state or {}).get('context', {})
+    if (not state or state.get('done') or not state.get('waiting') or state.get('frames')
+            or state['run_id'] != request['resume_graph_run_id']
+            or state['reference'] != record['teaching_id'] or state['revision'] != record['revision']
+            or saved.get('origin_kind') != 'user_delegated'
+            or saved.get('session_id') != session['session_id'] or saved.get('actor') != session['actor']
+            or not get_goal_registry().is_current(saved.get('goal_revision', 0))
+            or saved.get('expires_at', 0) <= time.time()):
+        raise ValueError('saved_behavior_continuation_changed')
+    edge = next(edge for edge in record['definition']['graph']['transitions']
+                if edge['id'] == request['user_transition_id'])
+    if edge['source'] != state['node']:
+        raise ValueError('user_transition_not_waiting')
+    return state
+
+
+def prepare_saved(value, card, context, *, request_id=None):
+    if context.origin_kind != 'user_delegated':
+        raise ValueError('direct_user_request_required')
+    request, record, catalog = saved_run(value, card, space_id=context.space_id)
+    prepared = {'unit_id': card['unit_id'], 'catalog': catalog, 'record': record,
+        'training_ref': record['teaching_id'], 'training_revision': record['revision'],
+        'training_overrides': {}, 'steps': record['definition']['steps']}
+    if not is_graph(record['definition']):
+        return prepared
+    token = str(request_id or context.goal_revision or record['teaching_id'])
+    now = time.time()
+    occurrence = {'id': 'user.request', 'event_id': 'user_' + sha256(
+        (context.session_id + '\0' + token).encode()).hexdigest(),
+        'session_id': context.session_id, 'target_unit_id': card['unit_id'],
+        'goal_revision': context.goal_revision, 'ts': now,
+        'deadline': min(float(context.expires_at or now + 300), now + 300), 'values': {},
+        **({'requested_transition_id': request['user_transition_id']} if request.get('user_transition_id') else {})}
+    if request.get('resume_graph_run_id'):
+        state = saved_continuation(request, card, {'session_id': context.session_id,
+            'actor': context.actor, 'space_id': context.space_id})
+        if state['context']['goal_revision'] != context.goal_revision:
+            raise ValueError('saved_behavior_continuation_changed')
+        from cloud.agents.common.training.graph_runtime import prepare_event_resume
+        resumed, trusted, original_run_id = prepare_event_resume(
+            {'state': state, 'event': occurrence, 'resume_depth': 0}, context)
+        resumed.update(execution_context=trusted, graph_execution_run_id=original_run_id)
+        return resumed
+    prepared['trigger_event'] = occurrence
+    if request.get('user_transition_id'):
+        prepared['saved_user_transition_id'] = request['user_transition_id']
+    return prepared
 
 
 def _manual_identity(draft):

@@ -90,9 +90,7 @@ async def esp32_autonomy_get(_session: dict = Depends(require_session)):
 
 @router.put("/autonomy")
 async def esp32_autonomy_set(req: AutonomyRequest, _session: dict = Depends(require_admin_csrf)):
-    """切换灯智能体自主模式；manual 仅停自发行动，富命令照常可控。"""
-    from cloud.api.activity import user_intervention
-    await user_intervention()
+    """Configure spontaneous lighting without taking over saved responses."""
     agent = _esp32_agent.get_agent()
     if agent is None:
         raise HTTPException(status_code=503, detail="ESP32 Agent 未初始化")

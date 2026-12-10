@@ -10,7 +10,7 @@ const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
 const scenarios=['--creation','--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
-scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings','--execution-events');
+scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings','--execution-events','--saved-execution');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -1159,6 +1159,58 @@ const html = fs.readFileSync('app/index.html','utf8');
       console.log('PASS: protected base control focus leaves chat goals unrestricted; independent behavior edits retain their exact definition and layout.');
       return;
     }
+    if(process.argv.includes('--saved-execution')) {
+      await page.evaluate(()=>{
+        const catalog=__fixtures.go2.catalog,step=action=>BehaviorDraft.stepFor(catalog.transitions.find(edge=>edge.action===action && edge.src==='standing'));
+        __records=[{unit_id:'go2',teaching_id:'formal-welcome',revision:4,name:'迎宾',desired_status:'enabled',loaded_revision:4,
+          capability_hash:catalog.hash,definition:{...BehaviorDraft.reusableDefinition(BehaviorDraft.definitionFor([])),graph:{
+            entry:'ready',terminals:['done'],nodes:[{id:'ready',field:'body_state',value:'standing'},
+              {id:'done',field:'body_state',value:'standing'}],transitions:[{id:'welcome',source:'ready',target:'done',
+                trigger:{event_id:'vision.person_presence',where:{detected:true}},conditions:[],steps:[step('Hello'),step('Dance1')]}]}}}];
+        __render('go2');__emit({type:'training.updated',unit_id:'go2'});
+      });
+      await page.waitForSelector('[data-teaching-library-item="formal-welcome"]');
+      if(await page.$('[aria-label="展开编排目录"]'))await page.click('[aria-label="展开编排目录"]');
+      await page.click('[data-teaching-library-item="formal-welcome"]');
+      await page.waitForSelector('[data-behavior-edge="welcome"]');
+      await page.$eval('[data-behavior-edge="welcome"]',node=>node.click());
+      const play='.behavior-board__focus-content [data-behavior-play="welcome"]';
+      await page.waitForSelector(play,{visible:true});
+      assert.match(await page.$eval(play,node=>node.title),/整个已保存编排/);
+      await page.click(play);
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
+      assert.deepEqual(await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior').body.params),
+        {teaching_id:'formal-welcome',revision:4},'Play sends only the exact saved identity, without a detached action definition or fake sensor occurrence.');
+      await openDecisionForSource('ready');
+      await page.select('[data-behavior-focus-decision] [aria-label="触发事件"]','');
+      await page.keyboard.press('Escape');
+      await page.$eval('[data-behavior-edge="welcome"]',node=>node.click());
+      assert.equal(await page.$eval(play,node=>node.disabled),true,'Unsaved graph changes cannot execute with an old saved identity.');
+      assert.match(await page.$eval(play,node=>node.title),/请先保存/);
+      await page.keyboard.press('Escape');
+      await page.click('[aria-label="保存状态机"]');
+      await page.waitForFunction(()=>__records.find(row=>row.teaching_id==='formal-welcome')?.revision===5);
+      await page.$eval('[data-behavior-edge="welcome"]',node=>node.click());
+      await page.waitForSelector(play+':not([disabled])');
+      await page.click(play);
+      await page.waitForFunction(()=>__writes.filter(write=>write.body?.action==='run_behavior').length===2);
+      assert.deepEqual(await page.evaluate(()=>__writes.filter(write=>write.body?.action==='run_behavior').at(-1).body.params),
+        {teaching_id:'formal-welcome',revision:5});
+      await page.evaluate(()=>{__writes=[];__records=[];__render('lamp');});
+      await page.waitForFunction(()=>__key==='lamp' && document.querySelector('.behavior-board')?.getAttribute('aria-busy')!=='true');
+      const native=await openBaseAction('lamp','SET_STEADY','OFF');
+      await page.click(`${native} .behavior-color-swatch`);
+      await page.focus('[aria-label="灯光色谱"]');await page.keyboard.press('End');
+      await page.click('[aria-label="关闭调色板"]');
+      await page.click('.behavior-board__focus-content [data-behavior-play]');
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_STEADY'));
+      assert.deepEqual(await page.evaluate(()=>__writes.find(write=>write.body?.action==='SET_STEADY').body.params),{r:255,g:0,b:0});
+      assert.equal(await page.evaluate(()=>__writes.some(write=>write.body?.action==='run_behavior' || write.url==='/api/training/board/save')),false,
+        'One native command with edited parameters stays direct control without creating a draft execution channel.');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: saved graph play uses exact persisted ID/version; editing requires saving before the next formal execution.');
+      return;
+    }
     if(process.argv.includes('--execution-events')) {
       await page.setViewport({width:1440,height:1000});
       await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
@@ -1993,20 +2045,13 @@ const html = fs.readFileSync('app/index.html','utf8');
       assert.equal(await page.$eval(swatch,node=>document.activeElement===node),true);
       assert.equal(await page.evaluate(()=>__writes.length),0,'Color editing cannot emit a command');
       await page.click('.behavior-board__focus-content .behavior-execute');
-      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_STEADY'));
       const chosen=await page.evaluate(()=>__writes.at(-1).body);
-      assert.equal(chosen.action,'run_behavior','An edited base transition uses the complete behavior execution boundary');
-      assert.equal(chosen.params.capability_hash,fixture.lamp.catalog.hash);
-      assert.equal(chosen.params.definition.graph,null);
-      assert.equal(chosen.params.definition.steps.length,1,'Testing the edited transition adds no implicit steps');
-      const chosenStep=chosen.params.definition.steps[0];
-      const steadyTransition=fixture.lamp.catalog.transitions.find(edge=>edge.action==='SET_STEADY' && edge.src==='OFF');
-      assert.deepEqual(chosenStep.transition_ids,[steadyTransition.id],'The exact Card transition remains SET_STEADY from OFF');
-      assert.deepEqual(chosenStep.conditions,[]);assert.equal(chosenStep.goal_state,null);
-      assert.equal(chosenStep.defaults.brightness,180);
-      assert.deepEqual(Object.keys(chosenStep.defaults).sort(),['b','brightness','g','r']);
-      assert(chosenStep.defaults.b>chosenStep.defaults.r && chosenStep.defaults.b>chosenStep.defaults.g,
-        'The chosen blue hue reaches the exact behavior step defaults.');
+      assert.equal(chosen.action,'SET_STEADY','Editing native color parameters retains the direct Card command');
+      assert.equal(chosen.params.brightness,180);
+      assert.deepEqual(Object.keys(chosen.params).sort(),['b','brightness','g','r']);
+      assert(chosen.params.b>chosen.params.r && chosen.params.b>chosen.params.g,
+        'The chosen blue hue reaches the native command parameters.');
       await page.click(swatch);
       await page.click('.behavior-color-panel__inherit');
       await page.click('.behavior-color-panel__brightness .behavior-color-panel__inherit');
@@ -2503,15 +2548,11 @@ const html = fs.readFileSync('app/index.html','utf8');
         JSON.stringify(await page.$eval(colorCard,node=>({title:node.closest('.behavior-board__focus-content').querySelector('.behavior-execute').title,
           inputs:[...node.querySelectorAll('input')].map(input=>({field:input.dataset.field,value:input.value})),rect:node.getBoundingClientRect().toJSON()}))));
       await page.click(`.behavior-board__focus-content:has(${colorCard}) .behavior-execute`);
-      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='run_behavior'));
-      const lampRun=await page.evaluate(()=>__writes.find(write=>write.body?.action==='run_behavior').body.params);
-      assert.equal(lampRun.capability_hash,fixture.lamp.catalog.hash);
-      assert.equal(lampRun.definition.steps.length,1,'Testing the edited base control keeps its single exact action');
-      assert.deepEqual(lampRun.definition.steps[0].transition_ids,[color.id]);
-      const params=lampRun.definition.steps[0].defaults;
+      await page.waitForFunction(()=>__writes.some(write=>write.body?.action==='SET_STEADY'));
+      const params=await page.evaluate(()=>__writes.find(write=>write.body?.action==='SET_STEADY').body.params);
       assert.equal(params.r,255);assert.equal(params.g,0);assert.equal(params.b,0);
       assert.equal(await page.evaluate(()=>__writes.some(write=>write.url==='/api/training/board/save' || write.url==='/api/training/workboards/save')),false,
-        'Testing edited lamp controls does not save a teaching');
+        'Native parameter controls do not save a teaching');
       assert.deepEqual(errors,[]);
       console.log('PASS: basic direction/speed movement prepares, renews one controller, stops explicitly/on blur, preserves measured state, and keeps lamp control intact.');
       return;

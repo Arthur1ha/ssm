@@ -33,6 +33,17 @@ PHYSICAL = {"turn_off_led", "set_led_steady", "blink_led"}
 VISIBLE = PHYSICAL | {"send_message", "request_peer_skill", "list_peers", "get_space_context"}
 
 
+def _execution_available(agent, state):
+    sense = state['sense']
+    saved_response = (sense.get('response_selection') or sense.get('training_candidates')
+                      or sense.get('training_intent'))
+    current = (state['command_epoch'] == getattr(agent, '_command_epoch', 0) if saved_response
+               else state['autonomy_epoch'] == agent._autonomy_epoch)
+    return (current
+            and (agent._can_respond() if saved_response else agent._should_act())
+            and agent._device_online() and not getattr(agent, '_peer_game_id', None))
+
+
 class ReactiveState(TypedDict, total=False):
     sense: dict
     run_id: str
@@ -45,6 +56,7 @@ class ReactiveState(TypedDict, total=False):
     decision_text: str
     emotion: str
     autonomy_epoch: int
+    command_epoch: int
     decision_space: dict
     replayed: bool
     response_decision: dict
@@ -176,9 +188,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                          origin_kind="agent_autonomous", **fields)
 
     def gate(state):
-        if (state["autonomy_epoch"] != agent._autonomy_epoch
-                or not agent._should_act() or not agent._device_online()
-                or getattr(agent, '_peer_game_id', None)):
+        if not _execution_available(agent, state):
             return {"status": "blocked", "call": None}
         if not any(state["sense"].get(key) for key in
                    ("lighting_eligible", "social_opportunity", "training_intent", "training_candidates",
@@ -211,9 +221,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                     model=model, agent=agent)
                 commit_choice(identity, decision)
             if (not response_current(occurrence)
-                    or state['autonomy_epoch'] != agent._autonomy_epoch
-                    or not agent._should_act() or not agent._device_online()
-                    or getattr(agent, '_peer_game_id', None)):
+                    or not _execution_available(agent, state)):
                 return {'status': 'cancelled', 'call': None,
                         'response_decision': insufficient('response_context_expired')}
             publish_decision(agent._find_led_unit(), occurrence, response.get('policy'), decision,
@@ -274,9 +282,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
 
     def act(state):
         call = state["call"]
-        if (state["autonomy_epoch"] != agent._autonomy_epoch
-                or not agent._should_act() or not agent._device_online()
-                or getattr(agent, '_peer_game_id', None)):
+        if not _execution_available(agent, state):
             return {"status": "blocked", "call": None}
         name, args = call["name"], dict(call["args"])
         intent = state['sense'].get('training_intent')
@@ -337,7 +343,7 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                 prepared.update(trigger_event=trigger_event, observation=trigger_event)
             result = asyncio.run(run_training_behavior(prepared, context,
                 run_id=graph_run_id or state['run_id'] + ':' + call['id'], agent=agent,
-                availability=lambda: state['autonomy_epoch'] == agent._autonomy_epoch
+                availability=lambda: state['command_epoch'] == getattr(agent, '_command_epoch', 0)
                                      and agent._device_online()))
             agent._last_reactive_tool_result = result
             receipts = [{'step_id': item['request_id'],
@@ -568,6 +574,7 @@ def run_reactive_event(agent, sense: dict, *, model=None, publish=None,
                              "trace_id": "tr_" + uuid.uuid4().hex,
                              "autonomy_epoch": (agent._autonomy_epoch if autonomy_epoch is None
                                                 else autonomy_epoch),
+                             "command_epoch": sense.get('command_epoch', getattr(agent, '_command_epoch', 0)),
                              "steps": [], "turns": 0}, config)
 
 
@@ -580,13 +587,12 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
     from cloud.space.context import get_space_context
 
     now = time.time() if now is None else now
-    if (not agent._should_act() or not agent._device_online()
+    if (not agent._can_respond() or not agent._device_online()
             or getattr(agent, '_peer_game_id', None)):
         return None
     if (event.get('eligible_at_arrival') is False or
-            event.get('autonomy_epoch', agent._autonomy_epoch) != agent._autonomy_epoch):
-        return None
-    if event.get("enqueue_ts", now) < getattr(agent, "_autonomy_since", 0):
+            event.get('command_epoch', getattr(agent, '_command_epoch', 0))
+            != getattr(agent, '_command_epoch', 0)):
         return None
     from cloud.space.user_goals import get_goal_registry
     revision = event.get('goal_revision', get_goal_registry().current()['revision'])
@@ -629,6 +635,7 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         return None
     sense = dict(sense)
     sense['goal_revision'] = revision
+    sense['command_epoch'] = event.get('command_epoch', getattr(agent, '_command_epoch', 0))
     observation = shared
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     sensor_event = not shared and event.get('event_kind', 'event') == 'event'
@@ -737,6 +744,19 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         # A shared fact is a teaching opportunity, never a second ambient
         # lighting or social decision when no confirmed rule applies.
         return None
+    saved_response = candidates or (response and response['matched'])
+    if not saved_response and (
+            event.get('autonomy_epoch', agent._autonomy_epoch) != agent._autonomy_epoch
+            or event.get('enqueue_ts', now) < getattr(agent, '_autonomy_since', 0)):
+        return None
+    if not agent._should_act():
+        if not candidates and not (response and response['matched']):
+            return None
+        # A confirmed response owns this occurrence. Manual mode does not
+        # create ordinary lighting or social opportunities alongside it.
+        sense.update(lighting_eligible=False, proactive_hints=[])
+        return sense, ('saved_response', observation['id'],
+                       (sense.get('trigger_event') or {}).get('event_id'))
     if not candidates and not (response and response['matched']) and unit and now - last_events.get(unit, 0) < 5:
         return None
     if unit:
@@ -821,7 +841,8 @@ def run_reactive_sensor_event(agent, event: dict, *, now: float | None = None,
             observed = {'id': 'sensor.light_changed', 'values': {'level': payload['level']}, 'ts': payload.get('ts', 0)}
     if (isinstance(observed, dict) and agent._device_online()
             and not getattr(agent, '_peer_game_id', None)
-            and event.get('autonomy_epoch', agent._autonomy_epoch) == agent._autonomy_epoch):
+            and event.get('command_epoch', getattr(agent, '_command_epoch', 0))
+                == getattr(agent, '_command_epoch', 0)):
         from cloud.space.execution import ExecutionContext
         from cloud.space.user_goals import get_goal_registry
         occurrence = {**observed, 'event_id': observed.get('event_id') or '%s:%s:%s' % (

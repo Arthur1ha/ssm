@@ -28,7 +28,8 @@ def sensor_teaching(monkeypatch, tmp_path):
 
     for variable, suffix in [('SSM_TRAINING_DIR', 'training'),
                              ('SSM_CHECKPOINT_DIR', 'checkpoints'),
-                             ('SSM_EFFECT_LEDGER_DIR', 'effects')]:
+                             ('SSM_EFFECT_LEDGER_DIR', 'effects'),
+                             ('SSM_RUN_INDEX_DIR', 'runs')]:
         monkeypatch.setenv(variable, str(tmp_path / suffix))
     now = time.time()
     source = {'unit_id': 'source_robot', 'agent_type': 'robot', 'name': '来源机器狗',
@@ -50,17 +51,20 @@ def sensor_teaching(monkeypatch, tmp_path):
     sense = {'light_level': 'DIM', 'light_available': True,
              'sound_detected': False, 'time_period': '上午'}
     agent = SimpleNamespace(
-        _autonomy_epoch=1, _autonomy_since=now - 10, _last_reason_ts=0,
+        _command_epoch=1, _autonomy_epoch=1, _autonomy_since=now - 10, _last_reason_ts=0,
         _last_reason_sig=None, _peer_game_id=None, _event_queue=Queue(),
         _should_act=lambda: True, _device_online=lambda: True,
         _find_led_unit=lambda: card['unit_id'], _sense=lambda: dict(sense),
         _state=SimpleNamespace(actuator_snapshot=lambda: {
-            card['unit_id']: {'state': {'ism': 'OFF', '_received_at': now}}}),
+            card['unit_id']: {'state': {'ism': 'OFF', '_received_at': now}}},
+            has_pending_tasks=lambda: False),
+        _in_user_hold=lambda: False,
         _social_state=SimpleNamespace(opportunity=lambda *_a, **_k: None),
         _check_proactive=lambda _sense: [], _stable_light_level='NORMAL',
         _last_light_level='NORMAL', _last_proactive_ts=now,
         _belief_history=[], _beliefs_since_summary=0,
         _reply_gate=SimpleNamespace(should_reply=lambda *_a, **_k: False))
+    agent._can_respond = lambda: ReactiveMind._can_respond(agent)
     monkeypatch.setattr(profile, 'get_profile', lambda: {
         'revision': 1, 'traits': {'adjustment_sensitivity': 50, 'social_initiative': 50}})
     monkeypatch.setattr(registry, 'get_registry', lambda: SimpleNamespace(get_card=lambda _uid: card))
@@ -105,7 +109,8 @@ def sensor_teaching(monkeypatch, tmp_path):
         unit = 'esp32_desk_sound' if event_id == 'sensor.sound_detected' else 'esp32_desk_light'
         return {'unit_id': unit, 'event_kind': event_kind,
                 'payload': {**values, 'ts': now if ts is None else ts},
-                'enqueue_ts': now, 'autonomy_epoch': agent._autonomy_epoch}
+                'enqueue_ts': now, 'autonomy_epoch': agent._autonomy_epoch,
+                'command_epoch': agent._command_epoch}
 
     return SimpleNamespace(agent=agent, card=card, catalog=catalog, now=now, goal=goal,
                            record=record, records=records, policies=policies, event=event, sense=sense)
@@ -172,19 +177,28 @@ def test_light_teaching_consumes_edge_category_without_delayed_generic_reinterpr
     assert later is None or not later[0]['lighting_eligible']
 
 
-@pytest.mark.parametrize('gate', ['mode', 'offline', 'game', 'old_epoch', 'ineligible'])
+@pytest.mark.parametrize('gate', ['hold', 'offline', 'game', 'old_epoch', 'ineligible',
+                                 'conversation', 'training', 'pending', 'dispatch'])
 def test_sensor_teachings_keep_existing_admission_gates(sensor_teaching, gate):
     env = sensor_teaching
     env.record('sensor.light_changed', {'level': 'DIM'})
     item = env.event('sensor.light_changed', level='DIM')
-    if gate == 'mode':
-        env.agent._should_act = lambda: False
+    if gate == 'hold':
+        env.agent._in_user_hold = lambda: True
     elif gate == 'offline':
         env.agent._device_online = lambda: False
     elif gate == 'game':
         env.agent._peer_game_id = 'active-game'
     elif gate == 'old_epoch':
-        item['autonomy_epoch'] = 0
+        item['command_epoch'] = 0
+    elif gate == 'conversation':
+        env.agent._conversations = 1
+    elif gate == 'training':
+        env.agent._training_behavior_run_id = 'other-run'
+    elif gate == 'pending':
+        env.agent._state.has_pending_tasks = lambda: True
+    elif gate == 'dispatch':
+        env.agent._reactive_dispatches = 1
     else:
         item['eligible_at_arrival'] = False
     assert reactive.prepare_sensor_event(env.agent, item, now=env.now) is None
@@ -466,16 +480,16 @@ def test_timer_cannot_trigger_another_teaching_or_version(sensor_teaching, chang
     assert reactive.prepare_sensor_event(env.agent, queued, now=env.now) is None
 
 
-@pytest.mark.parametrize('gate', ['manual', 'hold', 'offline', 'offline_at_due',
+@pytest.mark.parametrize('gate', ['hold', 'offline', 'offline_at_due',
                                  'game', 'expired', 'changed_policy_revision'])
 def test_timer_never_catches_up_after_admission_is_lost(sensor_teaching, gate):
     env = sensor_teaching
     occurrence = _timer_event(env)
-    if gate in {'manual', 'hold'}:
-        env.agent._should_act = lambda: False
+    if gate == 'hold':
+        env.agent._in_user_hold = lambda: True
     elif gate == 'offline_at_due':
         env.agent._device_online = lambda: False
-    if gate in {'manual', 'hold', 'offline_at_due'}:
+    if gate in {'hold', 'offline_at_due'}:
         assert not ReactiveMind.push_training_event(env.agent, occurrence)
         assert env.agent._event_queue.empty()
         return
@@ -503,3 +517,101 @@ def test_timer_selection_follows_current_behavior_before_binding_run(sensor_teac
     assert intent['teaching_id'] == env.records[0]['teaching_id']
     assert intent['revision'] == 2
     assert intent['trigger_event']['response_policy_revision'] == 1
+
+
+@pytest.mark.parametrize('source', ['sound', 'light', 'peer_action', 'timer'])
+def test_manual_mode_executes_confirmed_response_without_ambient_model(
+        sensor_teaching, monkeypatch, source):
+    from cloud.agents.lamp.workflows import runtime
+
+    env = sensor_teaching
+    env.agent._should_act = lambda: False
+    if source == 'timer':
+        queued = _queue_shared(env, _timer_event(env))
+    elif source == 'peer_action':
+        env.record('device.action_started', {'source_unit_id': 'source_robot', 'action': 'Dance1'})
+        queued = _queue_shared(env, _shared_event(env))
+    else:
+        event_id, values = ('sensor.sound_detected', {'detected': True}) if source == 'sound' else (
+            'sensor.light_changed', {'level': 'DIM'})
+        env.record(event_id, values)
+        ReactiveMind.push_sensor_event(env.agent,
+            'esp32_desk_sound' if source == 'sound' else 'esp32_desk_light',
+            {**values, 'ts': env.now})
+        queued = env.agent._event_queue.get_nowait()
+    assert queued['eligible_at_arrival'] is True
+    prepared = reactive.prepare_sensor_event(env.agent, queued, now=env.now)
+    assert prepared is not None
+    assert prepared[0]['lighting_eligible'] is False
+    assert not prepared[0].get('social_opportunity')
+    executions = []
+
+    async def execute(saved, context, **_kwargs):
+        executions.append((saved, context))
+        return {'result': 'ok', 'steps': []}
+
+    class SavedOnly:
+        def bind_tools(self, *_a, **_k):
+            return self
+
+        def invoke(self, *_a, **_k):
+            raise AssertionError('Manual mode cannot invoke ordinary autonomous lighting')
+
+    monkeypatch.setattr(runtime, 'run_training_behavior', execute)
+    result = reactive.run_reactive_event(env.agent, prepared[0], model=SavedOnly(),
+        publish=lambda *_a, **_k: None, checkpointer=InMemorySaver(), run_id='manual-' + source)
+    assert result['status'] == 'ok'
+    assert len(executions) == 1
+    assert executions[0][1].response_policy_id == env.policies[0]['policy_id']
+
+
+def test_manual_mode_ignores_unmatched_sensor_and_ambient_wakeups(sensor_teaching):
+    env = sensor_teaching
+    env.agent._should_act = lambda: False
+    env.agent._check_proactive = lambda _sense: ['env_changed']
+    env.agent._social_state.opportunity = lambda *_a, **_k: {'kind': 'new_evidence'}
+    assert reactive.prepare_sensor_event(env.agent, {}, now=env.now) is None
+    assert reactive.prepare_sensor_event(env.agent,
+        env.event('sensor.sound_detected', detected=True), now=env.now) is None
+
+
+def test_autonomy_switch_keeps_queued_confirmed_response_but_revokes_ambient_event(sensor_teaching):
+    env = sensor_teaching
+    env.record('sensor.sound_detected', {'detected': True})
+    item = env.event('sensor.sound_detected', detected=True)
+    env.agent._autonomy_epoch += 1
+    env.agent._autonomy_since = env.now + 1
+    env.agent._should_act = lambda: False
+    prepared = reactive.prepare_sensor_event(env.agent, item, now=env.now + 1)
+    assert prepared[0]['response_selection']['matched']
+    env.agent._should_act = lambda: True
+    assert reactive.prepare_sensor_event(env.agent, {
+        'enqueue_ts': env.now, 'autonomy_epoch': 1, 'command_epoch': 1}, now=env.now + 1) is None
+
+
+@pytest.mark.parametrize('gate', ['hold', 'epoch', 'pending'])
+def test_manual_response_rechecks_control_after_preparation(sensor_teaching, monkeypatch, gate):
+    env = sensor_teaching
+    env.agent._should_act = lambda: False
+    env.record('sensor.sound_detected', {'detected': True})
+    prepared = reactive.prepare_sensor_event(env.agent,
+        env.event('sensor.sound_detected', detected=True), now=env.now)
+    if gate == 'hold':
+        env.agent._in_user_hold = lambda: True
+    elif gate == 'epoch':
+        env.agent._command_epoch += 1
+    else:
+        env.agent._state.has_pending_tasks = lambda: True
+
+    class NoModel:
+        def bind_tools(self, *_a, **_k):
+            return self
+
+        def invoke(self, *_a, **_k):
+            raise AssertionError('A lost control lease cannot reach the model')
+
+    result = reactive.run_reactive_event(env.agent, prepared[0], model=NoModel(),
+        publish=lambda *_a, **_k: None, checkpointer=InMemorySaver(), run_id='blocked-' + gate,
+        autonomy_epoch=1)
+    assert result['status'] == 'blocked'
+    assert not result.get('steps')

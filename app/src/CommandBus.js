@@ -6,14 +6,12 @@ const commandBus = {
     try{onReceipt({...receipt});}catch(_error){}
   },
   executeBehavior(unitId, draft, options = {}) {
+    if (!draft.teaching_id || !Number.isInteger(draft.revision) || draft.revision < 1 || draft.dirty)
+      throw new Error('请先保存当前编排，再执行已保存版本。');
     const requestId = draft.run_id || `${unitId === 'go2' ? 'go2_' : 'lamp_'}${crypto.randomUUID().replaceAll('-', '')}`;
-    const definition={steps:draft.definition.steps || [],graph:draft.definition.graph || null,
-      origins:draft.definition.origins || ['user_delegated','agent_autonomous']};
-    const params = {definition, capability_hash:draft.capability_hash,
-      ...(draft.layout?{layout:draft.layout}:{}),
+    const params = {teaching_id:draft.teaching_id,revision:draft.revision,
       ...(draft.user_transition_id?{user_transition_id:draft.user_transition_id}:{}),
-      ...(draft.resume_graph_run_id?{resume_graph_run_id:draft.resume_graph_run_id}:{}),
-      ...(draft.name ? {name:draft.name} : {})};
+      ...(draft.resume_graph_run_id?{resume_graph_run_id:draft.resume_graph_run_id}:{})};
     return this.command(unitId, 'run_behavior', params, {...options, requestId});
   },
 

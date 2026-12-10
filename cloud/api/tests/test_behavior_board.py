@@ -99,6 +99,36 @@ async def test_retired_connections_cannot_create_independent_teachings(client, a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['draft', 'overridden_definition', 'stale', 'missing'])
+async def test_formal_play_rejects_unsaved_definitions_and_unavailable_saved_versions(
+        client, visual_api, monkeypatch, kind):
+    from cloud.agents.common.training.board import save_visual
+    import time
+    from unittest.mock import AsyncMock
+    _, draft = visual_api
+    saved = save_visual({'unit_id': 'go2', 'operation': 'create', 'save_id': 'formal-save',
+        'expected_revision': 0, **draft}, {'actor': 'admin', 'space_id': 'main',
+        'session_id': 'formal-editor', 'expires_at': time.time() + 300})
+    params = {'teaching_id': saved['teaching_id'], 'revision': saved['revision']}
+    if kind == 'draft':
+        params = draft
+    elif kind == 'overridden_definition':
+        params['definition'] = draft['definition']
+    elif kind == 'stale':
+        params['revision'] += 1
+    else:
+        params['teaching_id'] = 'missing'
+    internal = AsyncMock(side_effect=AssertionError('Invalid play must never reach a device'))
+    monkeypatch.setattr(intents, '_internal_request', internal)
+    headers = await login_admin(client)
+    response = await client.post('/api/commands/go2', headers=headers, json={
+        'action': 'run_behavior', 'params': params, 'request_id': 'rejected-play'})
+    assert response.status_code == 422 and 'invalid_saved_behavior' in response.text
+    internal.assert_not_awaited()
+    assert len(store.list_records('go2', space_id='main')) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('change', [
     {'capability_hash': '0' * 64},
     {'layout': {'nodes': [{'id': 'fake', 'field': 'body_state', 'value': 'invented', 'x': 0, 'y': 0}]}},
@@ -198,13 +228,18 @@ def test_layout_rejects_nonfinite_anchor_coordinates(coordinate, role):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('outcome', ['ok', 'timeout', 'unselected_guard'])
-async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
+async def test_triangle_executes_exact_saved_behavior_at_original_physical_gates(
         client, visual_api, device, entry, monkeypatch, outcome):
     from cloud.agents.go2 import graph
     from cloud.go2.router import ChatRequest, go2_chat
     from cloud.go2 import service as go2_service
 
     _, draft = visual_api
+    from cloud.agents.common.training.board import save_visual
+    import time
+    saved = save_visual({'unit_id': 'go2', 'operation': 'create', 'save_id': 'triangle-save',
+        'expected_revision': 0, **draft}, {'actor': 'admin', 'space_id': 'main',
+        'session_id': 'saved-editor', 'expires_at': time.time() + 300})
     robot, _ = device
     monkeypatch.setattr(graph, 'go2', robot)
     monkeypatch.setattr(go2_service, 'prepare_user_goal',
@@ -218,10 +253,8 @@ async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
                 'confirmation_scope': 'completion', 'request_id': 'physical-' + command}
     robot.send_command.side_effect = send
     if outcome == 'unselected_guard':
-        from cloud.agents.common.training.board import prepare_manual
-        from time import time
-        guard = prepare_manual(draft, visual_api[0],
-            ExecutionContext('guard-user', 'admin', True, expires_at=int(time() + 300)))['record']
+        from copy import deepcopy
+        guard = deepcopy(saved)
         guard['teaching_id'] = 'existing-owner-guard'
         guard['definition']['steps'] = guard['definition']['steps'][:1]
         guard['definition']['steps'][0]['conditions'] = [
@@ -237,7 +270,8 @@ async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
     monkeypatch.setattr(intents, '_internal_request', internal)
     headers = await login_admin(client)
     run_id = 'triangle-' + outcome
-    payload = {'action': 'run_behavior', 'params': draft, 'request_id': run_id}
+    payload = {'action': 'run_behavior', 'params': {
+        'teaching_id': saved['teaching_id'], 'revision': saved['revision']}, 'request_id': run_id}
     response = await client.post('/api/commands/go2', json=payload, headers=headers)
     assert response.status_code == 200, response.text
     result = response.json()['result']
@@ -248,7 +282,7 @@ async def test_triangle_uses_original_graph_and_physical_gates_without_saving(
     # Unknown physical completion uses its receipt; successful runs may compose
     # a final reply, but neither path asks a model to plan these saved actions.
     assert len(model.inputs) == (0 if outcome == 'timeout' else 1)
-    assert len(store.list_records('go2', space_id='main')) == (1 if outcome == 'unselected_guard' else 0)
+    assert len(store.list_records('go2', space_id='main')) == (2 if outcome == 'unselected_guard' else 1)
     again = await client.post('/api/commands/go2', json=payload, headers=headers)
     assert again.status_code == 200 and calls == expected_calls
     assert not any(fields.get('fact_kind') == 'observation' for _, fields in entry)
@@ -302,11 +336,17 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
               and edge['src'] == 'OFF' and edge['dst'] == 'ON')
     color = next(edge for edge in catalog['transitions'] if edge['action'] == 'SET_STEADY'
                  and edge['src'] == 'ON')
-    payload = {'action': 'run_behavior', 'request_id': 'lamp-triangle', 'params': {
+    draft = {
         'name': '灯光组合', 'capability_hash': catalog['hash'],
         'definition': {'origins': ['user_delegated'], 'steps': [
             {'transition_ids': [on['id']], 'defaults': {}},
-            {'transition_ids': [color['id']], 'defaults': {'r': 10, 'g': 20, 'b': 30}}]}}}
+            {'transition_ids': [color['id']], 'defaults': {'r': 10, 'g': 20, 'b': 30}}]}}
+    from cloud.agents.common.training.board import save_visual
+    saved = save_visual({'unit_id': unit_id, 'operation': 'create', 'save_id': 'lamp-save',
+        'expected_revision': 0, **draft}, {'actor': 'admin', 'space_id': 'main',
+        'session_id': 'lamp-editor', 'expires_at': time.time() + 300})
+    payload = {'action': 'run_behavior', 'request_id': 'lamp-triangle', 'params': {
+        'teaching_id': saved['teaching_id'], 'revision': saved['revision']}}
     headers = await login_admin(client)
     response = await client.post('/api/commands/' + unit_id, json=payload, headers=headers)
     assert response.status_code == 200, response.text
@@ -315,7 +355,7 @@ async def test_lamp_triangle_uses_original_graph_mqtt_boundary_and_stable_tasks(
     assert [item[0] for item in calls] == ['SET_STEADY', 'SET_STEADY']
     assert len({item[2] for item in calls}) == 2
     assert len(model.inputs) == 1
-    assert not store.list_records(unit_id, space_id='main')
+    assert len(store.list_records(unit_id, space_id='main')) == 1
     again = await client.post('/api/commands/' + unit_id, json=payload, headers=headers)
     assert again.status_code == 200 and len(calls) == 2
 

@@ -11,6 +11,7 @@ import time
 import pytest
 
 from cloud.agents.common.training import catalog as catalogs, service, store, tools
+from cloud.agents.common.training.board import prepare_saved
 from cloud.agents.common.training.events import event_sources_for
 from cloud.agents.common.training.execution_events import configure_event_sink
 from cloud.agents.common.training.peer_action_chain_checks import native_board
@@ -96,9 +97,9 @@ async def test_saved_execution_phase_runs_other_device_once(execution_link, kind
         service.ExecutorContext('lamp', 'main'))
 
     context = ExecutionContext('execution-user', 'visitor', False, expires_at=int(time.time() + 300))
-    prepared = {'unit_id': 'go2', 'record': env.record, 'catalog': env.source_catalog,
-        'steps': [], 'training_ref': env.record['teaching_id'], 'training_revision': 1,
-        'training_overrides': {}}
+    prepared = prepare_saved({'teaching_id': env.record['teaching_id'], 'revision': 1},
+                             env.source, context, request_id='source-welcome')
+    context = replace(context, manual_behavior=prepared)
     source_calls = []
 
     async def source_execute(action, params, trusted, request_id):
@@ -126,7 +127,7 @@ async def test_saved_execution_phase_runs_other_device_once(execution_link, kind
         {'state': {'ism': 'OFF'}, 'state_fresh': True})
     candidate = response['candidates'][0]
     policy = response['policy']
-    autonomous = replace(context, session_id='linked-response', origin_kind='agent_autonomous',
+    autonomous = replace(context, session_id='linked-response', origin_kind='agent_autonomous', manual_behavior=None,
         response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'],
         response_entry_node=candidate.get('entry_node'), trigger_event=event)
     application = await tools.prepare_training_application({
