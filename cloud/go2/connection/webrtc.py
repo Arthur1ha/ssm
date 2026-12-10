@@ -107,6 +107,10 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
 
             # Native decoding returns metric N×3 points, not voxel indices.
             connection.datachannel.set_decoder(decoder_type="native")
+            from cloud.go2.connection.lidar_worker import LidarWorker
+            connection._ssm_lidar_worker = LidarWorker(connection.datachannel,
+                can_continue=lambda: (self._conn is connection and self.is_connected
+                                      and self._odom_session_id == session_id)).install()
             def current(callback):
                 def receive(message):
                     if (self._conn is connection and self.is_connected
@@ -171,6 +175,9 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
 
     @staticmethod
     async def _close_connection(connection):
+        lidar_worker = getattr(connection, '_ssm_lidar_worker', None)
+        if lidar_worker is not None:
+            lidar_worker.close()
         # aiortc.close() cannot safely be cancelled halfway through: a later
         # close then waits on its unfinished internal Future. Keep the first
         # close alive and observe its result even if its caller is cancelled.
@@ -1064,6 +1071,7 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                 'source': packet.get('source'),
                 'buffered_bytes': getattr(getattr(getattr(self._conn, 'datachannel', None),
                                                 'channel', None), 'bufferedAmount', None),
+                'communication': self._communication_diagnostics(),
             }
         except (AttributeError, KeyError, TypeError, ValueError):
             diagnostics = {'reason': 'timing_diagnostics_unavailable'}
@@ -1079,6 +1087,10 @@ class Go2Connection(ManualVelocityControl, Go2FSM, Go2Sensors, Go2Video):
                 reason='velocity_refresh_timeout', diagnostics=diagnostics, **identity)
         except Exception:
             logger.debug('velocity watchdog event unavailable', exc_info=True)
+
+    def _communication_diagnostics(self):
+        worker = getattr(self._conn, '_ssm_lidar_worker', None)
+        return worker.snapshot() if worker is not None else {}
 
     async def balance_stand(self) -> None:
         return await self.send_command("BalanceStand")

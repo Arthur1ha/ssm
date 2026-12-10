@@ -34,7 +34,7 @@ function trainingProposalBehavior(proposal, teachingId) {
       && candidates[0].teaching_id===record.teaching_id && candidates[0].revision===record.revision;
   });
   const context={};
-  if(linked.length===1) {
+  if(!record.definition?.graph && linked.length===1) {
     const change=linked[0],policy=change.after || change.before;
     context.response_trigger=policy.definition.trigger;
     if(trainingProposalOpen(proposal) && change.operation==='create')context.response_policy_pending_create=true;
@@ -50,6 +50,29 @@ function trainingSnapshotRecords(snapshot,update) {
   if(!snapshot)return snapshot;
   const records=update(snapshot.behaviors || snapshot.records || []);
   return {...snapshot,records,behaviors:records};
+}
+function trainingEntrySettings(snapshot,teachingId) {
+  if(!teachingId)return [];
+  const record=(snapshot?.behaviors || snapshot?.records || []).find(item=>item.teaching_id===teachingId);
+  const owned=new Set(record?.entry_policy_ids || []),assigned=new Set((snapshot?.boards || []).flatMap(board=>board.policy_ids || []));
+  return (snapshot?.policies || []).filter(policy=>policy.desired_status!=='removed' && (owned.has(policy.policy_id)
+    || !assigned.has(policy.policy_id) && policy.definition?.candidates?.length
+      && policy.definition.candidates.every(candidate=>candidate.teaching_id===teachingId)))
+    .map(policy=>({policy_id:policy.policy_id,expected_revision:policy.revision,desired_status:policy.desired_status}));
+}
+function trainingCanvasRecords(snapshot) {
+  const owned=new Set((snapshot?.boards || []).map(board=>board.behavior_id));
+  return (snapshot?.behaviors || snapshot?.records || []).map(record=>{
+    const graph=record.definition?.graph;
+    if(!graph || record.desired_status==='removed' || owned.has(record.teaching_id))return record;
+    const starts=new Set([graph.entry,...(graph.entries || [])]),listeners=new Set(record.entry_policy_ids || []);
+    const needsSync=(graph.transitions || []).some(edge=>starts.has(edge.source) && edge.trigger && edge.trigger.event_id!=='user.request'
+      && !(snapshot?.policies || []).some(policy=>listeners.has(policy.policy_id) && policy.desired_status!=='removed'
+        && BehaviorDraft.decisionKey('',policy.definition.trigger)===BehaviorDraft.decisionKey('',edge.trigger)
+        && policy.definition.candidates.some(candidate=>candidate.teaching_id===record.teaching_id
+          && (candidate.entry_node || graph.entry)===edge.source)));
+    return needsSync?{...record,draft_dirty:true,entry_sync_required:true}:record;
+  });
 }
 function trainingBundleReceipt(proposal,receipt) {
   if(receipt?.saved!==true || receipt.executed!==false || receipt.proposal_id!==proposal.proposal_id)return false;
@@ -616,8 +639,10 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       const body={...request,supersedes_proposal_id:pending.proposal_id,
         behaviors:request.behaviors.map(item=>item.key===change.key?{...item,
           name:draft.name?.trim() || '新的行为',definition:BehaviorDraft.authorDefinition(draft.definition),
+          ...(draft.definition?.graph?{entry_settings:trainingEntrySettings(snapshotValue.current,draft.teaching_id),
+            ...(typeof draft.response_enabled==='boolean'?{response_enabled:draft.response_enabled}:{})}:{}),
           layout:draft.layout || null}:item)};
-      const editingTrigger=Object.hasOwn(draft,'response_trigger');
+      const editingTrigger=!draft.definition?.graph && Object.hasOwn(draft,'response_trigger');
       let linkedPolicy=-1;
       if(editingTrigger) {
         if(draft.response_policy) {
@@ -685,7 +710,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
           ? {policy_id:savedPolicy.policy_id,revision:savedPolicy.revision}:null};
     }
     const updating = !!draft.teaching_id && draft.expected_revision > 0;
-    if(draft.response_trigger || draft.response_policy) {
+    if(!draft.definition?.graph && (draft.response_trigger || draft.response_policy)) {
       // The base canvas edits one event/action relationship. Keep the event
       // outside the authored behavior and confirm both objects atomically.
       const linked=draft.response_policy,trigger=draft.response_trigger || null;
@@ -748,6 +773,8 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
       name:draft.name?.trim() || '新的行为', definition:BehaviorDraft.authorDefinition(draft.definition),
       expected_revision:updating ? draft.expected_revision : 0,
       capability_hash:catalog.hash,
+      ...(draft.definition?.graph?{entry_settings:trainingEntrySettings(snapshotValue.current,draft.teaching_id),
+        ...(typeof draft.response_enabled==='boolean'?{response_enabled:draft.response_enabled}:{})}:{}),
       ...(draft.layout ? {layout:draft.layout} : {}),
       ...(updating ? {teaching_id:draft.teaching_id} : {})};
     const signature=JSON.stringify([scope,body]);
@@ -778,7 +805,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     void load();void loadHistory();
     return saved;
   };
-  return {catalog:snapshot?.catalog, records:snapshot?.behaviors || snapshot?.records || [], policies:snapshot?.policies || [], allRecords,
+  return {catalog:snapshot?.catalog, records:trainingCanvasRecords(snapshot), policies:snapshot?.policies || [], allRecords,
     catalogs,saveParameters,saveDraft,acceptReceipt,
     proposals, proposal, proposalErrors,
     load, loadAll, loadHistory, resetVersion, confirm:selected => act(selected,'confirm'), cancel:selected => act(selected,'cancel'), remove, error:error || Object.values(readErrors).find(Boolean) || ''};
@@ -787,4 +814,4 @@ Object.assign(window, {useTraining,useSessionTranscript,trainingRuleText,trainin
   trainingRuleView,trainingValueText,trainingFieldInputValue,trainingParameterPatch,trainingRuleHeading,trainingRuleSentence,trainingRuleChanges,trainingTransitionView,
   trainingPreviousRecord,trainingRecordProjection,trainingNeedsConfirmation,
   trainingSharedEventText,trainingConditionsText,
-  trainingProposalBehavior,trainingBundleReceipt,trainingProposalOpen,trainingTimeline});
+  trainingProposalBehavior,trainingBundleReceipt,trainingProposalOpen,trainingTimeline,trainingEntrySettings,trainingCanvasRecords});

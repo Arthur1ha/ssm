@@ -50,26 +50,25 @@ class ProposeTraining(BaseModel):
     """提出一次教导组合草案，用户确认后原子保存；本工具不保存或执行。
 
     先 list_training，区分原生动作、可复用的多动作流程与任务编排。
-    一个用户任务对应一份任务编排，以状态机统一组织状态、事件分支、事件后的决策和动作；只有用户明确要求多个独立任务时才分任务编排。
+    按独立的执行生命周期组织任务：能独立触发、独立完成且没有流程依赖的响应分别保存为任务；同一次流程的等待、分支和循环保留在一张任务图。
     单个动作直接放 boards[].behavior.definition.graph 转换的 steps，不创建独立行为。
     行为是可复用的多动作执行单元，可为动作链或含内部状态、等待和分支的图，可单独执行或被多个任务编排引用；多个合法源状态候选、前后状态不算多个动作。
-    事件响应使用boards的完整任务状态图；entries/policies只是后端准入与启动绑定，不决定任务编排数量，也不是用户另行组织的对象。
-    同一任务的多个独立事件保留在同一graph：相同设备状态共用源节点，各转换写自己的trigger，事件后的决策写在graph.decisions；不按事件逐个建任务编排或行为。
-    entries可将多个事件指向同一图的确切入口，不能用仅含无事件动作的独立任务编排代替事件分支；后续修改决策或分支仍修改原任务编排。
+    事件响应使用boards的完整任务状态图；启动事件仅写在graph.entry/graph.entries入口出边的trigger中，后端从图生成监听，不提交entries或另一个启动trigger。
+    后续事件只在流程到达该节点后等待，不因相同设备状态或节点入度变为入口。事件后的选择写在graph.decisions，后续修改仍修改原图。
+    例如迎宾时闪烁后亮紫灯、跳舞时独立熄灭，是两个任务；迎宾后亮紫灯并等待跳舞才熄灭，是一个连续流程。
     新任务编排的boards[].behavior必须是完整主图定义：expected_revision=0、name和definition.graph；origins由后端统一设置。
     引用已有或同草案新建行为时，把behavior={teaching_id或behavior_key,completion}放在主图graph.transitions[]内。
     boards[].behavior本身不能直接填写behavior_key/completion。
     转换引用behavior时，结束方式只写behavior.completion（return/finish），不同时写转换顶层completion；顶层completion仅供原生steps使用。
-    行为和主图的origins由后端统一设置为user_delegated和agent_autonomous；可引用不表示自动启动，事件启动仍须确认响应策略。
+    行为和主图的origins由后端统一设置为user_delegated和agent_autonomous；确认保存后由后端登记启用的图入口监听，编辑或保存本身不执行动作。
     图的动作目标节点使用目录completion_state；dst不一定是完成状态，例如导航进入移动而完成后回到站立。挥手等动作的执行进度不作为身体状态节点。
     任务编排转换behavior可用behavior_key引用同一草案behaviors中新建的多动作流程，保存前由后端解析ID。
     用户明确只学多动作行为时使用 behaviors，未要求事件时不添加启动绑定。
-    同一任务的事件分支、阶段依赖、等待和结束均保留在同一graph，不以事件之间是否相互依赖决定拆分。
+    同一次执行中的事件分支、阶段依赖、等待和结束均保留在同一graph；独立响应分别拥有自己的启动与完成。
     智能响应：候选可引用已有行为，允许不行动；不为策略重复创建行为。
     复用先读取完整定义并核对动作顺序、参数、条件、来源、等待及结束方式，
     不以同名或相同基础动作判断等价，不按对象数量决定怎样拆分。
-    同一草案新行为用 key 标识，策略候选通过 behavior_key 引用；已有行为引用
-    teaching_id 和 revision，不能复制现有行为的动作重新保存。
+    同一草案新行为用key标识，任务图通过behavior_key引用；已有行为用teaching_id引用，不能复制现有行为的动作重新保存。
     行为 definition 只包含 steps 或 graph（二选一）；origins和可复用属性由后端统一确定，作者可省略。
     行为名称是简短的描述性用途名称，优先沿用用户称呼，不罗列具体动作、参数或顺序；
     effect_text 说明实际流程与结束方式，definition 保存动作细节。
@@ -77,9 +76,10 @@ class ProposeTraining(BaseModel):
     图内智能偏好放decision.instructions和转换situation，不复述trigger；fixed/conditions留空。
     按人的忙闲、互动意愿或自身情况自主选择时使用graph.decisions.mode=agent；即使只有一个动作候选也需智能判断，允许skip。
     语义偏好写instructions，不虚构忙闲事件或硬条件字段；缺少当次观察时允许信息不足或不打扰。
-    后端若需内部policy，启动事件放policy.definition.trigger，选择同一任务编排完整图的确切入口；其instructions和candidate.situation同样只用于agent模式，不另建用户任务编排。
+    启动监听由后端从图入口事件派生；修改首事件时直接修改该转换trigger，保留response_enabled及entry_settings启停元信息和确切版本，不另写policy.definition.trigger。
     graph 内每条转换可有自己的 trigger 和 conditions：null 表示到达后继续，
-    非空表示等待新鲜事件。内部事件不能代替启动策略；graph 只有一个 ID/版本。
+    非空表示新鲜事件；入口事件同时负责启动和首步触发，后续事件只推进当前执行。graph只有一个ID/版本。
+    定时system.timer只允许写在图入口转换trigger，不作为后续等待；user.request由认证用户请求驱动，不产生自动监听。
     相同完成状态可复用同一状态节点自循环；原生转换 completion=finish 执行成功后结束本图，
     continue 则继续或等待新事件。不要为一次动作复制相同状态节点，也不要制造无限自动循环。
     节点与转换必须来自目录；动作参数放每步 defaults，观察条件放 trigger.where。
@@ -102,7 +102,7 @@ class ProposeTraining(BaseModel):
     behaviors: list[TeachingBehaviorEdit] = Field(default_factory=list, max_length=12)
     policies: list[TeachingPolicyEdit] = Field(default_factory=list, max_length=12)
     boards: list[TeachingBoardEdit] = Field(default_factory=list, max_length=12,
-        description='按用户任务组织任务编排，一个任务一个完整状态图，同任务多个事件、分支及决策保留在同一任务编排，不按事件拆分。原生动作内联graph转换steps，多动作过程可引用共享行为。修改时沿用board_id及主图/入口确切版本')
+        description='按独立执行生命周期组织任务，独立触发且独立完成的响应分别保存；同一流程的事件、分支及等待保留在同图。启动事件只写图入口trigger，由后端派生监听。原生动作内联steps，多动作过程引用共享行为；修改沿用board_id、主图及启停元信息确切版本')
     supersedes_proposal_id: str | None = None
 
 SCHEMAS = {'list_training': ListTraining, 'propose_training': ProposeTraining,
@@ -165,7 +165,7 @@ def _preserves_conditions(previous, current):
                for condition in previous if isinstance(condition, dict))
 
 
-def _board_entry_bindings(value):
+def _board_entry_settings(value):
     if not isinstance(value, list):
         return value
     # Failed schema calls retain explicit null IDs; validated repairs omit
@@ -181,13 +181,13 @@ def _new_board_drafts(boards):
     for board in boards:
         if not isinstance(board, dict):
             return False
-        behavior, entries = board.get('behavior') or {}, board.get('entries') or []
-        if (not isinstance(behavior, dict) or not isinstance(entries, list)
+        behavior, settings = board.get('behavior') or {}, board.get('entry_settings') or []
+        if (not isinstance(behavior, dict) or not isinstance(settings, list) or 'entries' in board
                 or board.get('board_id') or board.get('expected_revision', 0) != 0
                 or board.get('policy_ids') or board.get('policy_removals')
                 or behavior.get('teaching_id') or behavior.get('expected_revision', 0) != 0
                 or any(entry is not None and (not isinstance(entry, dict) or entry.get('policy_id')
-                       or entry.get('expected_revision', 0) != 0) for entry in entries)):
+                       or entry.get('expected_revision', 0) != 0) for entry in settings)):
             return False
     return True
 
@@ -250,13 +250,14 @@ def _board_retry_requirements(boards, catalog):
         graph = graph if isinstance(graph, dict) else {}
         nodes = {node['id']: node for node in graph.get('nodes') or [] if isinstance(node, dict) and 'id' in node}
         edges = [edge for edge in graph.get('transitions') or [] if isinstance(edge, dict)]
-        starts = {}
-        for entry in board.get('entries') or []:
-            if not isinstance(entry, dict):
-                continue
-            trigger = entry.get('trigger')
-            events.append({'trigger': deepcopy(trigger), 'desired_status': entry.get('desired_status', 'enabled')})
-            starts.setdefault(entry.get('entry_node') or graph.get('entry'), []).append(trigger)
+        starts = {graph.get('entry'), *(graph.get('entries') or [])}
+        for edge in edges:
+            if edge.get('trigger') is not None:
+                event = {'trigger': deepcopy(edge['trigger']),
+                         'response_enabled': board.get('response_enabled', True)}
+                if graph.get('entry') in nodes and edge.get('source') in nodes:
+                    event['starts'] = edge.get('source') in starts
+                events.append(event)
         terminals = set(graph.get('terminals') or []) - {graph.get('entry'), *(graph.get('entries') or [])}
         edge_actions = {}
         for index, edge in enumerate(edges):
@@ -284,9 +285,9 @@ def _board_retry_requirements(boards, catalog):
                 and row.get('trigger') == edge.get('trigger')), None)
             if decision:
                 content['decision'] = {key: deepcopy(decision[key]) for key in ('mode', 'instructions') if key in decision}
-            triggers = ([edge['trigger']] if edge.get('trigger') is not None else
-                        starts.get(edge.get('source')) or [None])
-            edge_actions[index] = [{**deepcopy(content), 'trigger': deepcopy(trigger)} for trigger in triggers]
+            if graph.get('entry') in nodes and edge.get('source') in nodes:
+                content['starts'] = edge.get('source') in starts
+            edge_actions[index] = [{**content, 'trigger': deepcopy(edge.get('trigger'))}]
             actions.extend(edge_actions[index])
         for index, edge in enumerate(edges):
             for next_index, following in enumerate(edges):
@@ -425,11 +426,11 @@ def _preserve_event_request(arguments, attempts, catalog):
             if previous and after.get('behavior'):
                 _preserve_behavior_request({'unit_id': arguments['unit_id'], **after['behavior']},
                     [{'params': {'unit_id': arguments['unit_id'], **previous}}], catalog)
-            for key in ('entries', 'policy_ids', 'policy_removals'):
+            for key in ('entry_settings', 'response_enabled', 'policy_ids', 'policy_removals'):
                 previous_value, current_value = before.get(key), after.get(key)
-                if key == 'entries':
-                    previous_value = _board_entry_bindings(previous_value)
-                    current_value = _board_entry_bindings(current_value)
+                if key == 'entry_settings':
+                    previous_value = _board_entry_settings(previous_value)
+                    current_value = _board_entry_settings(current_value)
                 if key in before and not _preserves_fragment(previous_value, current_value):
                     raise ValueError('training_board_bindings_changed_on_retry')
     for index, behavior in enumerate(arguments.get('behaviors', [])):
@@ -481,6 +482,7 @@ _MODEL_RECORD_FIELDS = (
     'schema_version', 'unit_id', 'space_id', 'teaching_id', 'revision',
     'capability_hash', 'name', 'effect_text', 'definition', 'desired_status',
     'loaded_revision', 'saved', 'load_status', 'executable', 'execution_reasons',
+    'entry_policy_ids', 'response_enabled',
     'transition_ids', 'transitionLabel', 'summaryText', 'changeText', 'scopeText',
     'stepSummaries',
 )
@@ -500,7 +502,7 @@ def _model_proposal(proposal):
               'superseded_by', 'expired', 'summaryText', 'changeText')
     result = {key: deepcopy(proposal[key]) for key in fields if key in proposal}
     for field, project in (('behaviors', _model_record), ('policies', _model_policy), ('boards', deepcopy)):
-        result[field] = [{**{key: deepcopy(row[key]) for key in ('key', 'operation', 'expected_revision', 'board_id') if key in row},
+        result[field] = [{**{key: deepcopy(row[key]) for key in ('key', 'operation', 'expected_revision', 'board_id', 'graph_owner_id') if key in row},
                           **{key: project(row[key]) if row.get(key) is not None else None for key in ('before', 'after')}}
                          for row in proposal.get(field, [])]
     result['status'] = ('confirmed' if proposal.get('confirmed') else

@@ -38,6 +38,12 @@ async def _call(callback, *args):
     return await value if inspect.isawaitable(value) else value
 
 
+def checkpoint_thread_id(unit_id, reference, revision, context, run_id):
+    key = sha256('\0'.join((context.space_id, unit_id, context.session_id,
+                            run_id, reference, str(revision))).encode()).hexdigest()
+    return 'teaching:' + key
+
+
 async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                                 run_id: str, snapshot, execute,
                                 before_step=None, after_step=None, observe=None,
@@ -49,7 +55,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     Reinvocation reads the same checkpoint and never replays completed steps.
     """
     from cloud.agents.common.training import service, store
-    from cloud.agents.common.training.graph_definition import is_graph, project_transition
+    from cloud.agents.common.training.graph_definition import is_graph
     definition = prepared['record']['definition']
     if any(definition.get(field) is not None for field in ('trigger', 'situation', 'emotion', 'cooldown_s')):
         return {'result': 'blocked', 'error': 'pure_behavior_required'}
@@ -84,9 +90,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
     event_triggered = response_trigger
     occurrence = context.training_graph_event or ((prepared.get('trigger_event') or context.trigger_event)
                   if event_triggered else context.trigger_event)
-    key = sha256('\0'.join((context.space_id, unit_id, context.session_id,
-                            run_id, reference, str(revision))).encode()).hexdigest()
-    thread_id = 'teaching:' + key
+    thread_id = checkpoint_thread_id(unit_id, reference, revision, context, run_id)
+    key = thread_id.removeprefix('teaching:')
     config = {'configurable': {'thread_id': thread_id},
               'recursion_limit': len(definition['steps']) + 4}
     saver, ledger = FileCheckpointSaver(), FileEffectLedger()
@@ -179,8 +184,8 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                     now=time.time())
                 if reasons:
                     raise ValueError(reasons[0]['code'])
-            if context.training_transition_id is not None:
-                record = project_transition(record, context.training_transition_id)
+            from cloud.agents.common.training.completion import execution_projection
+            record, _ = await invoke_blocking(execution_projection, record, catalog, trusted, current, index)
             resolved = service.resolve_training_step(
                 record, catalog, index, current, execution.training_overrides or {})
             if execution.training_graph_run_id:
@@ -240,6 +245,10 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                         result = {'result': 'unknown', 'error': 'invalid_device_result'}
                     await invoke_blocking(ledger.mark_result, *identity, result, effect_params=effect_params)
             result = task_result(result, final=index + 1 >= len(definition['steps']))
+            from cloud.agents.common.training.completion import finite_blink, finite_step_confirmed
+            if finite_blink(resolved) and result.get('result') == 'ok' and not await invoke_blocking(
+                    finite_step_confirmed, resolved, result, catalog, await _call(snapshot)):
+                result = {**result, 'result': 'unknown', 'error': 'finite_blink_completion_unconfirmed'}
             if after_step is not None:
                 with training_event_scope(trusted.trigger_event), use_context(trusted):
                     await _call(after_step, resolved, trusted, result)

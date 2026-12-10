@@ -138,6 +138,8 @@ class Go2Sensors:
                 'foot_speed_body': inner.get('foot_speed_body'),
                 'command_stream': self._motion_command_stats.copy(),
                 'last_command': self._last_velocity_packet,
+                'communication': (self._communication_diagnostics()
+                                  if hasattr(self, '_communication_diagnostics') else {}),
                 'low_state_age_s': (None if self._low_state_received_at is None else
                                     round(self._last_state_received_at-self._low_state_received_at, 3)),
             })
@@ -206,6 +208,12 @@ class Go2Sensors:
     def _on_voxel_map(self, msg: dict) -> None:
         self._voxel_raw = msg
         now = time.monotonic()
+        # Decoding runs in a worker; freshness belongs to packet reception,
+        # never the later delivery of its decoded point cloud.
+        received_at = msg.get('_ssm_received_at', now)
+        if (type(received_at) in (int, float) and math.isfinite(received_at)
+                and 0 <= received_at <= now):
+            now = received_at
         if self._voxel_received_at is not None:
             self._voxel_interval_s = now - self._voxel_received_at
         self._voxel_received_at = now
@@ -218,7 +226,7 @@ class Go2Sensors:
             header = {}
         self._voxel_source_ts = header.get("stamp") or data.get("stamp")
         self._voxel_frame_id = header.get("frame_id") or data.get("frame_id")
-        if (self._odom_received_at is not None and now - self._odom_received_at <= 1.0
+        if (self._odom_received_at is not None and abs(now - self._odom_received_at) <= 1.0
                 and self._voxel_frame_id == self._odom_frame_id == "odom"):
             self.session_map.submit(msg, self._odom,
                                     session_id=getattr(self, "_odom_session_id", None),

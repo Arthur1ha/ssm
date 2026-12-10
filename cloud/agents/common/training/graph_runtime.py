@@ -171,13 +171,20 @@ def _matching(state, event, snapshot, *, automatic=False, check_conditions=True)
     error = _state_error(node, snapshot)
     if error:
         raise ValueError(error)
-    if snapshot.get(node['field']) != node['value']:
+    from cloud.agents.common.training.completion import finite_graph_position
+    if finite_graph_position(state, node) and not _finite_lamp_completion(state, node, snapshot):
+        raise ValueError('finite_blink_restoration_unconfirmed')
+    if snapshot.get(node['field']) != node['value'] and not _finite_lamp_completion(state, node, snapshot):
         raise ValueError('state_unknown' if snapshot.get(node['field']) is None else 'source_state_unavailable')
     matches = []
     for edge in graph['transitions']:
         if edge['source'] != state['node']:
             continue
         trigger = edge.get('trigger')
+        if trigger and trigger.get('event_id') == 'system.timer' and event:
+            if (event.get('response_policy_id') != state['context'].get('response_policy_id')
+                    or event.get('response_policy_revision') != state['context'].get('response_policy_revision')):
+                continue
         if trigger and trigger.get('event_id') == 'user.request' and event and event.get('id') == 'user.request':
             from cloud.agents.common.training.events import validate_user_request_context
             validate_user_request_context(event, ExecutionContext(**state['context']), state['unit_id'])
@@ -427,33 +434,8 @@ def _state_error(node, snapshot):
 
 
 def _finite_lamp_completion(state, node, snapshot):
-    """A finite blink ends at a declared restoration state, not BLINKING.
-
-    Only a real final edge receipt and fresh observed restoration can finish
-    the Graph. This exception never selects a later transition's source state.
-    """
-    if node['field'] != 'ism' or node['value'] != 'BLINKING':
-        return False
-    graph = state['prepared']['record']['definition']['graph']
-    if not state.get('finishing') and state['node'] not in graph['terminals']:
-        return False
-    receipts = state.get('receipts') or []
-    steps = (receipts[-1].get('result') or {}).get('steps') if receipts else []
-    last = steps[-1] if steps else {}
-    count = (last.get('params') or {}).get('count', 0)
-    if last.get('action') != 'BLINK' or type(count) is not int or count <= 0:
-        return False
-    from cloud.agents.common.training.execution_events import terminal_phase
-    if terminal_phase(last.get('result') or {}) != 'ended':
-        return False
-    transitions = state['prepared']['catalog']['transitions']
-    restoration = {edge['dst'] for edge in transitions
-                   if edge['state_field'] == node['field'] and edge['src'] == node['value']
-                   and edge['trigger'] == 'BLINK_DONE' and not edge['action']}
-    invoked = next((edge for edge in transitions if edge['id'] == last.get('transition_id')), None)
-    if invoked is None or snapshot.get(node['field']) not in restoration:
-        return False
-    return invoked['src'] not in restoration or snapshot[node['field']] == invoked['src']
+    from cloud.agents.common.training.completion import completed_graph_source
+    return completed_graph_source(state, node, snapshot)
 
 
 def _event_owner(state, event, snapshot):
@@ -604,6 +586,10 @@ async def run_behavior_graph(prepared, context, *, run_id, snapshot, ordered,
         error = _state_error(node, current)
         if error:
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked', 'error': error}}
+        from cloud.agents.common.training.completion import finite_graph_position
+        if finite_graph_position(state, node) and not _finite_lamp_completion(state, node, current):
+            return {'done': True, 'waiting': False, 'result': {
+                'result': 'unknown', 'error': 'finite_blink_restoration_unconfirmed'}}
         if current.get(node['field']) != node['value'] and not _finite_lamp_completion(state, node, current):
             return {'done': True, 'waiting': False, 'result': {'result': 'blocked',
                 'error': 'state_unknown' if current.get(node['field']) is None else 'source_state_unavailable'}}

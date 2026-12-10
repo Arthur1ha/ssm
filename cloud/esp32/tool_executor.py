@@ -200,6 +200,7 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
                      result=outcome, completion_basis="edge_result")
     return {"result": outcome.get("result", "error"), "task_id": task_id,
             "action": action, "error": outcome.get("error") or outcome.get("reason"),
+            **({'confirmation_scope': outcome['confirmation_scope']} if 'confirmation_scope' in outcome else {}),
             **{k: training[k] for k in ("training_refs", "reasons", "transition_id")}}
 
 

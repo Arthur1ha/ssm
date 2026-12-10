@@ -58,11 +58,13 @@ async def test_progress_failure_preserves_policy_chain_receipts_and_never_redisp
     session = {'session_id': 'lamp-editor', 'actor': 'admin', 'space_id': 'main',
                'expires_at': time.time() + 300,
                'training_source': service.UserText('lamp-editor', '声音响起时先亮灯再关灯')}
+    trigger = {'event_id': 'sensor.sound_detected', 'where': {'detected': True}}
+    if graph:
+        definition['graph']['transitions'][0]['trigger'] = trigger
     proposal = service.propose({'unit_id': unit_id, 'capability_hash': catalog['hash'],
         'behaviors': [{'key': 'light', 'operation': 'create', 'name': '亮后关', 'definition': definition}],
-        'policies': [{'operation': 'create', 'name': '听到声音时回应', 'definition': {
-            'trigger': {'event_id': 'sensor.sound_detected', 'where': {'detected': True}},
-            'mode': 'fixed', 'candidates': [{'behavior_key': 'light'}]}}]}, session)
+        'policies': [] if graph else [{'operation': 'create', 'name': '听到声音时回应', 'definition': {
+            'trigger': trigger, 'mode': 'fixed', 'candidates': [{'behavior_key': 'light'}]}}]}, session)
     saved = service.confirm(proposal['proposal_id'], 0, session)
     record, = saved['behaviors']
     policy, = saved['policies']
@@ -82,11 +84,13 @@ async def test_progress_failure_preserves_policy_chain_receipts_and_never_redisp
     context = ExecutionContext('lamp-policy-runtime', 'visitor', False,
         origin_kind='agent_autonomous', expires_at=int(now + 120), trigger_event=occurrence,
         trigger_observation_id='sensor.sound_detected', training_run_id='parent-role-run',
-        response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'])
+        response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'],
+        response_entry_node=policy['definition']['candidates'][0].get('entry_node'))
     prepared = {'unit_id': unit_id, 'record': record, 'catalog': catalog,
         'steps': record['definition']['steps'], 'training_ref': record['teaching_id'],
         'training_revision': record['revision'], 'training_overrides': {},
         'response_policy_id': policy['policy_id'], 'response_policy_revision': policy['revision'],
+        'response_entry_node': context.response_entry_node,
         'trigger_event': occurrence, 'observation': occurrence}
     publications = []
 

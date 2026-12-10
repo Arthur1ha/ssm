@@ -10155,7 +10155,7 @@ Object.assign(window, { stateMachineRegions, primaryStateRegion, stateRegionActi
       const graph=definition.graph,nodes=graph.nodes || [],edges=graph.transitions || [],issues=[];
       const ids=new Set(nodes.map(node=>node.id));
       if(!ids.has(graph.entry))issues.push('请在状态菜单中设置行为起点。');
-      for(const id of graph.entries || [])if(!ids.has(id))issues.push('外部入口状态已删除，请重新配置。');
+      for(const id of graph.entries || [])if(!ids.has(id))issues.push('关联状态已删除，请重新配置。');
       if((graph.terminals || []).includes(graph.entry))issues.push('行为起点不能同时作为结束节点。');
       if(!edges.length)issues.push('请连接行为的状态与动作。');
       if(ids.size!==nodes.length || new Set(edges.map(edge=>edge.id)).size!==edges.length)issues.push('行为节点或转换标识重复。');
@@ -14480,7 +14480,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               else if(armed)applyMaterial(armed,{node:node.id},{x:node.x,y:node.y});
               else selectState(node);
             }, onDragOver: event=>event.preventDefault(), onDrop: dropMaterial,}
-            , graph.behaviorGraph && (graph.entry===node.id || _optionalChain([graph, 'access', _505 => _505.entries, 'optionalAccess', _506 => _506.includes, 'call', _507 => _507(node.id)]) || _optionalChain([graph, 'access', _508 => _508.terminals, 'optionalAccess', _509 => _509.includes, 'call', _510 => _510(node.id)])) && React.createElement('span', { className: "behavior-state__role", 'data-behavior-node-role': graph.entry===node.id || _optionalChain([graph, 'access', _511 => _511.entries, 'optionalAccess', _512 => _512.includes, 'call', _513 => _513(node.id)])?'entry':'terminal',}, graph.entry===node.id?'起点':_optionalChain([graph, 'access', _514 => _514.entries, 'optionalAccess', _515 => _515.includes, 'call', _516 => _516(node.id)])?'外部入口':'结束')
+            , graph.behaviorGraph && (graph.entry===node.id || _optionalChain([graph, 'access', _508 => _508.terminals, 'optionalAccess', _509 => _509.includes, 'call', _510 => _510(node.id)])) && React.createElement('span', { className: "behavior-state__role", 'data-behavior-node-role': graph.entry===node.id?'entry':'terminal',}, graph.entry===node.id?'起点':'结束')
             , _optionalChain([node, 'access', _517 => _517.sourceAlternatives, 'optionalAccess', _518 => _518.length])>1 && React.createElement('span', { className: "behavior-state__group",}, "起始姿态")
             , React.createElement('span', { className: "behavior-state__content",}
             , renderStateGlyph(node)
@@ -14492,7 +14492,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               , graph.behaviorGraph && React.createElement(React.Fragment, null, React.createElement('button', { type: "button", onClick: ()=>{changeGraph(previous=>({...previous,entry:node.id,terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);},}, "设为起点")
                 , workboardRoot && graph.entry!==node.id && React.createElement('button', { type: "button", onClick: ()=>{
                   if(_optionalChain([graph, 'access', _525 => _525.entries, 'optionalAccess', _526 => _526.includes, 'call', _527 => _527(node.id)]) && graph.edges.some(edge=>edge.source===node.id && _optionalChain([edge, 'access', _528 => _528.external_trigger, 'optionalAccess', _529 => _529.event_id])==='system.timer')){setError('请先移除此阶段的定时启动；定时不能改为内部等待。');setMenu(null);return;}
-                  changeGraph(previous=>({...previous,entries:_optionalChain([previous, 'access', _530 => _530.entries, 'optionalAccess', _531 => _531.includes, 'call', _532 => _532(node.id)])?previous.entries.filter(id=>id!==node.id):[...(previous.entries || []),node.id],terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);},}, _optionalChain([graph, 'access', _533 => _533.entries, 'optionalAccess', _534 => _534.includes, 'call', _535 => _535(node.id)])?'取消外部入口':'设为外部入口')
+                  changeGraph(previous=>({...previous,entries:_optionalChain([previous, 'access', _530 => _530.entries, 'optionalAccess', _531 => _531.includes, 'call', _532 => _532(node.id)])?previous.entries.filter(id=>id!==node.id):[...(previous.entries || []),node.id],terminals:(previous.terminals || []).filter(id=>id!==node.id)}));setMenu(null);},}, _optionalChain([graph, 'access', _533 => _533.entries, 'optionalAccess', _534 => _534.includes, 'call', _535 => _535(node.id)])?'取消起始状态':'设为起始状态')
                 , React.createElement('button', { type: "button", disabled: graph.entry===node.id, onClick: ()=>{changeGraph(previous=>({...previous,terminals:_optionalChain([previous, 'access', _536 => _536.terminals, 'optionalAccess', _537 => _537.includes, 'call', _538 => _538(node.id)])?previous.terminals.filter(id=>id!==node.id):[...(previous.terminals || []),node.id]}));setMenu(null);},}, _optionalChain([graph, 'access', _539 => _539.terminals, 'optionalAccess', _540 => _540.includes, 'call', _541 => _541(node.id)])?'取消结束':'设为结束'))
               , React.createElement('button', { type: "button", onClick: ()=>removeNode(node),}, "删除"))
             , canEdit && graph.kind!=='base' && selectedNode===node.id && React.createElement('button', { type: "button", className: "behavior-state__connect",
@@ -14806,7 +14806,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
     if(!allowed)return null;
     const key=B.decisionKey(item.source,trigger),triggerKey=B.decisionKey('',trigger),entry=authoredEntries.find(entry=>B.decisionKey(entry.entry_node,entry.trigger)===key);
     return React.createElement('div', { className: "statechart-entry-settings",}
-      , React.createElement('label', null, React.createElement('input', { type: "checkbox", 'aria-label': "启用外部入口", checked: (_optionalChain([entry, 'optionalAccess', _47 => _47.desired_status]) || 'enabled')==='enabled', disabled: !canEdit || workboards.busy,
+      , React.createElement('label', null, React.createElement('input', { type: "checkbox", 'aria-label': "启用编排", checked: (_optionalChain([entry, 'optionalAccess', _47 => _47.desired_status]) || 'enabled')==='enabled', disabled: !canEdit || workboards.busy,
         onChange: event=>{setEntryOverrides(previous=>({...previous,[triggerKey]:{...previous[triggerKey],desired_status:event.target.checked?'enabled':'disabled'}}));setEntryDirty(true);},}), "事件启动")
     );
   };

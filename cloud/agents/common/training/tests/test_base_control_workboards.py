@@ -18,13 +18,15 @@ def request_for(env, source=None, *, trigger=None):
                 'entry': 'ready', 'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'idle'}],
                 'transitions': [{'id': 'act', 'source': 'ready', 'target': 'ready',
                     'trigger': trigger, 'completion': 'finish', 'steps': [step]}]}}},
-        'entries': [] if trigger is None else [{'expected_revision': 0, 'name': '转换事件',
-            'trigger': trigger, 'entry_node': 'ready'}]}
+        'entry_settings': []}
 
 
 def update_request(request, saved):
     return {**request, 'board_id': saved['board']['board_id'],
         'expected_revision': saved['board']['revision'], 'policy_ids': saved['board']['policy_ids'],
+        'entry_settings': [{'policy_id': policy['policy_id'], 'expected_revision': policy['revision'],
+                            'desired_status': policy['desired_status']} for policy in saved['policies']
+                           if policy['desired_status'] != 'removed'],
         'behavior': {**request['behavior'], 'teaching_id': saved['behavior']['teaching_id'],
                      'expected_revision': saved['behavior']['revision']}}
 
@@ -70,13 +72,12 @@ def test_base_event_and_its_exact_removal_share_original_atomic_save(policy_env)
     assert policy['definition']['trigger'] == trigger
     updated = update_request(request, saved)
     updated['behavior']['definition']['graph']['transitions'][0]['trigger'] = None
-    updated['entries'], updated['policy_ids'] = [], []
-    updated['policy_removals'] = [{'policy_id': policy['policy_id'], 'expected_revision': 999}]
+    updated['entry_settings'][0]['expected_revision'] = 999
     before = snapshot(env)
     with pytest.raises(Exception, match='revision_conflict'):
         workboards.save(updated, env.session)
     assert snapshot(env) == before
-    updated['policy_removals'][0]['expected_revision'] = policy['revision']
+    updated['entry_settings'][0]['expected_revision'] = policy['revision']
     changed = workboards.save(updated, env.session)
     assert changed['board']['policy_ids'] == []
     assert changed['removed_policies'][0]['policy_id'] == policy['policy_id']
@@ -148,7 +149,7 @@ def test_card_declared_go2_skill_conversion_can_own_a_saved_base_edit(monkeypatc
     saved = workboards.save({'unit_id': 'go2', 'capability_hash': catalog['hash'],
         'expected_revision': 0, 'name': action + '用户编排', 'source_transition_id': native['id'],
         'behavior': {'expected_revision': 0, 'name': action + '用户编排', 'definition': definition},
-        'entries': []}, session)
+        'entry_settings': []}, session)
     assert saved['saved'] is True and saved['executed'] is False
     assert saved['board']['source_transition_id'] == native['id']
     assert saved['behavior']['definition']['graph']['transitions'][0]['steps'][0]['defaults'] == params

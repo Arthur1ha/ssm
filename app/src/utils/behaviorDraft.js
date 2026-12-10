@@ -532,14 +532,11 @@
       const identity=recordIdentity(record),name=record.name || record.after?.name || '新的行为';
       const edges=spec.transitions.map(edge=>({id:edge.id,source:edge.source,target:edge.target,via:[],
         definition:definitionFor(edge.steps,edge.trigger),conditions:copy(edge.conditions || []),
-        ...((record.external_entries || []).find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer')
-          ?{external_trigger:copy(record.external_entries.find(entry=>entry.entry_node===edge.source && entry.trigger?.event_id==='system.timer').trigger)}:{}),
         ...(edge.situation?{situation:edge.situation}:{}),...(edge.behavior?{behavior:copy(edge.behavior)}:{}),
         ...(edge.completion==='finish'?{completion:'finish'}:{}),
         name,base:false,editing:true,dirty:false,...identity}));
       return restoreLayout({nodes,edges,materials:[],kind:record?.proposal_id && !record.confirmed?'proposal':'saved',
         name,reusable:true,behaviorGraph:true,behaviorDefinition:definition,behaviorIdentity:identity,
-        external_entries:copy(record.external_entries || []),
         entry:spec.entry,entries:copy(spec.entries || []),terminals:copy(spec.terminals || []),decisions:copy(spec.decisions || []),dirty:!!record.draft_dirty},layout,card,catalog);
     }
     const definition = copy(record?.definition || record?.after?.definition);
@@ -661,7 +658,7 @@
       const graph=definition.graph,nodes=graph.nodes || [],edges=graph.transitions || [],issues=[];
       const ids=new Set(nodes.map(node=>node.id));
       if(!ids.has(graph.entry))issues.push('请在状态菜单中设置行为起点。');
-      for(const id of graph.entries || [])if(!ids.has(id))issues.push('外部入口状态已删除，请重新配置。');
+      for(const id of graph.entries || [])if(!ids.has(id))issues.push('起始状态已删除，请重新配置。');
       if((graph.terminals || []).includes(graph.entry))issues.push('行为起点不能同时作为结束节点。');
       if(!edges.length)issues.push('请连接行为的状态与动作。');
       if(ids.size!==nodes.length || new Set(edges.map(edge=>edge.id)).size!==edges.length)issues.push('行为节点或转换标识重复。');
@@ -671,7 +668,7 @@
         const from=nodes.find(node=>node.id===edge.source),to=nodes.find(node=>node.id===edge.target);
         if(!from || !to){issues.push('请连接转换的输入与输出状态。');continue;}
         const nested=definitionFor(edge.steps || [],edge.trigger);
-        if(edge.trigger?.event_id==='system.timer')issues.push('定时事件请在自动响应设置中配置，用于启动整个流程。');
+        if(edge.trigger?.event_id==='system.timer' && ![graph.entry,...(graph.entries || [])].includes(edge.source))issues.push('定时事件只能设置在起始状态的转换上。');
         if(edge.behavior){
           if(edge.steps?.length)issues.push('同一转换只能选择直接动作或引用行为。');
           if(!edge.behavior.teaching_id)issues.push('请选择要执行的已有行为。');

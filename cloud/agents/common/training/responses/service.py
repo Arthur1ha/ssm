@@ -93,6 +93,11 @@ def save(request, session):
     args = SavePolicy.model_validate(request).model_dump()
     catalog = catalog_for(training._target(args['unit_id'], session['space_id']))
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
+        if any(args['policy_id'] in row.get('entry_policy_ids', []) for row in data['records'].values()):
+            raise ResponsePolicyError('graph_policy_requires_graph_edit', 409)
+        if any((data['records'].get(candidate['teaching_id'], {}).get('definition') or {}).get('graph')
+               for candidate in args['definition']['candidates']):
+            raise ResponsePolicyError('graph_policy_requires_graph_edit', 409)
         saved = save_locked(args, data, catalog)
         cursor = data['cursor']
     _publish(saved, cursor)
@@ -118,6 +123,8 @@ def remove(policy_id, request, session):
     args = DeletePolicy.model_validate(request).model_dump()
     catalog = catalog_for(training._target(args['unit_id'], session['space_id']))
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
+        if any(policy_id in row.get('entry_policy_ids', []) for row in data['records'].values()):
+            raise ResponsePolicyError('graph_policy_requires_graph_edit', 409)
         saved = remove_locked(policy_id, args, data, catalog)
         cursor = data['cursor']
     _publish(saved, cursor)

@@ -43,6 +43,11 @@ def validate_policy_definition(definition, records, catalog):
     trigger = definition['trigger']
     if trigger['event_id'] == 'user.request':
         raise ResponsePolicyError('user_request_is_not_automatic_start')
+    from cloud.agents.common.training.policy import validate_trigger_definition
+    try:
+        trigger = validate_trigger_definition(trigger, catalog)
+    except ValueError as exc:
+        raise ResponsePolicyError('invalid_response_policy', details=str(exc)) from exc
     indexed = records if isinstance(records, dict) else {row['teaching_id']: row for row in records}
     for candidate in definition['candidates']:
         record = indexed.get(candidate['teaching_id'])
@@ -65,6 +70,8 @@ def validate_policy_definition(definition, records, catalog):
                     graph['entry'], *graph.get('entries', [])}):
                 raise ValueError('response_entry_unavailable')
             if checked_behavior.get('graph'):
+                from cloud.agents.common.training.entry_compiler import validate_graph_policy
+                validate_graph_policy({'trigger': trigger, 'candidates': [candidate]}, indexed)
                 from cloud.agents.common.training.graph_definition import validate_behavior_references
                 validate_behavior_references(record, indexed, catalog)
                 from cloud.agents.common.training.graph_definition import project_transition

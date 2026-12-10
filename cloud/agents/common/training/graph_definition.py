@@ -125,8 +125,9 @@ def validate_graph(definition, catalog):
             raise ValueError('unknown_behavior_endpoint')
         if edge['source'] in terminals:
             raise ValueError('terminal_behavior_node_has_outgoing_transition')
-        if (edge['trigger'] or {}).get('event_id') == 'system.timer':
-            raise ValueError('graph_timer_requires_start_rule')
+        if ((edge['trigger'] or {}).get('event_id') == 'system.timer'
+                and edge['source'] not in {graph['entry'], *entries}):
+            raise ValueError('graph_timer_requires_entry')
         probe = {**deepcopy(definition), 'graph': None, 'steps': edge['steps'],
                  'reusable': edge['trigger'] is None, 'trigger': edge['trigger']}
         # Internal events continue an already-authorized behavior. Reuse the
@@ -209,6 +210,10 @@ def validate_behavior_references(record, records, catalog, *, path=()):
         source, target = nodes[edge['source']], nodes[edge['target']]
         child_graph = child['definition'].get('graph')
         if child_graph:
+            if any(member['source'] == child_graph['entry']
+                   and (member.get('trigger') or {}).get('event_id') == 'system.timer'
+                   for member in child_graph['transitions']):
+                raise ValueError('timer_entry_requires_root_execution')
             entry = next(node for node in child_graph['nodes'] if node['id'] == child_graph['entry'])
             callable_nodes = reachable_nodes(child_graph, [child_graph['entry']])
             finish_targets = {edge['target'] for edge in child_graph['transitions']

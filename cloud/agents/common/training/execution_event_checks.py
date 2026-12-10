@@ -243,9 +243,9 @@ def test_optional_ledger_read_failure_cannot_abort_execution(graph_env, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('count,outcome,observed,expected', [
-    (3, 'ok', 'OFF', 'ok'), (3, 'ok', 'ON', 'blocked'),
+    (3, 'ok', 'OFF', 'ok'), (3, 'ok', 'ON', 'unknown'),
     (0, 'ok', 'OFF', 'blocked'), (3, 'unknown', 'OFF', 'unknown'),
-    (3, 'accepted', 'OFF', 'blocked'),
+    (3, 'accepted', 'OFF', 'unknown'),
 ])
 async def test_finite_blink_graph_finishes_at_confirmed_declared_restore_state(
         graph_env, occurrences, monkeypatch, count, outcome, observed, expected):

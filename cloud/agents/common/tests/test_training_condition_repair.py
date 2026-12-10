@@ -35,9 +35,7 @@ async def test_identity_condition_edit_can_repair_duplicate_completion(behavior_
                 'entry': 'standing', 'nodes': [{'id': value, 'field': 'body_state', 'value': value}
                     for value in ('standing', 'sitting')], 'transitions': [{
                         'id': 'perform', 'source': 'standing', 'target': 'sitting', 'trigger': person,
-                        'behavior': {'teaching_id': performance['teaching_id'], 'completion': 'finish'}}]}}},
-        'entries': [{'expected_revision': 0, 'name': '看到人就表演',
-            'entry_node': 'standing', 'trigger': person}]}
+                        'behavior': {'teaching_id': performance['teaching_id'], 'completion': 'finish'}}]}}}}
     pending = service.propose({'unit_id': 'go2', 'capability_hash': catalog['hash'], 'boards': [edit]}, session)
     saved = service.confirm(pending['proposal_id'], 0, session)
     board, root, policy = saved['boards'][0], saved['behaviors'][0], saved['policies'][0]
@@ -47,9 +45,8 @@ async def test_identity_condition_edit_can_repair_duplicate_completion(behavior_
     graph['transitions'][0]['trigger'] = owner
     graph['transitions'].append({'id': 'sit', 'source': 'standing', 'target': 'sitting',
         'trigger': stranger, 'steps': [step('Sit')], 'completion': 'finish'})
-    edit['entries'][0].update(policy_id=policy['policy_id'], expected_revision=1, trigger=owner)
-    edit['entries'].append({'expected_revision': 0, 'name': '陌生人坐下',
-        'entry_node': 'standing', 'trigger': stranger})
+    edit['entry_settings'] = [{'policy_id': policy['policy_id'], 'expected_revision': 1,
+                               'desired_status': policy['desired_status']}]
     repaired = {'unit_id': 'go2', 'boards': [edit]}
     malformed = deepcopy(repaired)
     malformed['boards'][0]['behavior']['definition']['graph']['transitions'][0]['completion'] = 'finish'

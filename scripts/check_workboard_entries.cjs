@@ -1,6 +1,6 @@
-/* Workboard entry controls with real React state and fixture saves.
+/* Real workboard state and fixture saves. No API, model, device or runtime data.
  * NODE_PATH exposes sucrase/puppeteer; SSM_CHECK_REACT and SSM_CHECK_REACT_DOM
- * point to local React 18 UMD files. No API, model, device or runtime data. */
+ * point to local React 18 UMD files. */
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const {transform}=require('sucrase'),puppeteer=require('puppeteer');
 (async()=>{
@@ -19,22 +19,21 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
       const E=React.createElement,trigger={event_id:'sensor.signal',where:{detected:true}};
       window.WorkspaceTitle=({name})=>E('span',null,name);
       window.apiErrorText=(error,fallback)=>error.message || fallback;
-      // Keep the real workboard state/save/entry rendering; the canvas is an
-      // adapter that supplies its ordinary draft and renders composition slots.
       window.BehaviorWorkspace=function CanvasFixture(props){
-        const [draft,setDraft]=React.useState(props.record),graph=draft.definition.graph;
+        const [draft,setDraft]=React.useState(props.record);
+        window.__canvasRecord=props.record;window.__canvasEditable=props.canEdit;
         window.__changeEntryTrigger=mode=>{
           const definition=JSON.parse(JSON.stringify(props.record.definition));
-          if(mode!=='keep')definition.graph.transitions[0].trigger=mode==='sound'?trigger:null;
-          const next={...props.record,definition,external_entries:mode==='keep'?props.record.external_entries:[],
-            complete:true,dirty:true,layout:{nodes:[],edges:[]}};
+          const nextTrigger=mode==='sound'?trigger:mode==='user'?{event_id:'user.request',where:{}}:null;
+          definition.graph.transitions[mode==='middle'?1:0].trigger=mode==='middle'?null:nextTrigger;
+          const next={...props.record,definition,complete:true,dirty:true,edited_event_sources:[definition.graph.transitions[mode==='middle'?1:0].source],layout:{nodes:[],edges:[]}};
           setDraft(next);props.onDraftChange(next);
         };
-        React.useEffect(()=>{props.onDraftChange({...props.record,complete:true,dirty:false,layout:{nodes:[],edges:[]}});},[]);
+        React.useEffect(()=>{props.onDraftChange({...props.record,complete:true,
+          dirty:!!props.record.draft_dirty,layout:{nodes:[],edges:[]}});},[]);
         window.__entryComposition=props.composition;
-        return E('div',null,
-          props.composition.header({workspaceName:props.record.name,stateCount:null}),
-          ...graph.transitions.map(edge=>E('div',{key:edge.id,'data-transition':edge.id})));
+        return E('div',null,props.composition.header({workspaceName:props.record.name,stateCount:null}),
+          ...draft.definition.graph.transitions.map(edge=>E('div',{key:edge.id,'data-transition':edge.id})));
       };
       const definition={origins:['user_delegated','agent_autonomous'],steps:[],graph:{
         entry:'start',nodes:[{id:'start',field:'ism',value:'OFF'},{id:'middle',field:'ism',value:'ON'},
@@ -43,71 +42,79 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
           {id:'middle-wait',source:'middle',target:'done',trigger,steps:[]}]}};
       window.__saves=[];window.__fixtureRoot=ReactDOM.createRoot(document.getElementById('root'));
       window.__renderEntries=status=>{
-        const externalOnly=status.startsWith('timer-') || status==='external-signal';
-        const entranceTrigger=status.startsWith('timer-')?{event_id:'system.timer',where:{kind:'delay',minutes:5}}:trigger;
+        const timer=status.startsWith('timer-'),entranceTrigger=timer?{event_id:'system.timer',where:{kind:'delay',minutes:5}}:trigger;
         const recordDefinition=JSON.parse(JSON.stringify(definition));
-        if(externalOnly)recordDefinition.graph.transitions[0].trigger=null;
+        if(timer || status==='ambiguous')recordDefinition.graph.transitions[0].trigger=null;
         const board={board_id:'board-'+status,revision:1,name:'声音响应',behavior_id:'main-'+status,
-          policy_ids:status==='new'?[]:['signal-'+status],layout:{positions:{}}};
+          policy_ids:status==='missing'?[]:['signal-'+status],layout:{positions:{}}};
+        if(status==='ambiguous')board.policy_ids.push('second-ambiguous');
         const record={teaching_id:board.behavior_id,revision:1,name:board.name,definition:recordDefinition};
-        const policies=status==='new'?[]:[{policy_id:board.policy_ids[0],revision:3,name:'声音入口',desired_status:externalOnly?'enabled':status,
+        const policies=status==='missing'?[]:[{policy_id:board.policy_ids[0],revision:3,name:'声音入口',desired_status:status==='disabled'?'disabled':'enabled',
           definition:{trigger:entranceTrigger,candidates:[{teaching_id:record.teaching_id,entry_node:'start'}]}}];
+        if(status==='ambiguous')policies.push({...policies[0],policy_id:'second-ambiguous',definition:{...policies[0].definition,trigger:{event_id:'other.signal',where:{detected:true}}}});
         const workboards={loaded:true,boards:[board],ownedBehaviorIds:[record.teaching_id],busy:false,
           async save(metadata,options){__saves.push({metadata,options});return null;}};
         __fixtureRoot.render(E(WorkboardWorkspace,{key:status,unitId:'lamp',sessionId:'fixture',canEdit:true,
-          card:{},selection:{board_id:board.board_id},training:{catalog:{},records:[record]},
+          card:{},selection:status==='orphan-graph'?{projection:true,policy_id:board.policy_ids[0]}:{board_id:board.board_id},training:{catalog:{},records:[record]},
           policies:{loaded:true,policies},workboards}));
       };
       __renderEntries('disabled');
     });
     await page.waitForSelector('[data-automatic-status="paused"]');
-    assert.equal(await page.$('.statechart-entry-settings'),null,'The workboard injects no redundant per-transition entry explanation');
+    assert.equal(await page.$('.statechart-entry-settings'),null);
+    assert.equal(await page.$('input[type="checkbox"]'),null,'No extra external-trigger control');
     assert.equal(await page.evaluate(()=>__entryComposition.transitionInspector),undefined);
-    assert.equal(await page.evaluate(()=>__entryComposition.transitionStatus),undefined);
-    assert.equal(await page.$('input[type="checkbox"]'),null,'The redundant event-start checkbox is removed');
     await page.click('.workspace-entry-toggle');
-    await page.waitForSelector('[data-automatic-status="enabled"]');
-    assert.equal(await page.evaluate(()=>__saves.length),0,'Resuming does not write until the user saves');
+    await page.waitForSelector('[data-automatic-status="pending"]');
+    assert.equal(await page.evaluate(()=>__saves.length),0,'Pause/resume is applied only on save');
     await page.click('.workboard-save');
     await page.waitForFunction(()=>__saves.length===1);
-    const resumed=await page.evaluate(()=>__saves[0].options.entries);
-    assert.equal(resumed.length,1,'An internal wait never creates an extra automatic admission');
-    assert.equal(resumed[0].entry_node,'start');assert.equal(resumed[0].desired_status,'enabled');
-    assert.equal(resumed[0].policy_id,'signal-disabled');assert.equal(resumed[0].expected_revision,3);
-    await page.evaluate(()=>__renderEntries('new'));
-    await page.waitForSelector('[data-workboard-id="board-new"] [data-automatic-status="enabled"]',{timeout:5000})
-      .catch(async error=>{throw new Error(error.message+'\n'+JSON.stringify({errors,body:await page.$eval('body',node=>node.innerHTML)}));});
-    await page.click('.workspace-entry-toggle');
-    await page.waitForSelector('[data-automatic-status="paused"]');
-    await page.click('.workboard-save');
+    const resumed=await page.evaluate(()=>__saves[0].options);
+    assert.equal(resumed.responseEnabled,true);
+    assert.deepEqual(resumed.entrySettings,[{policy_id:'signal-disabled',expected_revision:3,desired_status:'disabled'}]);
+    assert.equal(resumed.behavior.definition.graph.transitions[0].trigger.event_id,'sensor.signal');
+    assert(!('entries' in resumed) && !('policyRemovals' in resumed),'Start events are never submitted twice');
+    await page.evaluate(()=>__renderEntries('missing'));
+    await page.waitForSelector('[data-workboard-id="board-missing"] [data-automatic-status="pending"]');
+    assert.equal(await page.$('[data-workboard-id="board-missing"] [data-automatic-status="enabled"]'),null,
+      'A saved graph without actual listening cannot claim automatic response is enabled');
+    await page.click('.workspace-entry-toggle');await page.click('.workboard-save');
     await page.waitForFunction(()=>__saves.length===2);
-    const paused=await page.evaluate(()=>__saves[1].options.entries);
-    assert.equal(paused.length,1);assert.equal(paused[0].desired_status,'disabled');
-    assert.equal(paused[0].policy_id,null);assert.equal(paused[0].expected_revision,0);
-    for(const [status,mode] of [['timer-sound','sound'],['timer-none','none'],['external-signal','keep']]){
-      const count=await page.evaluate(()=>__saves.length);
+    const paused=await page.evaluate(()=>__saves[1].options);
+    assert.equal(paused.responseEnabled,false);assert.deepEqual(paused.entrySettings,[]);
+    await page.evaluate(()=>__renderEntries('ambiguous'));
+    await page.waitForSelector('[data-workboard-id="board-ambiguous"] [role="alert"]');
+    await page.evaluate(()=>__changeEntryTrigger('middle'));
+    await page.waitForSelector('.workboard-save[disabled]');
+    await page.evaluate(()=>__changeEntryTrigger('none'));
+    await page.waitForSelector('.workboard-save:not([disabled])');
+    await page.click('.workboard-save');
+    await page.waitForFunction(()=>__saves.length===3);
+    assert.equal((await page.evaluate(()=>__saves[2].options.behavior.definition.graph.transitions[0].trigger)),null,
+      'An explicit automatic-continuation choice resolves hidden-start ambiguity instead of trapping the user.');
+    assert.equal((await page.evaluate(()=>__saves[2].options.entrySettings)).length,2,
+      'Both previous listener versions are included so the server can retire them atomically.');
+    for(const mode of ['sound','none','user','middle']){
+      const count=await page.evaluate(()=>__saves.length),status='timer-'+mode;
       await page.evaluate(status=>__renderEntries(status),status);
-      await page.waitForSelector(`[data-workboard-id="board-${status}"] [data-automatic-status="enabled"]`);
+      await page.waitForSelector(`[data-workboard-id="board-${status}"] [data-automatic-status="pending"]`);
+      assert.equal(await page.evaluate(()=>__canvasRecord.definition.graph.transitions[0].trigger.event_id),'system.timer',
+        'A previously hidden timer is visible in the ordinary first-edge event field');
       await page.evaluate(mode=>__changeEntryTrigger(mode),mode);
-      await page.waitForSelector('.workboard-save');
-      await page.click('.workboard-save');
+      await page.waitForSelector('.workboard-save');await page.click('.workboard-save');
       await page.waitForFunction(count=>__saves.length===count+1,{},count);
-      const options=await page.evaluate(()=>__saves.at(-1).options);
-      if(mode==='sound'){
-        assert.equal(options.entries.length,1);
-        assert.equal(options.entries[0].trigger.event_id,'sensor.signal',
-          'Replacing a timer with an event must never retain the previous timer admission');
-        assert.equal(options.entries[0].policy_id,null);
-      }else if(mode==='none')assert.deepEqual(options.entries,[],
-        'An explicitly cleared external admission must not be reconstructed from saved bindings');
-      else{
-        assert.equal(options.entries.length,1,'An intentional unchanged external-only admission stays present');
-        assert.equal(options.entries[0].policy_id,'signal-'+status);
-      }
-      assert.deepEqual(options.policyRemovals,mode==='keep'?[]:[{policy_id:'signal-'+status,expected_revision:3}],
-        'Replacing or clearing an admission retires its exact original policy in the same save');
+      const options=await page.evaluate(()=>__saves.at(-1).options),first=options.behavior.definition.graph.transitions[0];
+      assert.equal(options.entrySettings.length,1);
+      assert.equal(options.entrySettings[0].policy_id,'signal-'+status);
+      assert.equal(options.responseEnabled,null,'Editing an event preserves existing pause state');
+      assert(!('entries' in options) && !('policyRemovals' in options));
+      assert.equal(first.trigger?.event_id || null,mode==='sound'?'sensor.signal':mode==='user'?'user.request':mode==='middle'?'system.timer':null);
     }
+    await page.evaluate(()=>__renderEntries('orphan-graph'));
+    await page.waitForFunction(()=>document.body.textContent.includes('请在原行为中修改起始事件'));
+    assert.equal(await page.evaluate(()=>__canvasEditable),false,
+      'An old graph-policy projection directs editing to its original behavior instead of presenting an unsavable editable root.');
     assert.deepEqual(errors,[]);
-    console.log('PASS: workboard entry defaults, pause/resume versions, middle waits, timer replacement/removal and intentional external admissions.');
+    console.log('PASS: one graph event source, trigger-free settings, pause/resume, missing-listener status, visible timer replacement/removal, user requests and middle waits.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

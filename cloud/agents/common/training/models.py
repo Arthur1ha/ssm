@@ -56,7 +56,7 @@ class BehaviorTransition(StrictModel):
     source: Identifier = Field(description='执行动作前的设备状态节点，须匹配本转换首步的目录src；不是人物事件状态，也不是动作目标状态')
     target: Identifier = Field(description='最后一步动作完成后的设备状态节点，须匹配目录completion_state；挥手等动作的执行进度不作为身体状态节点')
     trigger: Trigger | None = Field(default=None,
-        description='本源状态下触发此转换的新鲜事件；同任务不同事件作为同一图的不同分支保留，不能仅因事件不同拆成多个白板。null表示到达后继续')
+        description='本源状态下触发此转换的新鲜事件；位于graph.entry/entries时同时派生启动监听，其他位置仅在流程到达后等待。null表示到达后继续；user.request只接受认证用户请求，timer仅根图起始位置可用')
     conditions: list[Condition] = Field(default_factory=list, max_length=24)
     situation: StrictStr = Field(default='', max_length=2000)
     steps: list[Step] = Field(default_factory=list, max_length=12)
@@ -85,7 +85,7 @@ class BehaviorDecision(StrictModel):
 class BehaviorGraph(StrictModel):
     entry: Identifier
     entries: list[Identifier] = Field(default_factory=list, max_length=64,
-        description='可由响应策略选择的额外入口；entry仍是手动启动默认起点')
+        description='额外起始位置，其出边事件与entry统一派生启动监听；entry仍是手动启动默认起点')
     terminals: list[Identifier] = Field(default_factory=list, max_length=64)
     nodes: list[BehaviorNode] = Field(min_length=1, max_length=64)
     transitions: list[BehaviorTransition] = Field(min_length=1, max_length=64,
@@ -199,6 +199,10 @@ class ApplyTraining(StrictModel):
 
 
 class Revision(StrictModel):
+    response_enabled: StrictBool = Field(default=True,
+        description='图自动响应整体启停；即使当前没有入口事件也保留该设置')
+    entry_policy_ids: list[Identifier] = Field(default_factory=list, max_length=500,
+        description='服务端从图入口事件编译的监听身份，只读执行投影')
     schema_version: Literal[2]
     teaching_id: Identifier
     unit_id: Identifier
@@ -306,6 +310,12 @@ class AuthorBehaviorDefinition(StrictModel):
         return self
 
 
+class EntrySettings(StrictModel):
+    policy_id: Identifier
+    expected_revision: StrictInt = Field(ge=1)
+    desired_status: Literal['enabled', 'disabled']
+
+
 class TeachingBehaviorEdit(StrictModel):
     key: Identifier
     operation: Literal['create', 'update', 'remove']
@@ -316,6 +326,8 @@ class TeachingBehaviorEdit(StrictModel):
     effect_text: StrictStr | None = Field(default=None, min_length=1, max_length=1200)
     definition: AuthorBehaviorDefinition | None = None
     layout: BoardLayout | None = None
+    entry_settings: list[EntrySettings] = Field(default_factory=list, max_length=500)
+    response_enabled: StrictBool | None = None
 
     @model_validator(mode='after')
     def valid_change(self):
@@ -439,23 +451,6 @@ class WorkboardBehavior(StrictModel):
         return self
 
 
-class WorkboardEntry(StrictModel):
-    policy_id: Identifier | None = None
-    expected_revision: StrictInt = Field(ge=0)
-    name: StrictStr = Field(min_length=1, max_length=120)
-    trigger: Trigger = Field(description='后端将此新鲜事件送入当前白板入口的绑定；对应事件分支及决策仍保留在同一状态图中，不代表独立任务或白板')
-    entry_node: Identifier | None = Field(default=None,
-        description='当前白板图已声明的确切入口；多个事件可以指向同一状态入口')
-    desired_status: Literal['enabled', 'disabled'] = 'enabled'
-
-    @model_validator(mode='after')
-    def exact_entry_version(self):
-        if (self.policy_id is None and self.expected_revision != 0
-                or self.policy_id is not None and self.expected_revision < 1):
-            raise ValueError('workboard_entry_requires_exact_version')
-        return self
-
-
 class TeachingBoardEdit(StrictModel):
     board_id: Identifier | None = None
     expected_revision: StrictInt = Field(ge=0)
@@ -467,11 +462,13 @@ class TeachingBoardEdit(StrictModel):
     layout: WorkboardLayout = Field(default_factory=WorkboardLayout)
     policy_removals: list[WorkboardPolicyRemoval] = Field(default_factory=list, max_length=500)
     behavior: WorkboardBehavior | None = Field(default=None, description=(
-        '一项用户任务的完整状态机，由当前白板独立持有，包含该任务全部状态、事件分支及决策；不按事件数量拆图，也不作为独立行为库资源。新建时提供expected_revision=0、name、definition={graph}；'
+        '一项用户任务的完整状态机，由当前白板独立持有，包含同一次执行的状态、事件分支及决策；独立触发独立完成且无流程依赖的响应默认属于不同任务。新建时提供expected_revision=0、name、definition={graph}；'
         'graph包含entry/nodes/transitions，origins由后端统一设置。'
         '引用共享行为须放graph.transitions[].behavior={teaching_id或behavior_key,completion}，不能用引用代替本字段。'))
-    entries: list[WorkboardEntry] | None = Field(default=None, max_length=500,
-        description='同一白板的全部后端事件准入与入口绑定；不是白板列表，多个独立事件仍可属于同一任务状态图')
+    entry_settings: list[EntrySettings] = Field(default_factory=list, max_length=500,
+        description='已有自动响应的确切版本与启停状态；事件及入口仅由graph派生')
+    response_enabled: StrictBool | None = Field(default=None,
+        description='显式启用或暂停本图全部自动响应；省略保留已有启停状态')
 
     @model_validator(mode='after')
     def distinct_policies(self):
@@ -484,9 +481,8 @@ class TeachingBoardEdit(StrictModel):
             raise ValueError('duplicate_workboard_policy_removal')
         if set(removed) & set(self.policy_ids):
             raise ValueError('workboard_removed_policy_still_referenced')
-        if self.entries is not None:
-            if any(row.policy_id in removed for row in self.entries if row.policy_id is not None):
-                raise ValueError('workboard_policy_edit_remove_conflict')
+        if len({row.policy_id for row in self.entry_settings}) != len(self.entry_settings):
+            raise ValueError('duplicate_entry_settings')
         return self
 
 
@@ -527,6 +523,8 @@ class VisualBehaviorSaveRequest(StrictModel):
     definition: AuthorBehaviorDefinition
     layout: BoardLayout | None = None
     save_id: Identifier
+    entry_settings: list[EntrySettings] = Field(default_factory=list, max_length=500)
+    response_enabled: StrictBool | None = None
 
 
 class Partition(StrictModel):

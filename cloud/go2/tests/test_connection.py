@@ -154,9 +154,9 @@ def test_balance_stand_raises_when_not_connected():
 def test_on_state_includes_body_state():
     conn = Go2Connection()
     conn.is_connected = True
-    conn.body_state = "greeting"
+    conn.body_state = "standing"
     q = conn.new_state_queue()
     conn._on_state({"data": {"data": {"mode": 1, "progress": 0.5,
                                       "body_height": 0.3, "velocity": [0, 0, 0]}}})
     state = q.get_nowait()
-    assert state["body_state"] == "greeting"
+    assert state["body_state"] == "standing"

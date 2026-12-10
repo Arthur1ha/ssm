@@ -303,7 +303,8 @@ function internalEvents() {
   assert.equal(decision.props.value,'fixed','Fixed single candidates retain a shared decision editing entry');
   assert.equal(ui.all(node=>node.props['aria-label']==='转换执行内容' || node.props['data-behavior-play'],focused).length,0,
     'The decision editor cannot configure or execute an action sequence');
-  assert(!ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length);
+  assert(ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length,
+    'The first event of a standalone graph can be a visible timer.');
   const oldKey=focused.props['data-behavior-focus-decision'];
   select.props.onChange({target:{value:'vision.hand_gesture'}});ui.render();
   focused=ui.find(node=>!!node.props['data-behavior-focus-decision']);
@@ -445,21 +446,22 @@ function timerMaterialsRequireConnectedTransition() {
   let focus=dangling.decision(id);
   dangling.find(node=>node.props['aria-label']==='触发事件',focus).props.onChange({target:{value:'system.timer'}});dangling.render();
   const edge=dangling.graph().edges.find(row=>row.id===id);
-  assert.equal(edge.definition.trigger,null,'Connected timers normalize to automatic entry transitions');
-  assert.equal(edge.external_trigger.event_id,'system.timer');
+  assert.equal(edge.definition.trigger.event_id,'system.timer','Connected timers stay in the ordinary visible graph trigger');
+  assert(!Object.hasOwn(edge,'external_trigger'));
   const originalSteps=plain(edge.definition.steps);
   dangling.open(id);
   const branch=dangling.find(node=>node.props['data-behavior-focus-edge']===id);
   branch.props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
     dataTransfer:{getData:()=>JSON.stringify(timer)},
     target:{closest:selector=>selector==='[data-behavior-edge],[data-behavior-focus-edge]'?{dataset:{behaviorFocusEdge:id}}:null}});dangling.render();
-  assert.equal(dangling.graph().edges[0].definition.trigger,null,'Explicit edge timer drops use the same entry normalization');
+  assert.equal(dangling.graph().edges[0].definition.trigger.event_id,'system.timer','Explicit edge timer drops use the same visible trigger');
   dangling.click(dangling.find(node=>node.props['aria-label']==='关闭转换编辑'));dangling.render();
   dangling.find(node=>node.props['aria-label']==='可平移和缩放的状态机画布').props.onDrop({preventDefault(){},stopPropagation(){},clientX:300,clientY:150,
     dataTransfer:{getData:()=>JSON.stringify(timer)},target:{closest(){return null;}}});dangling.render();
-  assert.equal(dangling.graph().edges[0].definition.trigger,null,'Timer drops with a selected connected edge cannot create internal timers');
+  assert.equal(dangling.graph().edges[0].definition.trigger.event_id,'system.timer','A selected start keeps its timer in the graph');
   assert.deepEqual(plain(dangling.graph().edges[0].definition.steps),originalSteps);
-  assert.equal(dangling.drafts.at(-1).complete,true,dangling.drafts.at(-1).issues.join('；'));
+  assert.equal(dangling.drafts.at(-1).complete,false,'An unfilled timer is visibly incomplete instead of hiding invalid external settings');
+  assert(dangling.drafts.at(-1).issues.some(issue=>issue.includes('时间')));
   assert.equal(ui.saved.length+dangling.saved.length,0);assert.equal(ui.executed.length+dangling.executed.length,0);
 }
 
@@ -942,19 +944,51 @@ async function userRequestTransitions() {
   const payload={name:'请求转换',board_id:null,teaching_id:null,board_revision:0,expected_revision:0,
     definition:{steps:[],origins:['user_delegated','agent_autonomous'],graph},external_trigger:manual};
   const base=C.baseControlSave(payload);
-  assert.deepEqual(plain(base.options.entries.map(entry=>entry.trigger)),[observation],
-    'Base-control save binds observations only; user requests and automatic continuation never become subscriptions.');
-  const source=fs.readFileSync('app/src/components/WorkboardWorkspace.jsx','utf8');
-  const start=source.indexOf('const entriesFor=payload=>{'),end=source.indexOf('const authoredEntries=',start);
-  assert(start>=0 && end>start,'The real workboard entry projection must be available for the fixture.');
-  const entriesFor=(value,entryBindings=[])=>vm.runInNewContext(source.slice(start,end)+'\nentriesFor(payload)',{
-    payload:value,B,entryBindings,entryOverrides:{},board:{name:'请求转换'},catalog:fixture.catalog,trainingSharedEventText:()=>''});
-  assert.deepEqual(plain(entriesFor(payload).map(entry=>entry.trigger)),[observation]);
-  const manualBinding={entry_node:'ready',trigger:manual,automatic_start:true,policy_id:'manual-stale',expected_revision:1,desired_status:'enabled'};
-  assert.deepEqual(plain(entriesFor({...payload,definition:{...payload.definition,graph:{...graph,transitions:[graph.transitions[0]]}},
-    external_entries:[{entry_node:'ready',trigger:manual}]},[manualBinding])),[],
-    'Saved external-entry fallback also excludes user requests from automatic subscriptions.');
+  assert.deepEqual(plain(base.options.entrySettings),[],
+    'Base control saves send settings only; the graph is the unique event definition.');
+  assert.deepEqual(plain(C.entryEvents(base.options.behavior.definition.graph).map(entry=>entry.trigger)),[observation],
+    'The server can derive only first-node observations, excluding user requests and continuation.');
+  assert(!Object.hasOwn(base.options,'entries'));
+  assert.deepEqual(plain(C.entryEvents({...graph,transitions:[graph.transitions[0]]})),[]);
   console.log('PASS: user-request and automatic options at entries/internal transitions, unchanged shelf, exact manual execution/resume, observation tests and subscription exclusion.');
+}
+
+async function unifiedTriggerAuthoring() {
+  const fixture=plain(fixtures.dog),B=require('../app/src/utils/behaviorDraft.js');
+  const spec=fixture.catalog.transitions.find(edge=>edge.action==='Hello' && edge.src==='standing');
+  const person={event_id:'vision.person_presence',where:{detected:true}};
+  const gesture={event_id:'vision.hand_gesture',where:B.eventDefaults(B.capabilities(fixture.card,fixture.catalog).events.find(event=>event.id==='vision.hand_gesture'))};
+  const definition={origins:['user_delegated','agent_autonomous'],steps:[],graph:{entry:'first',terminals:['end'],nodes:[
+    {id:'first',field:'body_state',value:'standing'},{id:'wait',field:'body_state',value:'standing'},
+    {id:'end',field:'body_state',value:'standing'}],transitions:[
+      {id:'begin',source:'first',target:'wait',trigger:person,steps:[B.stepFor(spec)]},
+      {id:'later',source:'wait',target:'end',trigger:gesture,steps:[B.stepFor(spec)]}]}};
+  const ui=workspace(fixture,{record:{teaching_id:'root-graph',revision:1,name:'事件同步',definition}});
+  let select=ui.find(node=>node.props['aria-label']==='触发事件',ui.decision('begin'));
+  assert(ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length);
+  select.props.onChange({target:{value:'vision.hand_gesture'}});ui.render();
+  const payload=plain(ui.drafts.at(-1));
+  assert.equal(payload.definition.graph.transitions[0].trigger.event_id,'vision.hand_gesture');
+  assert(!Object.hasOwn(payload,'external_entries'));
+  assert(!JSON.stringify(payload.definition.graph).includes('external_trigger'));
+  assert.equal(ui.context.Statechart.entryEvents(payload.definition.graph).length,1,
+    'The later wait never becomes an automatic start even when both states are physically standing.');
+  select=ui.find(node=>node.props['aria-label']==='触发事件',ui.decision('later'));
+  assert(!ui.all(node=>node.type==='option' && node.props.value==='system.timer',select).length);
+  const before=plain(ui.graph());
+  select.props.onChange({target:{value:'system.timer'}});ui.render();
+  assert.deepEqual(plain(ui.graph()),before,'Attempting an internal timer cannot alter the saved graph');
+  assert.equal(ui.saved.length,0);assert.equal(ui.executed.length,0);
+  const sync=workspace(fixture,{record:{teaching_id:'needs-sync',revision:2,name:'待同步迎宾',definition,
+    draft_dirty:true,entry_sync_required:true}});
+  await sync.settleLayout();
+  assert.equal(sync.find(node=>node.props['aria-label']==='保存状态机').props.disabled,false,
+    'An existing library graph can be explicitly resaved to synchronize listeners without arbitrary edits.');
+  assert.equal(sync.saved.length,0,'Opening a graph never silently persists listener changes.');
+  const paused=workspace(fixture,{record:{teaching_id:'paused-graph',revision:2,name:'暂停迎宾',definition,response_enabled:false}});
+  assert(JSON.stringify(paused.all(node=>node.props.role==='status')).includes('编排已暂停'),
+    'A persisted library pause is visible in the existing canvas feedback.');
+  console.log('PASS: standalone graph entry edits are the sole trigger definition; same-state later waits remain internal and timer placement is explicit.');
 }
 
 function executionEventAuthoring() {
@@ -998,6 +1032,7 @@ function executionEventAuthoring() {
 }
 
 (async()=>{
+  if(process.argv.includes('--unified-triggers')){await unifiedTriggerAuthoring();timerMaterialsRequireConnectedTransition();return;}
   if(process.argv.includes('--execution-events')){executionEventAuthoring();return;}
   if(process.argv.includes('--user-requests')){await userRequestTransitions();return;}
   if(process.argv.includes('--go2-authoring')){go2ExecutionStateAuthoring();return;}

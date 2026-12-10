@@ -61,9 +61,8 @@ def native_board(catalog, source_id, action, defaults):
                 'nodes': nodes, 'transitions': [
                     {'id': 'blink_' + row['src'], 'source': 'state_' + row['src'],
                      'target': 'state_' + row['completion_state'], 'completion': 'finish',
-                     'steps': [{'transition_ids': [row['id']], 'defaults': defaults}]} for row in edges]}}},
-        'entries': [{'name': '狗动作时伴奏', 'expected_revision': 0,
-                     'entry_node': node['id'], 'trigger': deepcopy(trigger)} for node in nodes]}
+                     'trigger': deepcopy(trigger),
+                     'steps': [{'transition_ids': [row['id']], 'defaults': defaults}]} for row in edges]}}}}
 
 
 @pytest.mark.asyncio

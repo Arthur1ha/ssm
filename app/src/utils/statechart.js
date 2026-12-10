@@ -38,23 +38,37 @@ const Statechart = (() => {
     if((board?.revision || 0)!==payload.board_revision || (record?.revision || 0)!==payload.expected_revision
       || (board?.board_id || null)!==(payload.board_id || null)
       || (record?.teaching_id || null)!==(payload.teaching_id || null))throw new Error('这条转换已有新版本，请重新打开后编辑。');
-    const allowed=new Set([graph.entry,...(graph.entries || [])]),groups=new Map();
-    const add=(source,trigger)=>{
-      if(!trigger || trigger.event_id==='user.request' || !allowed.has(source))return;
-      const key=B.decisionKey(source,trigger);if(groups.has(key))return;
-      const prior=policies.find(policy=>B.decisionKey('',policy.definition.trigger)===B.decisionKey('',trigger));
-      groups.set(key,{policy_id:prior?.policy_id || null,expected_revision:prior?.revision || 0,
-        name:payload.name,trigger:B.copy(trigger),entry_node:source,desired_status:prior?.desired_status || 'enabled'});
-    };
-    for(const edge of graph.transitions)add(edge.source,edge.trigger);
-    if(payload.external_trigger)add(graph.entry,payload.external_trigger);
-    const entries=[...groups.values()],kept=new Set(entries.map(entry=>entry.policy_id).filter(Boolean));
     return {board:{...(board || {revision:0,layout:{positions:{}}}),name:payload.name,
-        source_transition_id:payload.source_transition_id,policy_ids:[...kept]},
+        source_transition_id:payload.source_transition_id,policy_ids:policies.map(policy=>policy.policy_id)},
       options:{behavior:{teaching_id:record?.teaching_id || null,expected_revision:payload.expected_revision,
         name:payload.name,definition:B.authorDefinition(payload.definition),layout:B.copy(payload.layout || {nodes:[],edges:[]})},
-        entries,policyRemovals:policies.filter(policy=>!kept.has(policy.policy_id))
-          .map(policy=>({policy_id:policy.policy_id,expected_revision:policy.revision}))}};
+        entrySettings:policies.map(policy=>({policy_id:policy.policy_id,expected_revision:policy.revision,
+          desired_status:policy.desired_status}))}};
+  }
+  function entryEvents(graph) {
+    const starts=new Set([graph?.entry,...(graph?.entries || [])]),groups=new Map();
+    for(const edge of graph?.transitions || []){
+      if(!starts.has(edge.source) || !edge.trigger || edge.trigger.event_id==='user.request')continue;
+      groups.set(BehaviorDraft.decisionKey(edge.source,edge.trigger),{entry_node:edge.source,trigger:edge.trigger});
+    }
+    return [...groups.values()];
+  }
+  function visibleEntryEvents(record,policies) {
+    // Project previously external-only starts into the existing event editor.
+    // Saving this visible graph is the only operation that changes listening.
+    const next=JSON.parse(JSON.stringify(record)),graph=next.definition?.graph,issues=[],unresolvedSources=[];
+    if(!graph)return {record:next,issues,unresolvedSources};
+    for(const source of [graph.entry,...(graph.entries || [])]){
+      const edges=graph.transitions.filter(edge=>edge.source===source),bindings=policies.filter(policy=>
+        policy.definition.candidates.some(candidate=>candidate.teaching_id===record.teaching_id
+          && (candidate.entry_node || graph.entry)===source));
+      if(!edges.length || edges.some(edge=>edge.trigger) || !bindings.length)continue;
+      const triggers=[...new Map(bindings.map(policy=>[BehaviorDraft.decisionKey('',policy.definition.trigger),policy.definition.trigger])).values()];
+      if(triggers.length!==1){issues.push('这个起始状态有多个未呈现在图中的事件，请在图中明确触发事件。');unresolvedSources.push(source);continue;}
+      for(const edge of edges)edge.trigger=BehaviorDraft.copy(triggers[0]);
+      for(const decision of graph.decisions || [])if(decision.source===source && !decision.trigger)decision.trigger=BehaviorDraft.copy(triggers[0]);
+    }
+    return {record:next,issues,unresolvedSources};
   }
   function statechartProjection(board,policies,records,catalog) {
     const nodes=[],transitions=[],decisions=[],entries=[],terminals=[],bindings=[],issues=[];
@@ -96,21 +110,21 @@ const Statechart = (() => {
           nodes.push({id:targetId,field:target.field,value:target.value});terminals.push(targetId);
           layouts.push({id:targetId,field:target.field,value:target.value,x:760,y:150+policyIndex*330+candidateIndex*150+sourceIndex*110});
           const edge={id:`transition_${policyIndex}_${candidateIndex}_${sourceIndex}`,source:sourceId,target:targetId,
-            trigger:policy.definition.trigger.event_id==='system.timer'?null:copyPolicyTrigger(policy.definition.trigger),
+            trigger:copyPolicyTrigger(policy.definition.trigger),
             conditions:JSON.parse(JSON.stringify(candidate.conditions || [])),situation:candidate.situation || '',steps:[],
             behavior:{teaching_id:record.teaching_id,completion:'finish'}};
           transitions.push(edge);
         }
       }
       for(const id of sources.values()){
-        const trigger=policy.definition.trigger.event_id==='system.timer'?null:copyPolicyTrigger(policy.definition.trigger);
+        const trigger=copyPolicyTrigger(policy.definition.trigger);
         if(policy.definition.mode!=='fixed')decisions.push({source:id,trigger,mode:policy.definition.mode,instructions:policy.definition.instructions || ''});
       }
     });
     const graph={entry:entries[0] || '',entries:entries.slice(1),terminals,nodes,transitions,...(decisions.length?{decisions}:{})};
-    return {record:{name:board.name,definition:{steps:[],graph,origins:['user_delegated','agent_autonomous']},layout:{nodes:layouts,edges:[]},external_entries:bindings},entries:bindings,issues};
+    return {record:{name:board.name,definition:{steps:[],graph,origins:['user_delegated','agent_autonomous']},layout:{nodes:layouts,edges:[]}},entries:bindings,issues};
   }
   const copyPolicyTrigger=trigger=>JSON.parse(JSON.stringify(trigger));
-  return {branchLabel,completionFor,setCompletion,baseControlSave,statechartProjection};
+  return {branchLabel,completionFor,setCompletion,baseControlSave,statechartProjection,entryEvents,visibleEntryEvents};
 })();
 window.Statechart=Statechart;

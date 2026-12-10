@@ -1,4 +1,4 @@
-/* Workboards own references and presentation only; policies own event admission. */
+/* Saved graphs own event starts; the server derives response admission. */
 function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
   const {useState,useRef,useEffect,useCallback}=React;
   const [snapshot,setSnapshot]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -52,13 +52,13 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
       value.current=next;setSnapshot(next);setError('');void load();return receipt;
     }finally{if(current(token)){pending.current=false;setBusy(false);}}
   };
-  const save=(board,{behavior=null,entries=[],policyRemovals=[]}={})=>write('/api/training/workboards/save',{
+  const save=(board,{behavior=null,entrySettings=[],responseEnabled=null}={})=>write('/api/training/workboards/save',{
     unit_id:unitId,board_id:board.board_id || null,expected_revision:board.revision || 0,
     capability_hash:capabilityHash,name:board.name.trim(),policy_ids:board.policy_ids,
     ...(board.source_transition_id?{source_transition_id:board.source_transition_id}:{}),
     layout:board.layout || {positions:{}},
-    ...(policyRemovals.length?{policy_removals:policyRemovals}:{}),
-    ...(behavior?{behavior,entries}:{}),
+    ...(behavior?{behavior,entry_settings:entrySettings,
+      ...(typeof responseEnabled==='boolean'?{response_enabled:responseEnabled}:{})}:{}),
   },'POST');
   const remove=board=>write(`/api/training/workboards/${encodeURIComponent(board.board_id)}`,{
     unit_id:unitId,expected_revision:board.revision,capability_hash:capabilityHash,

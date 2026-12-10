@@ -112,11 +112,11 @@ def test_event_cycle_is_allowed_but_automatic_cycle_is_rejected(behavior_graph):
         validate_definition(definition, catalog)
 
 
-def test_graph_internal_timer_requires_external_start_rule(behavior_graph):
+def test_graph_timer_must_belong_to_declared_starting_position(behavior_graph):
     _, catalog, definition, _ = behavior_graph
     definition['graph']['transitions'][1]['trigger'] = {
         'event_id': 'system.timer', 'where': {'kind': 'delay', 'minutes': 1}}
-    with pytest.raises(ValueError, match='graph_timer_requires_start_rule'):
+    with pytest.raises(ValueError, match='graph_timer_requires_entry'):
         validate_definition(definition, catalog)
 
 

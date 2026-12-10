@@ -26,6 +26,8 @@ async def test_base_control_metadata_round_trip_requires_cookie_csrf_and_real_ca
     assert response.status_code == 200, response.text
     saved = response.json()
     assert saved['saved'] is True and saved['executed'] is False
+    assert saved['policies'][0]['definition']['trigger'] == payload['behavior']['definition']['graph']['transitions'][0]['trigger']
+    assert saved['behavior']['entry_policy_ids'] == saved['board']['policy_ids']
     board = saved['board']
     assert board['source_transition_id'] == payload['source_transition_id']
     reopened = (await client.get(f"/api/devices/{env.card['unit_id']}/workboards")).json()

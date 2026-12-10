@@ -74,7 +74,7 @@ def test_workboard_save_retains_execution_layout_and_only_the_real_completion_ro
     saved = workboards.save({'unit_id': 'go2', 'capability_hash': draft['capability_hash'],
         'name': draft['name'], 'expected_revision': 0, 'behavior': {
             'name': draft['name'], 'expected_revision': 0, 'definition': draft['definition'],
-            'layout': draft['layout']}, 'entries': []}, session)
+            'layout': draft['layout']}}, session)
     assert saved['executed'] is False
     record = saved['behavior']
     reloaded = next(row for row in store.list_records('go2', space_id='main')

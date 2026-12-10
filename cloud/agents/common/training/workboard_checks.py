@@ -212,7 +212,9 @@ def test_statechart_root_and_multiple_entries_save_atomically_without_editing_li
                 'trigger': {'event_id': 'sensor.signal', 'where': {'detected': value}}}
                for value in (True, False)]
     request = {'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': '状态图白板', 'behavior': behavior, 'entries': entries}
+        'capability_hash': env.catalog['hash'], 'name': '状态图白板', 'behavior': behavior}
+    behavior['definition']['graph']['transitions'] = [{**behavior['definition']['graph']['transitions'][0],
+        'id': 'greet-' + str(index), 'trigger': entry['trigger']} for index, entry in enumerate(entries)]
     before = partition(env)
     saved = workboards.save(request, env.session)
     assert saved['board']['behavior_id'] == saved['behavior']['teaching_id']
@@ -222,13 +224,13 @@ def test_statechart_root_and_multiple_entries_save_atomically_without_editing_li
     assert workboards.snapshot(env.card['unit_id'], env.session)['owned_behavior_ids'] == [saved['behavior']['teaching_id']]
     after = partition(env)
     assert all(after['records'][key] == row for key, row in before['records'].items())
-    edits = [{**entry, 'policy_id': policy['policy_id'], 'expected_revision': policy['revision']}
-             for entry, policy in zip(entries, saved['policies'])]
+    edits = [{'policy_id': policy['policy_id'], 'expected_revision': policy['revision'], 'desired_status': 'enabled'}
+             for policy in saved['policies']]
     edits[-1]['expected_revision'] = 2
     update = {**request, 'board_id': saved['board']['board_id'], 'expected_revision': 1,
         'policy_ids': saved['board']['policy_ids'],
         'behavior': {**behavior, 'teaching_id': saved['behavior']['teaching_id'], 'expected_revision': 1},
-        'entries': edits}
+        'entry_settings': edits}
     with pytest.raises(ResponsePolicyError, match='revision_conflict'):
         workboards.save(update, env.session)
     assert partition(env) == after
@@ -252,16 +254,22 @@ def test_shared_policy_rebinding_and_mixed_timer_phase_reject_without_partial_sa
     entry = {'policy_id': env.policy['policy_id'], 'expected_revision': 1,
              'name': '原共享入口', 'entry_node': 'start', 'trigger': deepcopy(env.policy['definition']['trigger'])}
     update = {**env.board_request, 'board_id': board['board_id'], 'expected_revision': 1,
-              'behavior': behavior, 'entries': [entry]}
+              'behavior': behavior, 'entry_settings': [{'policy_id': env.policy['policy_id'],
+                  'expected_revision': 1, 'desired_status': 'enabled'}]}
+    behavior['definition']['graph']['transitions'][0]['trigger'] = entry['trigger']
     before = partition(env)
     with pytest.raises(training.TrainingError, match='workboard_shared_entry_conflict'):
         workboards.save(update, env.session)
     assert partition(env) == before
-    timer = {'expected_revision': 0, 'name': '定时入口', 'entry_node': 'start',
-             'trigger': {'event_id': 'system.timer', 'where': {'kind': 'delay', 'minutes': 1}}}
-    with pytest.raises(training.TrainingError, match='workboard_timer_requires_dedicated_phase'):
-        workboards.save({**update, 'entries': [entry, timer]}, env.session)
-    assert partition(env) == before
+    timer = {'event_id': 'system.timer', 'where': {'kind': 'delay', 'minutes': 1}}
+    definition = deepcopy(behavior['definition'])
+    definition['graph']['transitions'][0]['trigger']['where']['detected'] = False
+    original = definition['graph']['transitions'][0]
+    definition['graph']['transitions'].append({**deepcopy(original), 'id': 'timer', 'trigger': timer})
+    saved = workboards.save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
+        'capability_hash': env.catalog['hash'], 'name': '定时与信号共用起点',
+        'behavior': {**behavior, 'definition': definition}}, env.session)
+    assert len(saved['policies']) == 2
 
 
 @pytest.mark.parametrize('initial_status', ['enabled', 'disabled'])
@@ -277,7 +285,8 @@ def test_pausing_or_resuming_shared_entrance_cannot_change_another_board(policy_
     entry = {'expected_revision': 0, 'name': '事件入口', 'entry_node': 'start',
              'trigger': deepcopy(env.payload['definition']['trigger']), 'desired_status': initial_status}
     request = {'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': '原白板', 'behavior': behavior, 'entries': [entry]}
+        'capability_hash': env.catalog['hash'], 'name': '原白板', 'behavior': behavior, 'response_enabled': initial_status == 'enabled'}
+    behavior['definition']['graph']['transitions'][0]['trigger'] = entry['trigger']
     saved = workboards.save(request, env.session)
     board, root, policy = saved['board'], saved['behavior'], saved['policies'][0]
     shared = workboards.save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
@@ -287,8 +296,9 @@ def test_pausing_or_resuming_shared_entrance_cannot_change_another_board(policy_
     update = {**request, 'board_id': board['board_id'], 'expected_revision': board['revision'],
         'policy_ids': board['policy_ids'],
         'behavior': {**behavior, 'teaching_id': root['teaching_id'], 'expected_revision': root['revision']},
-        'entries': [{**entry, 'policy_id': policy['policy_id'], 'expected_revision': policy['revision'],
-                     'desired_status': desired_status}]}
+        'response_enabled': desired_status == 'enabled',
+        'entry_settings': [{'policy_id': policy['policy_id'], 'expected_revision': policy['revision'],
+                           'desired_status': desired_status}]}
     before, emitted = partition(env), deepcopy(env.emitted)
     with pytest.raises(training.TrainingError, match='workboard_shared_entry_conflict'):
         workboards.save(update, env.session)
@@ -312,7 +322,7 @@ def test_board_deletion_retires_only_unreferenced_owned_root(policy_env, shared)
             'transitions': [{'id': 'act', 'source': 'start', 'target': 'done',
                 'steps': deepcopy(env.records[0]['definition']['steps'])}]}}}
     saved = workboards.save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': '主图白板', 'behavior': behavior, 'entries': []}, env.session)
+        'capability_hash': env.catalog['hash'], 'name': '主图白板', 'behavior': behavior}, env.session)
     root = saved['behavior']
     if shared:
         caller = deepcopy(env.records[0])

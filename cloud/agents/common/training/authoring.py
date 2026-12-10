@@ -145,6 +145,8 @@ def _plan(request, data, catalog, source, now, identities=None, *, library=True)
     staged_policies = deepcopy(data['response_policies'])
     for position, edit in enumerate(request['policies']):
         current = data['response_policies'].get(edit['policy_id']) if edit['policy_id'] else None
+        if any(edit['policy_id'] in row.get('entry_policy_ids', []) for row in data['records'].values()):
+            raise training.TrainingError('graph_policy_requires_graph_edit', 409)
         identity = (edit['policy_id'] or (identities['policies'][position] if position < len(identities['policies']) else None)
                     or 'rsp_' + uuid4().hex)
         normalized = deepcopy(edit)
@@ -162,6 +164,9 @@ def _plan(request, data, catalog, source, now, identities=None, *, library=True)
                     candidate.update(teaching_id=record['teaching_id'], revision=record['revision'])
                 candidates.append(candidate)
             normalized['definition']['candidates'] = candidates
+            if any(staged.get(candidate['teaching_id'], {}).get('definition', {}).get('graph')
+                   for candidate in candidates):
+                raise training.TrainingError('graph_policy_requires_graph_edit', 422)
             # References resolve to the latest staged behavior. Disabled
             # policies grant no permission until explicitly enabled.
             try:
@@ -177,24 +182,14 @@ def _plan(request, data, catalog, source, now, identities=None, *, library=True)
                             'after': after})
     if len(staged_policies) > 500:
         raise training.TrainingError('response_policy_limit', 409)
-    # Compare the final policy set so a bundle may disable one rule and replace
-    # it with another without depending on edit order.
-    for row in policy_rows:
-        policy = row['after']
-        if policy['desired_status'] != 'enabled':
-            continue
-        found = [other['policy_id'] for other in staged_policies.values()
-                 if other['policy_id'] != policy['policy_id'] and other['desired_status'] == 'enabled'
-                 and triggers_overlap(policy['definition']['trigger'], other['definition']['trigger'])]
-        if found:
-            raise training.TrainingError('response_policy_conflict', 409, details=found)
     return behavior_rows, policy_rows
 
 
 def _identities(proposal):
     return {'behaviors': {row['key']: row['after']['teaching_id'] for row in proposal['behaviors']
                          if not row.get('board_id')},
-            'policies': [row['after']['policy_id'] for row in proposal['policies'] if not row.get('board_id')],
+            'policies': [row['after']['policy_id'] for row in proposal['policies']
+                         if not row.get('board_id') and not row.get('graph_owner_id')],
             'boards': [{'board_id': row['after']['board_id'], 'behavior_id': row['after']['behavior_id'],
                         'policies': row['after']['policy_ids']} for row in proposal.get('boards', [])]}
 
@@ -215,6 +210,35 @@ def _plan_bundle(request, data, catalog, source, now, proposal_id, identities=No
         _check_timer_at_commit(row['after'], now)
         row['after'] = responses._commit(working, row['after'],
             working['response_policies'].get(row['after']['policy_id']))
+    from cloud.agents.common.training.entry_compiler import sync_entries
+    board_policies = {key for board in working['workboards'].values()
+                      if board['desired_status'] != 'removed' for key in board['policy_ids']}
+    for row in behaviors:
+        record = row['after']
+        if not record['definition'].get('graph') and not record.get('entry_policy_ids'):
+            continue
+        legacy = [policy['policy_id'] for policy in working['response_policies'].values()
+                  if policy['desired_status'] != 'removed' and policy['policy_id'] not in board_policies
+                  and policy['definition']['candidates']
+                  and all(candidate['teaching_id'] == record['teaching_id']
+                          for candidate in policy['definition']['candidates'])]
+        before_policies = deepcopy(working['response_policies'])
+        edit = next(edit for edit in request['behaviors'] if edit['key'] == row['key'])
+        settings = edit.get('entry_settings', [])
+        if edit['operation'] == 'remove':
+            # Deleting the exact root explicitly revokes its unshared legacy
+            # listeners. Their current versions are read under this same lock.
+            settings = [{'policy_id': key, 'expected_revision': working['response_policies'][key]['revision'],
+                         'desired_status': working['response_policies'][key]['desired_status']}
+                        for key in legacy]
+        saved, removed = sync_entries(record, working, catalog, existing_ids=legacy,
+            settings=settings, response_enabled=edit.get('response_enabled'))
+        row['after'] = deepcopy(working['records'][record['teaching_id']])
+        for policy in [*saved, *removed]:
+            before = before_policies.get(policy['policy_id'])
+            policies.append({'graph_owner_id': record['teaching_id'],
+                'operation': 'remove' if policy['desired_status'] == 'removed' else 'update' if before else 'create',
+                'expected_revision': before['revision'] if before else 0, 'before': before, 'after': policy})
     boards = []
     from cloud.agents.common.training.workboards import stage_save
     reserved = (identities or {}).get('boards', [])
@@ -254,6 +278,7 @@ def _plan_bundle(request, data, catalog, source, now, proposal_id, identities=No
                     'expected_revision': old['revision'] if old else 0, 'before': old, 'after': record})
     for row in policies:
         _check_timer_at_commit(row['after'], training._now())
+        responses.validate_conflicts(row['after'], working)
     return working, behaviors, policies, boards
 
 
@@ -339,7 +364,8 @@ def preview(proposal, data, catalog):
             if row[side]:
                 row[side].update(training._explain(row[side], catalog))
     boards = deepcopy(proposal.get('boards', []))
-    names = [row['after']['name'] for row in [*behaviors, *policies, *boards] if not row.get('board_id')]
+    names = [row['after']['name'] for row in [*behaviors, *policies, *boards]
+             if not row.get('board_id') and not row.get('graph_owner_id')]
     status = ('confirmed' if confirmed else 'cancelled' if cancelled else 'superseded' if superseded
               else 'expired' if expired else 'blocked' if reasons else 'pending')
     return {key: deepcopy(proposal[key]) for key in (

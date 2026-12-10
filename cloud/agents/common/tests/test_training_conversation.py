@@ -138,8 +138,7 @@ async def test_misnested_graph_origins_are_repaired_before_one_real_proposal(
     feedback = json.loads(model.inputs[2][-1].content)
     assert feedback['dispatched'] is False and feedback['final'] is False
     assert {tuple(error['loc']) for error in feedback['validation_errors']} == {
-        ('behaviors', 0, 'definition', 'graph', 'origins'),
-        ('behaviors', 0, 'definition', 'origins')}
+        ('behaviors', 0, 'definition', 'graph', 'origins')}
     assert all('input' not in error for error in feedback['validation_errors'])
     assert outcome_summary(current.steps)['unresolved_attempts'] == []
     assert ledger.read('go2', thread_id_for('go2', session['session_id']), 'repair', 'bad') is None
@@ -189,19 +188,18 @@ async def test_new_board_reference_repair_keeps_the_new_behavior_and_null_policy
     steps = [{'transition_ids': [next(edge['id'] for edge in catalog['transitions']
         if edge['action'] == action and edge['src'] == 'standing')], 'defaults': params}
         for action, params in (('NAVIGATE', {'target_type': 'visual', 'target': '人', 'decision_reason': '走到人旁边迎接'}), ('Hello', {}))]
-    original = {'unit_id': 'go2', 'behaviors': [{'key': 'welcome', 'operation': 'create',
+    repaired = {'unit_id': 'go2', 'behaviors': [{'key': 'welcome', 'operation': 'create',
         'name': '迎接', 'definition': {'steps': steps, 'origins': ['user_delegated', 'agent_autonomous']}}],
         'boards': [{'board_id': None, 'expected_revision': 0, 'name': '看到人迎接',
-            'behavior': {'behavior_key': 'welcome', 'completion': 'finish'},
-            'entries': [{'policy_id': None, 'expected_revision': 0, 'name': '看到人时迎接',
-                'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}}}]}]}
-    repaired = deepcopy(original)
+            'entry_settings': []}]}
     repaired['boards'][0]['behavior'] = {'expected_revision': 0, 'name': '看到人迎接',
         'definition': {'origins': ['user_delegated', 'agent_autonomous'], 'graph': {
             'entry': 'ready', 'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}],
             'transitions': [{'id': 'welcome', 'source': 'ready', 'target': 'ready',
+                'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}},
                 'behavior': {'behavior_key': 'welcome', 'completion': 'finish'}}]}}}
-    repaired['boards'][0]['entries'][0]['entry_node'] = 'ready'
+    original = deepcopy(repaired)
+    original['boards'][0]['behavior']['behavior_key'] = 'welcome'
     model = Model([call('propose_training', 'bad-root', **original),
                    call('propose_training', 'fixed-root', **repaired)])
     requests = []
@@ -225,18 +223,20 @@ async def test_new_board_reference_repair_keeps_the_new_behavior_and_null_policy
     assert board['behavior_id'] != child['teaching_id']
     root = next(row['after'] for row in proposal['behaviors'] if row['after']['teaching_id'] == board['behavior_id'])
     assert root['definition']['graph']['transitions'][0]['behavior']['teaching_id'] == child['teaching_id']
-    assert proposal['policies'][0]['after']['definition']['trigger'] == original['boards'][0]['entries'][0]['trigger']
+    assert proposal['policies'][0]['after']['definition']['trigger'] == original['boards'][0][
+        'behavior']['definition']['graph']['transitions'][0]['trigger']
     assert store.list_records('go2', space_id='main') == []
 
     # Null/missing identity equivalence must not allow replacing a real policy.
-    original['boards'][0]['entries'][0]['policy_id'] = 'existing-policy'
+    original['boards'][0]['entry_settings'] = [
+        {'policy_id': 'existing-policy', 'expected_revision': 1, 'desired_status': 'enabled'}]
     with pytest.raises(ValueError, match='training_board_bindings_changed_on_retry'):
         tools._preserve_event_request(tools.ProposeTraining.model_validate(repaired).model_dump(exclude_none=True),
             [{'tool': 'propose_training', 'params': original,
               'result': current.steps[0]['result']}], catalog)
-    original['boards'][0]['entries'][0]['policy_id'] = None
-    repaired['boards'][0]['entries'][0]['policy_id'] = 'existing-policy'
-    repaired['boards'][0]['entries'][0]['expected_revision'] = 1
+    original['boards'][0]['entry_settings'] = []
+    repaired['boards'][0]['entry_settings'] = [
+        {'policy_id': 'existing-policy', 'expected_revision': 1, 'desired_status': 'enabled'}]
     with pytest.raises(ValueError, match='training_board_bindings_changed_on_retry'):
         tools._preserve_event_request(tools.ProposeTraining.model_validate(repaired).model_dump(exclude_none=True),
             [{'tool': 'propose_training', 'params': original,
@@ -253,7 +253,6 @@ async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edi
     graph = {'entry': 'standing', 'terminals': ['sitting'], 'nodes': [
         {'id': value, 'field': 'body_state', 'value': value} for value in ('standing', 'sitting')],
         'transitions': [], 'decisions': []}
-    entries = []
     for action, event, where in (('Sit', 'vision.body_posture', {'posture': 'crouching'}),
                                  ('Hello', 'vision.hand_gesture', {'gesture': 'Open_Palm'})):
         edge = next(row for row in catalog['transitions'] if row['action'] == action and row['src'] == 'standing')
@@ -261,15 +260,13 @@ async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edi
         graph['transitions'].append({'id': action, 'source': 'standing', 'target': edge['completion_state'],
             'trigger': trigger, 'completion': 'finish', 'steps': [{'transition_ids': [edge['id']]}]})
         graph['decisions'].append({'source': 'standing', 'trigger': trigger, 'mode': 'fixed'})
-        entries.append({'expected_revision': 0, 'name': action, 'entry_node': 'standing', 'trigger': trigger})
     original = {'unit_id': 'go2', 'boards': [{'expected_revision': 0, 'name': '模仿人',
         'behavior': {'expected_revision': 0, 'name': '模仿人',
-            'definition': {'graph': graph, 'origins': ['user_delegated']}}, 'entries': entries}]}
+            'definition': {'graph': graph, 'origins': ['user_delegated']}}}]}
     repaired = deepcopy(original)
     for board in repaired['boards']:
         board['behavior']['definition']['origins'].append('agent_autonomous')
-    model = Model([call('propose_training', 'bad-origin', **original),
-                   call('propose_training', 'fixed-origin', **repaired)])
+    model = Model([call('propose_training', 'graph-events', **original)])
     requests = []
     async def api(path, payload, context, *, method):
         requests.append(method)
@@ -284,10 +281,6 @@ async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edi
         checkpointer=FileCheckpointSaver(tmp_path / 'checkpoints'),
         effect_ledger=FileEffectLedger(tmp_path / 'effects'))
     assert current.status == 'ok' and requests == ['GET', 'POST']
-    issues = current.steps[0]['result']['validation_errors']
-    assert {tuple(issue['loc']) for issue in issues} == {
-        ('boards', 0, 'behavior', 'definition', 'origins')}
-    assert all('agent_autonomous' in issue['msg'] for issue in issues)
     proposal, = service.snapshot('go2', session)['proposals']
     assert len(proposal['boards']) == len(proposal['behaviors']) == 1
     assert len(proposal['policies']) == 2  # Internal event bindings share one task graph.
@@ -297,6 +290,7 @@ async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edi
     saved = service.confirm(proposal['proposal_id'], 0, session)
     board, = saved['boards']
     root, = saved['behaviors']
+    assert root['definition']['origins'] == ['user_delegated', 'agent_autonomous']
     assert board['behavior_id'] == root['teaching_id']
     assert {edge['source'] for edge in root['definition']['graph']['transitions']} == {'standing'}
     assert {edge['target'] for edge in root['definition']['graph']['transitions']} == {'standing', 'sitting'}
@@ -311,9 +305,9 @@ async def test_one_task_board_keeps_event_branches_and_allows_later_decision_edi
     edit_board['behavior'].update(teaching_id=root['teaching_id'], expected_revision=root['revision'])
     decision = edit_board['behavior']['definition']['graph']['decisions'][1]
     decision.update(mode='agent', instructions='根据当前情境判断是否适合挥手，也可以不行动')
-    for entry in edit_board['entries']:
-        policy = next(row for row in saved['policies'] if row['definition']['trigger'] == entry['trigger'])
-        entry.update(policy_id=policy['policy_id'], expected_revision=policy['revision'])
+    edit_board['entry_settings'] = [{'policy_id': policy['policy_id'],
+        'expected_revision': policy['revision'], 'desired_status': policy['desired_status']}
+        for policy in saved['policies']]
     session['training_source'] = service.UserText(session['session_id'], '模仿人的张掌分支改成由你判断是否适合挥手')
     changed = await tools.propose_training(edit, {}, api)
     updated = service.confirm(changed['proposal_id'], 0, session)

@@ -111,6 +111,8 @@ def test_elapsed_time_does_not_block_confirmed_body_motion_or_rest(monkeypatch):
 @pytest.mark.asyncio
 async def test_old_connection_sensor_callbacks_are_ignored(monkeypatch):
     import cloud.go2.connection.webrtc as module
+    # This fixture supplies subscription callbacks, not an SDK data channel.
+    monkeypatch.setattr('cloud.go2.connection.lidar_worker.LidarWorker.install', lambda worker: worker)
     callbacks = []
     def factory(*args, **kwargs):
         subscribed = {}

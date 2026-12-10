@@ -220,22 +220,24 @@ async def test_child_decision_skip_consumes_event_without_bubbling_to_parent(gra
 
 @pytest.mark.asyncio
 async def test_autonomous_root_policy_authorizes_exact_child_chain(graph_env):
-    from cloud.agents.common.training.responses.service import save
+    from cloud.agents.common.training.entry_compiler import sync_entries
     env = graph_env
     hierarchy(env)
     with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
         data['records']['child-behavior']['loaded_revision'] = 1
-    session = {'session_id': 'editor', 'actor': 'admin', 'space_id': 'main',
-               'expires_at': time.time() + 300}
-    policy = save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': 'Composite response', 'definition': {
-            'trigger': {'event_id': 'sensor.signal', 'where': {'detected': False}},
-            'mode': 'fixed', 'candidates': [{'teaching_id': 'graph-behavior', 'revision': 1}]}}, session)['policy']
+        root = data['records']['graph-behavior']
+        root['definition']['graph']['transitions'][0]['trigger'] = {
+            'event_id': 'sensor.signal', 'where': {'detected': False}}
+        policies, _ = sync_entries(root, data, env.catalog)
+        env.record = deepcopy(root)
+    env.prepared['record'] = env.record
+    policy, = policies
     occurrence = env.event(event_id='root-start', values={'detected': False})
     automatic = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
-        response_policy_id=policy['policy_id'], response_policy_revision=1, trigger_event=occurrence)
+        response_policy_id=policy['policy_id'], response_policy_revision=1,
+        response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': policy['policy_id'],
-                'response_policy_revision': 1, 'trigger_event': occurrence}
+                'response_policy_revision': 1, 'response_entry_node': 'start', 'trigger_event': occurrence}
     first = await run(env, prepared, automatic)
     assert first['behavior_graph_waiting'] and [call[0] for call in env.calls] == ['UP']
     intent = active_event_intent(env.card['unit_id'], env.event(), env.state)
@@ -280,6 +282,8 @@ def test_call_only_behavior_retains_external_timer_normalization(graph_env):
         graph['nodes'] = graph['nodes'][:2]
         graph['terminals'] = ['returned']
         graph['transitions'] = graph['transitions'][:1]
+        graph['transitions'][0]['trigger'] = {'event_id': 'system.timer',
+            'where': {'kind': 'daily', 'time': '08:00', 'timezone': 'Asia/Shanghai'}}
     records = store.list_records(env.card['unit_id'], space_id='main')
     checked = validate_policy_definition({'trigger': {'event_id': 'system.timer',
         'where': {'kind': 'daily', 'time': '08:00'}}, 'mode': 'fixed',
@@ -289,7 +293,7 @@ def test_call_only_behavior_retains_external_timer_normalization(graph_env):
 
 @pytest.mark.asyncio
 async def test_parent_start_event_matches_child_entry_once_without_reusing_later_wait(graph_env):
-    from cloud.agents.common.training.responses.service import save
+    from cloud.agents.common.training.entry_compiler import sync_entries
     env = graph_env
     hierarchy(env)
     trigger = {'event_id': 'sensor.signal', 'where': {'detected': True}}
@@ -297,19 +301,16 @@ async def test_parent_start_event_matches_child_entry_once_without_reusing_later
         data['records']['graph-behavior']['definition']['graph']['transitions'][0]['trigger'] = deepcopy(trigger)
         data['records']['child-behavior']['definition']['graph']['transitions'][0]['trigger'] = deepcopy(trigger)
         data['records']['child-behavior']['loaded_revision'] = 1
+        policies, _ = sync_entries(data['records']['graph-behavior'], data, env.catalog)
         env.record = deepcopy(data['records']['graph-behavior'])
     env.prepared['record'] = env.record
-    configured = save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': '进入后直接回应', 'definition': {
-            'trigger': trigger, 'mode': 'fixed',
-            'candidates': [{'teaching_id': 'graph-behavior', 'revision': 1}]}},
-        {'session_id': 'entry-editor', 'actor': 'admin', 'space_id': 'main',
-         'expires_at': time.time() + 300})['policy']
+    configured, = policies
     occurrence = env.event(event_id='start-and-enter')
     context = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
-        response_policy_id=configured['policy_id'], response_policy_revision=1, trigger_event=occurrence)
+        response_policy_id=configured['policy_id'], response_policy_revision=1,
+        response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': configured['policy_id'],
-                'response_policy_revision': 1, 'trigger_event': occurrence}
+                'response_policy_revision': 1, 'response_entry_node': 'start', 'trigger_event': occurrence}
     first = await run(env, prepared, context)
     assert first['behavior_graph_waiting'] and first['node_id'] == 'waiting'
     assert [call[0] for call in env.calls] == ['UP']

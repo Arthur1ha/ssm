@@ -1,4 +1,4 @@
-"""External entries select an allowed native phase, never an execution override."""
+"""Graph entry events select an allowed native phase, never an execution override."""
 from copy import deepcopy
 from dataclasses import replace
 import time
@@ -12,7 +12,7 @@ from cloud.agents.common.training.responses.models import ResponseDefinition
 from cloud.agents.common.training.responses.runtime import (
     chosen_intent, deterministic_decision, prepare_response, publish_decision, validate_decision,
 )
-from cloud.agents.common.training.responses.service import save
+from cloud.agents.common.training.entry_compiler import sync_entries
 from cloud.agents.common.training.responses.validation import validate_policy_definition
 
 
@@ -37,17 +37,15 @@ def entries(env):
 
 
 def policy(env, *, multiple=False):
-    candidates = [{'teaching_id': env.record['teaching_id'], 'revision': 1,
-        'entry_node': 'alternate', 'conditions': [{'field': 'pose', 'op': 'eq', 'value': 'active'}]}]
-    if multiple:
-        candidates.insert(0, {'teaching_id': env.record['teaching_id'], 'revision': 1,
-            'entry_node': 'default', 'conditions': [{'field': 'pose', 'op': 'eq', 'value': 'idle'}]})
-    return save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': 'Native entry',
-        'definition': {'trigger': {'event_id': 'sensor.signal', 'where': {'detected': True}},
-            'mode': 'conditions' if multiple else 'fixed', 'candidates': candidates}},
-        {'session_id': 'entry-editor', 'actor': 'admin', 'space_id': 'main',
-         'expires_at': time.time() + 300})['policy']
+    with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
+        root = data['records'][env.record['teaching_id']]
+        for edge in root['definition']['graph']['transitions']:
+            if edge['source'] == 'alternate' or multiple and edge['source'] == 'default':
+                edge['trigger'] = {'event_id': 'sensor.signal', 'where': {'detected': True}}
+        policies, _ = sync_entries(root, data, env.catalog)
+        env.record = deepcopy(root)
+    env.prepared['record'] = env.record
+    return policies[0]
 
 
 def automatic(env, configured, entry):
@@ -196,19 +194,18 @@ async def test_another_external_entry_cannot_reset_an_active_waiting_graph(graph
     env = graph_env
     definition = deepcopy(env.record['definition'])
     definition['graph']['entries'] = ['waiting']
+    alternate = deepcopy(definition['graph']['transitions'][1])
+    alternate.update(id='other-lower', trigger={'event_id': 'sensor.signal', 'where': {'detected': False}})
+    definition['graph']['transitions'].append(alternate)
     with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
         data['records'][env.record['teaching_id']]['definition'] = definition
     env.record['definition'] = definition
     env.prepared['record'] = env.record
     first = await run(env)
     assert first['behavior_graph_waiting']
-    configured = save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': 'Other entry', 'definition': {
-            'trigger': {'event_id': 'sensor.signal', 'where': {'detected': False}},
-            'mode': 'fixed', 'candidates': [{'teaching_id': env.record['teaching_id'],
-                'revision': 1, 'entry_node': 'waiting'}]}},
-        {'session_id': 'entry-editor', 'actor': 'admin', 'space_id': 'main',
-         'expires_at': time.time() + 300})['policy']
+    with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
+        policies, _ = sync_entries(data['records'][env.record['teaching_id']], data, env.catalog)
+    configured = next(row for row in policies if row['definition']['trigger']['where']['detected'] is False)
     prepared, context = automatic(env, configured, 'waiting')
     result = await run_training_workflow(prepared, context, run_id='second-entry',
         snapshot=lambda: env.state, execute=env.execute)

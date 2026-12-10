@@ -477,6 +477,7 @@ def _selected_application(records, card, catalog, current, action, params, conte
     validate_training_ancestors(context, selected, catalog, records)
     original = selected
     behavior_edge = None
+    completed_source = False
     if is_graph(selected['definition']):
         if not getattr(context, 'training_graph_run_id', None):
             raise TrainingError('behavior_run_required')
@@ -486,12 +487,17 @@ def _selected_application(records, card, catalog, current, action, params, conte
             raise TrainingError('behavior_run_cancelled')
         try:
             behavior_edge = graph_transition(selected, getattr(context, 'training_transition_id', None))
-            selected = project_transition(selected, behavior_edge['id'])
+            from cloud.agents.common.training.completion import execution_projection
+            selected, completed_source = execution_projection(selected, catalog, context, current,
+                                                               context.training_step_index)
         except ValueError as exc:
             raise TrainingError(str(exc)) from exc
     index = getattr(context, 'training_step_index', None)
     if type(index) is not int or not 0 <= index < len(selected['definition']['steps']):
         raise TrainingError('training_step_invalid')
+    if behavior_edge is None:
+        from cloud.agents.common.training.completion import execution_projection
+        selected, _ = execution_projection(selected, catalog, context, current, index)
     if context.response_policy_id is not None or context.response_policy_revision is not None:
         try:
             policy = validate_response_application(
@@ -528,7 +534,7 @@ def _selected_application(records, card, catalog, current, action, params, conte
         if index == 0 and not navigation_started:
             from cloud.agents.common.training.policy import evaluate_conditions
             source = next(node for node in original['definition']['graph']['nodes'] if node['id'] == behavior_edge['source'])
-            if (current.get(source['field']) != source['value'] and not (
+            if (current.get(source['field']) != source['value'] and not completed_source and not (
                     navigation_continuation and source['field'] == 'body_state' and source['value'] == 'standing')):
                 raise TrainingError('source_state_unavailable')
             reasons = evaluate_conditions(behavior_edge['conditions'],

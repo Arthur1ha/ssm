@@ -82,7 +82,8 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
   const boardDraft=responseActive && responseSelection?.workboard && !responseSelection.board_id && !responseSelection.projection;
   const responses=(policies?.policies || []).filter(item=>item.desired_status!=='removed');
   const boards=workboards?.boards || [];
-  const assigned=new Set([...boards,...(workboards?.controlBoards || [])].flatMap(board=>board.policy_ids));
+  const assigned=new Set([...boards,...(workboards?.controlBoards || [])].flatMap(board=>board.policy_ids)
+    .concat((training.records || []).flatMap(record=>record.entry_policy_ids || [])));
   const projected=workboards?.loaded?responses.filter(policy=>!assigned.has(policy.policy_id)):[];
   const policyNavigation=id=>{
     const board=boards.find(board=>board.policy_ids.includes(id));

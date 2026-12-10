@@ -81,8 +81,6 @@ async def test_saved_execution_phase_runs_other_device_once(execution_link, kind
     board = native_board(catalog, 'go2', 'Hello', {'r': 100, 'g': 160, 'b': 255, 'count': 3})
     trigger = {'event_id': 'device.execution', 'where': {
         'source_unit_id': 'go2', 'execution_kind': kind, 'execution_id': reference, 'phase': phase}}
-    for entry in board['entries']:
-        entry['trigger'] = deepcopy(trigger)
     for edge in board['behavior']['definition']['graph']['transitions']:
         edge['trigger'] = deepcopy(trigger)
     session = {'session_id': 'execution-editor', 'actor': 'admin', 'space_id': 'main',

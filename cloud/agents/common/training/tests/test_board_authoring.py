@@ -11,17 +11,16 @@ from cloud.agents.common.training.responses.tests.test_service import policy_env
 
 def board_request(env, *, timer=False):
     step = deepcopy(env.records[0]['definition']['steps'][0])
+    trigger = ({'event_id': 'system.timer', 'where': {'kind': 'delay', 'minutes': 5}} if timer
+               else {'event_id': 'sensor.signal', 'where': {'detected': True}})
+    graph = {'entry': 'ready', 'terminals': [],
+        'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'idle'}],
+        'transitions': [{'id': 'act', 'source': 'ready', 'target': 'ready',
+                         'completion': 'finish', 'steps': [step], 'trigger': trigger}]}
     return {'unit_id': env.card['unit_id'], 'capability_hash': env.catalog['hash'], 'boards': [{
-        'name': '互动', 'expected_revision': 0,
-        'behavior': {'name': '互动', 'expected_revision': 0, 'definition': {
-            'origins': ['user_delegated', 'agent_autonomous'], 'graph': {
-                'entry': 'ready', 'terminals': [],
-                'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'idle'}],
-                'transitions': [{'id': 'act', 'source': 'ready', 'target': 'ready',
-                    'completion': 'finish', 'steps': [step]}]}}},
-        'entries': [{'name': '启动', 'expected_revision': 0, 'entry_node': 'ready',
-            'trigger': {'event_id': 'system.timer', 'where': {'kind': 'delay', 'minutes': 5}}
-                if timer else {'event_id': 'sensor.signal', 'where': {'detected': True}}}]}]}
+        'name': '互动', 'expected_revision': 0, 'behavior': {
+            'name': '互动', 'expected_revision': 0,
+            'definition': {'origins': ['user_delegated', 'agent_autonomous'], 'graph': graph}}}]}
 
 
 @pytest.fixture
@@ -82,7 +81,8 @@ def test_board_revision_keeps_reserved_ids_and_checks_concurrent_board_edit(auth
     edit = deepcopy(request['boards'][0])
     edit.update(board_id=board['board_id'], expected_revision=1, policy_ids=board['policy_ids'])
     edit['behavior'].update(teaching_id=root['teaching_id'], expected_revision=1)
-    edit['entries'][0].update(policy_id=policy['policy_id'], expected_revision=1)
+    edit['entry_settings'] = [{'policy_id': policy['policy_id'], 'expected_revision': 1,
+                               'desired_status': policy['desired_status']}]
     draft = service.propose({**board_request(env), 'boards': [edit]}, env.session)
     workboards.save({**edit, 'unit_id': env.card['unit_id'], 'capability_hash': env.catalog['hash']}, env.session)
     before = store._path(env.card['unit_id'], 'main').read_bytes()
@@ -122,6 +122,7 @@ def test_failed_board_cannot_commit_other_bundle_changes(author_env):
         **authoring.authored_definition(env.records[0]['definition']),
         'steps': [deepcopy(row['definition']['steps'][0]) for row in env.records]}}]
     request['boards'][0]['behavior']['definition']['graph']['transitions'][0].pop('completion')
+    request['boards'][0]['behavior']['definition']['graph']['entry'] = 'missing'
     before = store._path(env.card['unit_id'], 'main').read_bytes()
     with pytest.raises(service.TrainingError, match='invalid_definition'):
         service.propose(request, env.session)

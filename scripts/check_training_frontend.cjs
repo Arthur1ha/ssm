@@ -106,6 +106,16 @@ const graphMarkup=render(bundle([graph],[]));
 for(const text of ['从站立开始','持续等待内部事件','查看内部流程','等待：灯照明变为闪烁','条件：请求者是主人','到达后继续','次数 2'])
   assert(graphMarkup.includes(text),'Internal graph semantics remain inside their parent behavior: '+text);
 assert(!graphMarkup.includes('自动响应设置：'),'An internal event is not presented as another external subscription');
+const derivedGraph=bundle([graph],[{...policy,definition:{...policy.definition,
+  candidates:[{teaching_id:graph.teaching_id,revision:graph.revision}]}}]);
+derivedGraph.policies[0].graph_owner_id=graph.teaching_id;
+const derivedMarkup=render(derivedGraph);
+assert(derivedMarkup.includes('阶段互动') && derivedMarkup.includes('灯照明变为闪烁'),
+  'A library graph and its visible first event remain in the preview after its derived listener is hidden.');
+assert(!derivedMarkup.includes('data-training-policy='),
+  'A compiled graph listener is never presented as an independent external-trigger configuration.');
+assert.equal(context.trainingProposalBehavior(derivedGraph,graph.teaching_id).response_trigger,undefined,
+  'Editing a graph proposal never projects its compiled listener into a second editable trigger.');
 const nativeBoard=bundle([graph],[{...policy,definition:{...policy.definition,
   candidates:[{teaching_id:graph.teaching_id,revision:graph.revision}]}}]);
 const board={board_id:'board-native',unit_id:'go2',name:'互动',revision:1,desired_status:'enabled',behavior_id:graph.teaching_id};

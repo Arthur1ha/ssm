@@ -103,7 +103,7 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
   const behaviors=proposal.behaviors,policies=proposal.policies,boards=proposal.boards || [];
   const knownBehaviors=[...behaviors.map(change=>change.after || change.before),...records];
   const active=behaviors.filter(change=>change.operation!=='remove');
-  const linked=new Set(policies.filter(change=>change.operation!=='remove').flatMap(change=>
+  const linked=new Set(policies.filter(change=>change.operation!=='remove' && !change.graph_owner_id).flatMap(change=>
     ((change.after || change.before).definition?.candidates || []).map(candidate=>`${candidate.teaching_id}:${candidate.revision}`)));
   const standalone=behaviors.filter(change=>!change.board_id && (change.operation==='remove'
     || !linked.has(`${(change.after || change.before).teaching_id}:${(change.after || change.before).revision}`)));
@@ -139,7 +139,7 @@ function TrainingPreview({proposal,onConfirm,onCancel,onLocate,catalog,records=[
         {root && <TrainingBehaviorDefinition behavior={root} catalog={catalog} knownBehaviors={knownBehaviors}/>}
       </section>;
     })}
-    {policies.filter(change=>!change.board_id).map(change=>{
+    {policies.filter(change=>!change.board_id && !change.graph_owner_id).map(change=>{
       const policy=change.after || change.before;
       return <section key={policy.policy_id} className="training-bundle-object" data-training-policy={policy.policy_id}>
         <h3 className="training-event-sentence">{change.operation==='remove'?'删除自动响应设置':change.operation==='update'?'更新自动响应设置':'自动响应设置'}：{policy.name}</h3>

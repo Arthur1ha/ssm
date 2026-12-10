@@ -165,4 +165,6 @@ git diff --check
 
 `make trace-task` 默认查看最新用户会话，`FOLLOW=1` 持续跟随，`ID=<session_id>` 固定某个会话。`AGENT_ID=esp32_desk_led` 或 `AGENT_ID=go2` 按执行者筛选所有会话，可配合 `FOLLOW=1` 使用；设备回执还需核对 `target_unit_id`，例如 API 接收的手动控灯回执显示为 `api device.result`。tmux 的 `session_trace` 使用最新会话视图，`esp32-log` / `go2-log` 是跨会话的设备视图，不是另外两份日志。`make tmux-windows` 在当前会话补齐统一会话、错误和 MQTT 诊断窗口；`make rotate-logs` 轮转服务文本日志，保留 Broker 持久化库。
 
+Go2 雷达解码使用独立单线程，最多保留一个在途包和一个待处理包；普通 WebRTC 回执和定位不等待解码，地图新鲜度仍以原包接收时间计算。运动期间的 `Go2/MotionTelemetry` 与停止时的 `velocity_watchdog` 包含 `communication` 诊断：`decode_last_s/decode_max_s` 是解码耗时，`queue_age_last_s` 是待解码时间，`loop_lag_last_s` 是事件循环调度延迟，`dropped` 包含被新包替换或过期的雷达包。真机复测可分别运行同方向持续移动、按距离移动和按角度转向，记录对应会话及异常时间，用 `make trace-task ID=<session_id>` 关联停止原因；结合 `logs/api.log` 中的 `command_gap_s`、`timer_late_s`、定位和身体反馈年龄判断是调度延迟还是控制任务未续发。诊断不修改原 0.3 秒命令期限，也不能代替真机运动验收。
+
 测试必须使用临时目录与模拟设备，不覆盖本机运行资产。前端回归见 `scripts/check_*.cjs` 的依赖说明；模拟通过不代表真机或真实模型已验收。修改约束见 [AGENTS.md](AGENTS.md)，协议见 [topics.md](protocol/topics.md)、[agent-card.md](protocol/agent-card.md)，追踪说明见 [OBSERVABILITY.md](OBSERVABILITY.md)。

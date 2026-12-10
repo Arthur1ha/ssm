@@ -46,3 +46,16 @@ assert(sentence.includes('身体为站立')&&sentence.includes('跳舞')&&!sente
 assert.equal(context.ResponsePolicies.actionText(behavior,catalog),sentence.replace(/^调用此行为时，/,'').replace(/。$/,''),
   'The library and confirmation share the same executable description');
 console.log('PASS: shared teaching descriptions preserve local/shared event parameters, conditions, false values and timezones.');
+const graphRecord={teaching_id:'waiting-library',revision:2,name:'旧迎宾',desired_status:'enabled',definition:{steps:[],graph:{
+  entry:'first',nodes:[{id:'first',field:'body_state',value:'standing'}],transitions:[
+    {id:'start',source:'first',target:'first',trigger:{event_id:'vision.person_presence',where:{detected:true}},steps:[]}]}}};
+const before=JSON.stringify(graphRecord);
+const needsSync=context.trainingCanvasRecords({records:[graphRecord],policies:[]})[0];
+assert.equal(needsSync.draft_dirty,true);assert.equal(needsSync.entry_sync_required,true);
+assert.equal(JSON.stringify(graphRecord),before,'Read projections do not migrate saved data');
+const compiled={...graphRecord,entry_policy_ids:['owned-listener']},listener={policy_id:'owned-listener',desired_status:'enabled',
+  definition:{trigger:graphRecord.definition.graph.transitions[0].trigger,candidates:[{teaching_id:graphRecord.teaching_id,entry_node:'first'}]}};
+assert.equal(context.trainingCanvasRecords({records:[compiled],policies:[listener]})[0].entry_sync_required,undefined);
+assert.equal(context.trainingCanvasRecords({records:[graphRecord],policies:[],boards:[{behavior_id:graphRecord.teaching_id}]})[0],graphRecord,
+  'Task-owned roots retain their own workboard synchronization projection');
+console.log('PASS: an old standalone graph without derived listeners offers explicit resave without mutating saved definitions.');

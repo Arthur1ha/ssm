@@ -76,6 +76,12 @@ assert(combined.includes('data-teaching-library-item="new"')&&combined.includes(
 assert(combined.includes('新的挥手'),'Only the selected pending behavior uses the current draft name');
 const draft=render({target:{draft:true},draftName:'新的问候动作'});
 assert(draft.includes('新的问候动作')&&draft.includes('data-teaching-library-draft="true"'));
+const automaticRecord={...behavior('library-event','见人问候','hello'),entry_policy_ids:['library-event-listener']};
+const automaticMarkup=render({training:{...training,records:[...training.records,automaticRecord]},
+  policies:{...policies,policies:[...policies.policies,policy('library-event-listener','见人监听',['library-event'])]}});
+assert(automaticMarkup.includes('data-teaching-library-item="library-event"'));
+assert(!automaticMarkup.includes('data-workboard-policy-projection="library-event-listener"'),
+  'A graph-owned listener never appears as an extra task board.');
 const visitor=render({canEdit:false});
 assert(!visitor.includes('新建')&&!visitor.includes('data-teaching-delete=') && !visitor.includes('data-workboard-delete=')&&visitor.includes('备用问候'));
 assert(visitor.includes('data-workboard-behavior-link="greeting"'),'Visitors can inspect board behaviors');

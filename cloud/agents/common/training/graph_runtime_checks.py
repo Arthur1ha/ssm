@@ -204,17 +204,19 @@ async def test_unknown_graph_action_queries_original_request_without_redispatch(
 @pytest.mark.asyncio
 async def test_automatic_event_authority_renews_without_extending_manual_authority(graph_env):
     env = graph_env
-    from cloud.agents.common.training.responses.service import save
-    policy = save({'unit_id': env.card['unit_id'], 'expected_revision': 0,
-        'capability_hash': env.catalog['hash'], 'name': '自动启动行为', 'definition': {
-            'trigger': {'event_id': 'sensor.signal', 'where': {'detected': False}},
-            'mode': 'fixed', 'candidates': [{'teaching_id': env.record['teaching_id'], 'revision': 1}]}},
-        {'session_id': 'editor', 'actor': 'admin', 'space_id': 'main', 'expires_at': time.time() + 300})['policy']
+    from cloud.agents.common.training.entry_compiler import sync_entries
+    env.record['definition']['graph']['transitions'][0]['trigger'] = {
+        'event_id': 'sensor.signal', 'where': {'detected': False}}
+    with store.partition_lock(env.card['unit_id'], space_id='main', write=True) as data:
+        data['records'][env.record['teaching_id']] = deepcopy(env.record)
+        policies, _ = sync_entries(env.record, data, env.catalog)
+    policy, = policies
     occurrence = env.event(event_id='start-signal', values={'detected': False})
     auto = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
-        response_policy_id=policy['policy_id'], response_policy_revision=1, trigger_event=occurrence)
+        response_policy_id=policy['policy_id'], response_policy_revision=1,
+        response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': policy['policy_id'],
-                'response_policy_revision': 1, 'trigger_event': occurrence}
+                'response_policy_revision': 1, 'response_entry_node': 'start', 'trigger_event': occurrence}
     await run(env, prepared=prepared, context=auto)
     intent = active_event_intent(env.card['unit_id'], env.event(), env.state)
     fresh = replace(auto, actor='admin', persist=True, expires_at=int(time.time() + 60))
@@ -351,7 +353,8 @@ async def test_go2_observer_graph_releases_parent_lease_and_resumes_after_person
             {'id': 'seated', 'field': 'body_state', 'value': 'sitting'},
             {'id': 'finished', 'field': 'body_state', 'value': 'standing'}],
             'transitions': [
-                {'id': 'greet_and_sit', 'source': 'begin', 'target': 'seated', 'trigger': None,
+                {'id': 'greet_and_sit', 'source': 'begin', 'target': 'seated',
+                 'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}},
                  'conditions': [], 'steps': [step('Hello', 'standing'), step('Sit', 'standing')]},
                 {'id': 'rise', 'source': 'seated', 'target': 'finished', 'conditions': [],
                  'trigger': {'event_id': 'vision.hand_gesture', 'where': {'gesture': 'Closed_Fist'}},
@@ -361,20 +364,19 @@ async def test_go2_observer_graph_releases_parent_lease_and_resumes_after_person
         'definition': definition, 'desired_status': 'enabled', 'capability_hash': catalog['hash'],
         'loaded_revision': 1, 'history': [], 'created_at': 0, 'updated_at': 0},
         expected_revision=0, proposal_id='go2-fixture')
-    saved = response_service.save({'unit_id': 'go2', 'expected_revision': 0, 'name': '看到人互动',
-        'capability_hash': catalog['hash'], 'definition': {'mode': 'fixed',
-            'trigger': {'event_id': 'vision.person_presence', 'where': {'detected': True}},
-            'candidates': [{'teaching_id': record['teaching_id'], 'revision': 1}]}},
-        {'session_id': 'editor', 'actor': 'admin', 'space_id': 'main', 'expires_at': time.time() + 300})
+    from cloud.agents.common.training.entry_compiler import sync_entries
+    with store.partition_lock('go2', space_id='main', write=True) as data:
+        policies, _ = sync_entries(record, data, catalog)
     listener = training_events._ObservationTeachingListener()
     listener.configure(connected=True, owner_session_id='graph-user')
     listener._presence, listener._frame_ts = True, time.time()
     event = {'id': 'vision.person_presence', 'event_id': 'person-1', 'ts': time.time(),
              'deadline': time.time() + 5, 'values': {'detected': True}, 'goal_revision': 0}
-    policy = saved['policy']
+    policy, = policies
     context = replace(listener._context, expires_at=int(time.time() + 180),
         training_run_id='go2-whole', trigger_mode_epoch=listener._generation, trigger_event=event,
-        response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'])
+        response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'],
+        response_entry_node='begin')
     listener._dispatching_task = asyncio.current_task()
     listener._admitted_behavior = listener._behavior_identity(context)
     calls = []
@@ -392,7 +394,7 @@ async def test_go2_observer_graph_releases_parent_lease_and_resumes_after_person
     prepared = {'unit_id': 'go2', 'record': record, 'catalog': catalog, 'steps': [],
         'training_ref': record['teaching_id'], 'training_revision': 1, 'training_overrides': {},
         'response_policy_id': policy['policy_id'], 'response_policy_revision': policy['revision'],
-        'trigger_event': event}
+        'response_entry_node': 'begin', 'trigger_event': event}
     first = await go2_service.run_training_behavior(prepared, context, run_id='go2-whole',
                                                    availability=listener.allows)
     assert first['behavior_graph_waiting'] and calls == ['Hello', 'Sit']

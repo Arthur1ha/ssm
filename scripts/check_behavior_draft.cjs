@@ -489,8 +489,8 @@ const externalAdmission={entry_node:childDefinition.graph.entry,automatic_start:
   trigger:{event_id:'vision.person_presence',where:{detected:true}}};
 const admissionBoard=B.graphFromRecord(lamp.card,unboundCatalog,{teaching_id:'external_entry',revision:1,
   definition:childDefinition,external_entries:[externalAdmission]});
-assert.deepEqual(admissionBoard.external_entries,[externalAdmission],
-  'Opening a graph retains external-only admissions independently of its internal waits');
+assert(!Object.hasOwn(admissionBoard,'external_entries'),
+  'Execution graphs do not retain a second hidden source of event triggers');
 assert(!Object.hasOwn(B.graphDefinition(admissionBoard),'external_entries'),
   'External admissions remain board metadata and never enter the behavior execution definition');
 const hierarchyFact={training_graph_run_id:'hierarchy-run',device_epoch:'connection-a',
@@ -508,7 +508,7 @@ assert.equal(B.runFactsFor({teaching_id:'parent_behavior',revision:3},[hierarchy
 const noEntry=B.copy(behaviorGraphDefinition);noEntry.graph.entry='missing';
 assert(B.definitionIssues(noEntry,unboundCatalog).some(issue=>issue.includes('起点')));
 const internalTimer=B.copy(behaviorGraphDefinition);internalTimer.graph.transitions[1].trigger={event_id:'system.timer',where:{kind:'daily',time:'09:00',timezone:'Asia/Shanghai'}};
-assert(B.definitionIssues(internalTimer,unboundCatalog).some(issue=>issue.includes('自动响应设置')));
+assert(B.definitionIssues(internalTimer,unboundCatalog).some(issue=>issue.includes('起始状态')));
 const unavailable=items.events.filter(event=>event.available===false);
 assert(unavailable.every(event=>event.availabilityReason),'Unavailable observations explain current triggering availability.');
 assert.deepEqual(B.definitionIssues(definition,catalog),[],'An unavailable recognition service must not prevent saving a future teaching.');

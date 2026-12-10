@@ -7,6 +7,25 @@ from cloud.go2.navigation.session_map import SessionMap
 from cloud.go2.navigation.occupancy_grid import FREE, OCCUPIED
 
 
+def test_decoded_cloud_keeps_reception_age_when_odom_arrives_during_decode(monkeypatch):
+    from unittest.mock import Mock
+    from cloud.go2.connection.sensors import Go2Sensors
+
+    robot = Go2Sensors()
+    robot._odom_received_at = 99.5
+    robot._odom_frame_id = 'odom'
+    robot.session_map.submit = Mock()
+    monkeypatch.setattr('cloud.go2.connection.sensors.time.monotonic', lambda: 100.)
+    packet = {'_ssm_received_at': 99., 'data': {'frame_id': 'odom'}}
+    robot._on_voxel_map(packet)
+    assert robot.voxel_received_at == 99.
+    assert robot.session_map.submit.call_args.kwargs['observed_at'] == 99.
+    robot._odom_received_at = 102.
+    robot.session_map.submit.reset_mock()
+    robot._on_voxel_map(packet)
+    robot.session_map.submit.assert_not_called()
+
+
 def message(*, origin=(-2., -2., 0.), obstacle=False):
     points = [[x * .1, y * .1, -.3] for x in range(-15, 16) for y in range(-15, 16)]
     if obstacle:

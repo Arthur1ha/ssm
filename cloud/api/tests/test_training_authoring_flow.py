@@ -85,7 +85,7 @@ async def test_native_action_uses_board_proposal_instead_of_library(client, auth
     rejected = await client.post('/api/training/proposals', headers=headers, json={**body, 'behaviors': [native]})
     assert rejected.status_code == 422
     assert rejected.json()['detail']['code'] == 'single_action_requires_board'
-    body['boards'] = [{'name': '互动', 'expected_revision': 0, 'entries': [],
+    body['boards'] = [{'name': '互动', 'expected_revision': 0,
         'behavior': {'name': '互动', 'expected_revision': 0, 'definition': {
             'origins': ['user_delegated'], 'graph': {'entry': 'ready', 'terminals': [],
                 'nodes': [{'id': 'ready', 'field': 'body_state', 'value': 'standing'}],
