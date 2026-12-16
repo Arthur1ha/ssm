@@ -25,6 +25,9 @@ from cloud.cards.builder import build_card_from_manifest
 from cloud.agents.common.training.catalog import catalog_for
 from cloud.agents.go2.personality.profile import TRAIT_SPECS as GO2_TRAITS
 from cloud.agents.lamp.personality.profile import TRAIT_SPECS as LAMP_TRAITS
+from cloud.agents.go2.personality.profile import MOTIVATION_SPECS as GO2_MOTIVATIONS
+from cloud.agents.lamp.personality.profile import MOTIVATION_SPECS as LAMP_MOTIVATIONS
+from cloud.personality.preferences import AUTONOMY_SPECS, MOTIVATION_OPTIONS
 from edge.lamp_contract import FSM_VERSION
 dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring',
@@ -33,9 +36,13 @@ lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring'
 print(json.dumps({key:{'card':card,'catalog':catalog_for(card),
     'profile': {'name':'呆呆狗' if key=='go2' else '皮皮灯','prompt':'友好地回应。',
         'autonomy_prompt':'多留意空间中的新变化。','revision':1,
+        'cognition_supported':True,
+        'motivations':{name:'balanced' for name in motives},
+        'motivation_specs':{name:{**spec,'default':'balanced','options':MOTIVATION_OPTIONS} for name,spec in motives.items()},
+        'autonomy_preferences':{name:spec['default'] for name,spec in AUTONOMY_SPECS.items()},'autonomy_specs':AUTONOMY_SPECS,
         'growth_supported':key=='go2','growth':{'enabled':key=='go2','locked_traits':[]},
         'traits':{name:spec['default'] for name,spec in traits.items()},'trait_specs':traits}}
-    for key,card,traits in [('go2',dog,GO2_TRAITS),('lamp',lamp,LAMP_TRAITS)]}))
+    for key,card,traits,motives in [('go2',dog,GO2_TRAITS,GO2_MOTIVATIONS),('lamp',lamp,LAMP_TRAITS,LAMP_MOTIVATIONS)]}))
 `], {encoding:'utf8', maxBuffer:2 * 1024 * 1024,
   env:{...process.env, UV_CACHE_DIR:process.env.UV_CACHE_DIR || path.join(os.tmpdir(), 'ssm-uv-cache')}}));
 const html = fs.readFileSync('app/index.html', 'utf8');
@@ -118,6 +125,8 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
           return entry?structuredClone(entry.profile):{name:'空间管家',prompt:'友好回应。',autonomy_prompt:'',
             revision:1,growth_supported:false,traits:{},trait_specs:{}};
         }
+        if (url.endsWith('/cognition')) return {revision:0,entities:[],relationships:{status:'empty',entries:[],interactions:{kind:'history',events:[]}},
+          environment:{status:'empty',known:[],observations:[],history:{kind:'history',observations:[],discoveries:[],summary:''}}};
         return {};
       };
       window.useSsmCore=()=>({connected:true,agents:__agents,loadingAgents:false,hasLoadedAgents:true,
@@ -153,7 +162,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         const selectors=['.space-header','.home-space','.space-page > .chat-panel','.device-page','.device-page__header',
           '.device-overview','.device-page__body','.device-state-workspace','.behavior-shelf',
           '.behavior-board__canvas','.device-page__chat','.chat-panel__scroll','.chat-panel__footer',
-          '.chat-input','.space-menu__panel','#device-agent-settings-dialog','.agent-workspace','.space-drawer.is-open',
+          '.chat-input','#space-settings-dialog','#device-agent-settings-dialog','.agent-workspace','.space-drawer.is-open',
           '.invite-drawer.is-open','.training-drawer'];
         return Object.fromEntries(selectors.map(selector=>{
           const node=document.querySelector(selector);
@@ -300,17 +309,21 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         }
         if (kind==='home') {
           await page.click('.space-menu__trigger');
-          await page.waitForSelector('.space-menu__panel',{visible:true});
+          await page.waitForSelector('#space-settings-dialog',{visible:true});
           const settings=await measure();
-          panelCheck(settings['.space-menu__panel'],desktop,name+' settings',height);
+          panelCheck(settings['#space-settings-dialog'],desktop,name+' settings',height);
           await save(name+'-settings',settings);
           await page.keyboard.press('Escape');
-          await page.waitForSelector('.space-menu__panel',{hidden:true});
+          await page.waitForSelector('#space-settings-dialog',{hidden:true});
         } else {
           assert.equal(await page.$('.device-header__settings,.device-settings-panel'),null,name+' retired settings must be absent');
           assert.equal(await page.$('a[href$="/agent"]'),null,name+' raw Agent Card has no user-facing link');
           assert.equal(await page.$('[data-device-view],.device-agent-workspace'),null,name+' retired split intelligence view must be absent');
           assert.equal(await page.$('.device-page__chat .chat-input__avatar'),null,name+' composer must not duplicate the device avatar');
+          await page.waitForFunction(()=>document.querySelector('.behavior-board')?.getAttribute('aria-busy')==='false');
+          // Preserve an actual user-selected view after the initial layout.
+          await page.click('[aria-label="缩小画布"]');
+          await settle();
           await page.evaluate(()=>{window.__originalLayoutGraph=document.querySelector('.behavior-board__world');});
           const transform=await page.$eval('.behavior-board__world',node=>node.style.transform);
           const sourceCount=await page.evaluate(()=>__sources.length);
@@ -319,7 +332,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
           assert.equal(await page.$eval('[data-device-agent-settings]',node=>Boolean(node.querySelector('.companion-avatar'))),true,name+' entry must display the actual device avatar');
           await page.click('[data-device-agent-settings]');
           await page.waitForSelector('#device-agent-settings-dialog .agent-workspace',{visible:true});
-          await page.waitForSelector('[id^="agent-autonomy-"]',{visible:true});
+          await page.waitForSelector('[id^="agent-name-"]',{visible:true});
           const intelligence=await measure(),frame=intelligence['#device-agent-settings-dialog'],editor=intelligence['.agent-workspace'];
           assert(frame && frame.w>0 && frame.h>0,name+' settings dialog must be visible');
           closeEnough(frame.x,homeSettings.x,name+' settings share the home dialog x');
@@ -342,7 +355,10 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
           assert(frame.x>=0 && frame.right<=width+1 && frame.bottom<=height+1,name+' settings leave the viewport');
           if(desktop)assert(frame.w>intelligence['.device-page__chat'].w,name+' settings must not inherit the chat-column width');
           assert(await page.$eval('.agent-workspace__content',node=>node.clientHeight>=100),name+' settings must leave usable space for editing');
-          assert.equal(await page.$$eval('#device-agent-settings-dialog .agent-workspace__nav button',nodes=>nodes.some(node=>node.textContent.trim()==='地点')),kind==='go2',name+' settings must preserve role-specific categories');
+          assert.equal(await page.$$eval('#device-agent-settings-dialog .agent-workspace__nav button',nodes=>nodes.some(node=>node.textContent.trim()==='成长')),kind==='go2',name+' growth remains specific to Go2');
+          await page.click('.agent-workspace__nav button[aria-controls$="-cognition"]');
+          await page.waitForSelector('.agent-cognition-panel',{visible:true});
+          assert.equal(await page.$$eval('.agent-places-panel',nodes=>nodes.some(node=>node.getClientRects().length)),kind==='go2',name+' named locations remain specific to Go2');
           await save(name+'-agent',intelligence);
           await page.keyboard.press('Escape');
           await page.waitForSelector('#device-agent-settings-dialog',{hidden:true});

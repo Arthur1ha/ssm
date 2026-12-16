@@ -60,6 +60,8 @@ def build_messages(run, *, supplement: str = "", space_id: str = "main",
         execution_context=execution_context, space=space)
     run.decision_space = deepcopy(context["space"])
     instructions = (_FIXED_RULES + "\n" + DECISION_GUIDANCE + "\n" + persona_reply_prompt(run, profile)
+        + "\n当前目标允许多种可选做法时，参考长期关注方向权衡陪伴、观察发现和同伴协作；"
+        "自主分享和打扰偏好只调节非必要的主动交流，必要问题与真实结果仍须交代。"
         + '\n开心时可以适当地直接调用 go2_sport(cmd="Content") 做开心动作，结果以真实工具回执为准。'
         + "\n用户说前面的、眼前、脚边或这个物体时，先观察当前画面并保留近处位置和外观特征，"
         "不要把目标简化成泛称后去寻找远处同类物体。"

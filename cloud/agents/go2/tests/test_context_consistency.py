@@ -21,6 +21,11 @@ PROFILES = {
     'steward': {'agent_id': 'cloud_orchestrator', 'name': '管家', 'prompt': '沉稳耐心',
                 'revision': 5, 'traits': {'warmth': 60, 'clarification_tendency': 50}},
 }
+for role, saved in PROFILES.items():
+    direction = 'coordination' if role == 'steward' else 'cooperation'
+    saved.update(motivations={direction: 'high'},
+                 motivation_specs={direction: {'label': '同伴配合', 'description': '在可选方案中重视配合。'}},
+                 autonomy_preferences={'sharing': 'reserved', 'interruption': 'quiet'})
 
 
 def core_context(messages):
@@ -57,6 +62,12 @@ def contexts(tmp_path, monkeypatch):
                             lambda role=role: deepcopy(PROFILES[role]))
         remember(role, key='quiet', kind='preference', content='用户喜欢安静陪伴，少主动打扰',
                  source={'run_id': 'teach-' + role, 'user_text': '请记住，我喜欢安静陪伴'})
+        remember(role, key='relation_lamp', kind='preference', topic='relationship',
+                 subject={'type': 'agent', 'id': 'esp32_desk_led'}, content='邀请灯前先问是否愿意参加。',
+                 source={'run_id': 'relation-' + role, 'user_text': '记住，邀请灯前先问它是否愿意参加'})
+        remember(role, key='reading_zone', kind='fact', topic='environment',
+                 subject={'type': 'area', 'id': 'reading'}, content='窗边是阅读区。',
+                 source={'run_id': 'environment-' + role, 'user_text': '请记住窗边是阅读区'})
     monkeypatch.setattr(go2, 'prompt_space_context', lambda: deepcopy(space))
     monkeypatch.setattr(go2.go2, 'state_snapshot', lambda: {'body_state': 'standing'})
     monkeypatch.setattr(go2, 'decision_context', lambda *a, **k: {})
@@ -95,6 +106,10 @@ def test_durable_preference_and_identity_survive_new_session_and_unrelated_goal(
     assert snapshots[0]['identity'] == snapshots[1]['identity'] == PROFILES[role]
     assert snapshots[0]['long_term'] == snapshots[1]['long_term']
     assert snapshots[1]['long_term']['entries'][0]['content'] == '用户喜欢安静陪伴，少主动打扰'
+    assert snapshots[1]['relationships']['entries'][0]['key'] == 'relation_lamp'
+    assert snapshots[1]['environment']['known'][0]['key'] == 'reading_zone'
+    assert snapshots[0]['relationships'] == snapshots[1]['relationships']
+    assert snapshots[0]['environment'] == snapshots[1]['environment']
 
 
 @pytest.mark.parametrize('role', ['go2', 'lamp'])

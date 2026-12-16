@@ -10,7 +10,7 @@ const {execFileSync,spawnSync} = require('node:child_process');
 const {transform} = require('sucrase');
 const puppeteer = require('puppeteer');
 const scenarios=['--creation','--base-edit','--editor-placement','--statechart-visual','--teaching-bundle','--behavior-graph','--control','--lamp','--library','--editing','--layout','--board-layout','--routing','--inline','--ports','--visual-events','--recognition-events','--peer-colors','--chat-context','--library-chat-context','--surfaces','--preview'];
-scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings','--execution-events','--saved-execution');
+scenarios.push('--capabilities','--orthogonal','--runtime-visual','--lamp-native-feedback','--trigger-labels','--agent-settings','--execution-events','--saved-execution','--peer-messages');
 if(process.argv.includes('--full')) {
   for(const scenario of scenarios.filter(value=>!['--preview','--surfaces','--editor-placement'].includes(value))) {
     const result=spawnSync(process.execPath,[__filename,scenario],{stdio:'inherit',env:process.env});
@@ -30,7 +30,7 @@ dog = _build_go2_card()
 lamp = build_card_from_manifest({'unit_id':'esp32_desk_led','name':'ws2812_ring','firmware_ver':'0.3.0',
     'agent_type':'actuator','fsm_version':FSM_VERSION,
     'capabilities':[{'action':'SET_STEADY'},{'action':'TURN_OFF'},{'action':'BLINK'}]})
-print(json.dumps({key:{'card':card,'catalog':catalog_for(card)} for key,card in [('go2',dog),('lamp',lamp)]}))
+print(json.dumps({key:{'card':card,'catalog':catalog_for(card,source_cards=[dog,lamp])} for key,card in [('go2',dog),('lamp',lamp)]}))
 `],{encoding:'utf8',env:{...process.env,UV_CACHE_DIR:process.env.UV_CACHE_DIR || '/tmp/ssm-uv-cache'}}));
 if(process.argv.includes('--execution-events')) {
   const event={id:'device.execution',name:'执行过程',fields:{source_unit_id:'string',execution_kind:'string',execution_id:'string',phase:'string'}};
@@ -426,11 +426,12 @@ const html = fs.readFileSync('app/index.html','utf8');
       const before=await page.$eval('.behavior-board__world',node=>node.style.transform);
       await page.click('[data-device-agent-settings]');
       await page.waitForSelector('#device-agent-settings-dialog',{visible:true});
-      await page.waitForSelector('#agent-autonomy-go2',{visible:true});
+      await page.waitForSelector('#agent-name-go2',{visible:true});
       assert.equal(await page.$eval('#root',node=>node.inert),true,'Background remains interactive behind settings');
       assert.equal(await page.$eval('#device-orchestration-workspace',node=>node.getClientRects().length>0),true,'Opening settings hides the behavior workspace');
       assert.equal(await page.$eval('#device-agent-settings-title',node=>node.textContent),'智能体设定');
       assert(await page.$('#device-agent-settings-dialog .companion-avatar'),'Settings includes the device identity');
+      await page.click('.agent-workspace__nav button[aria-controls$="-autonomy"]');
       await page.type('#agent-autonomy-go2','有真实发现时再分享。');
       await page.click('.agent-workspace__nav button[aria-controls$="-profile"]');
       await page.type('#agent-name-go2','同伴');
@@ -1209,6 +1210,46 @@ const html = fs.readFileSync('app/index.html','utf8');
         'One native command with edited parameters stays direct control without creating a draft execution channel.');
       assert.deepEqual(errors,[]);
       console.log('PASS: saved graph play uses exact persisted ID/version; editing requires saving before the next formal execution.');
+      return;
+    }
+    if(process.argv.includes('--peer-messages')) {
+      await page.setViewport({width:1440,height:1000});
+      await page.evaluate(()=>{__records=[];__proposals=[];__render('lamp');});
+      await page.waitForFunction(()=>__key==='lamp' && document.querySelectorAll('[data-behavior-edge]').length===9 && document.querySelector('.behavior-board').getAttribute('aria-busy')!=='true');
+      const editor=await openBaseAction('lamp','SET_STEADY','OFF');
+      await page.select(editor+' [data-field="event"]','peer.message');
+      const body=editor+' .behavior-trigger-inline [data-field="content"]';
+      await page.waitForSelector(body);
+      assert.equal(await page.$eval(body,node=>node.placeholder),'留空不限');
+      await page.type(body,' 准备 好了 ');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.$eval(body,node=>node.value),'准备 好了');
+      await page.click(editor+' [aria-label="接续动作"]');
+      const add=editor+' [data-field="pending_action"]';
+      const send=await page.$eval(add,node=>[...node.options].find(option=>option.text==='发送消息').value);
+      await page.select(add,send);
+      const reply=editor+' [data-behavior-step="1"]';
+      await page.waitForSelector(reply+' [data-field="content"]');
+      assert.equal(await page.$eval(reply+' [data-field="target"]',node=>node.value),'go2');
+      assert.equal(await page.$('[aria-label="保存状态机"]:not([disabled])'),null);
+      await page.type(reply+' [data-field="content"]','收到！');
+      await checkActionRows(editor);
+      await page.setViewport({width:390,height:844});
+      await checkActionRows(editor);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(editor,{hidden:true});
+      assert.equal(await page.evaluate(()=>__writes.length),0);
+      await page.waitForSelector('[aria-label="保存状态机"]:not([disabled])',{visible:true});
+      await page.click('[aria-label="保存状态机"]:not([disabled])');
+      await page.waitForFunction(()=>__writes.some(row=>row.url==='/api/training/workboards/save'));
+      const request=await page.evaluate(()=>__writes.find(row=>row.url==='/api/training/workboards/save').body);
+      const edge=request.behavior.definition.graph.transitions[0];
+      assert.equal(edge.source,request.behavior.definition.graph.entry);
+      assert.deepEqual(edge.trigger,{event_id:'peer.message',where:{source_unit_id:'go2',content:'准备 好了'}});
+      assert.deepEqual(edge.steps[1].defaults,{target:'go2',content:'收到！'});
+      assert.equal(fixture.lamp.catalog.transitions.find(row=>row.id===edge.steps[1].transition_ids[0]).action,'send_message');
+      assert.deepEqual(errors,[]);
+      console.log('PASS: exact peer text, ordered light and reply steps, desktop/mobile controls and fixture-only save.');
       return;
     }
     if(process.argv.includes('--execution-events')) {

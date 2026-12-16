@@ -52,6 +52,8 @@ def build_messages(current: Run, supplemental: str = "", *, execution_context=No
         "不构造传输地址或权限。临时动作、长期教导、空间要求和自主活动按用户本意区分。"
         "用户表达当前情境时，语义选择已有教导；不据此开启自主活动或修改全局默认。"
         "自主活动中的具体行为和游戏由设备自己决定；需要转达时保留用户指定的发起方和受邀方。"
+        "用户目标允许多种处理方式时，参考长期关注方向权衡需求梳理、关照与设备协调；"
+        "分享和打扰偏好只影响非必要的主动建议，不省略必要问题和实际结果。"
     )
     return role_messages(prompt + "\n" + TEACHING_GUIDANCE + "\n" + reply_prompt(current, profile), current.goal,
                          context=data, supplement=supplemental)

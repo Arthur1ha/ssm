@@ -17,13 +17,14 @@ from cloud.agents.go2.prompts import build_messages as go2_messages, persona_rep
 from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
 from cloud.agents.go2.tools.declarations import READ_ONLY_TOOLS, tool_schemas
 from cloud.agents.common.replies import finalize_reply, factual_fallback, public_reply_text
-from cloud.agents.common.messages import context_message
+from cloud.agents.common.messages import context_message, trigger_context_message
 from cloud.observability import bind_context, emit_agent_event
 from cloud.go2.models import get_text_llm
 from cloud.go2.tools.executor import execute_tool
 from cloud.go2.tools.registry import TOOL_REGISTRY
 from cloud.go2.state import runtime_for
 from cloud.go2.connection import go2
+from cloud.peers.turns import peer_reply_sent
 from cloud.space.execution import ExecutionContext
 from cloud.agents.go2.memory.episode import episode_memory
 from cloud.agents.common.agent_context import build_agent_context
@@ -72,7 +73,7 @@ async def run_go2_loop(session_id: str, message: str, *, context: ExecutionConte
                        allowed_tools: frozenset[str] | None = None,
                        tool_guard=None, task_context=None,
                        publish_reply: bool = True, selection: dict | None = None,
-                       task_adapter=None) -> dict:
+                       task_adapter=None, peer_response_owner=None) -> dict:
     view = get_store()
     async with view.index.async_session_lock("go2", session_id, goal_revision=context.goal_revision):
         return await _run_go2_loop_locked(
@@ -81,7 +82,8 @@ async def run_go2_loop(session_id: str, message: str, *, context: ExecutionConte
             on_step=on_step, resume=resume, trace_id=trace_id,
             parent_run_id=parent_run_id, allowed_tools=allowed_tools,
             tool_guard=tool_guard, task_context=task_context,
-            publish_reply=publish_reply, selection=selection, task_adapter=task_adapter)
+            publish_reply=publish_reply, selection=selection, task_adapter=task_adapter,
+            peer_response_owner=peer_response_owner)
 
 
 @async_model_clients()
@@ -92,7 +94,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                                trace_id: str | None, parent_run_id: str | None,
                                allowed_tools: frozenset[str] | None,
                                tool_guard, task_context, publish_reply: bool, selection: dict | None,
-                               task_adapter=None) -> dict:
+                               task_adapter=None, peer_response_owner=None) -> dict:
     if context.manual_behavior:
         context = replace(context, training_ref=context.manual_behavior['training_ref'],
                           training_revision=context.manual_behavior['training_revision'])
@@ -206,6 +208,14 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             if response_turn['matched']:
                 initial_tool = ('select_event_response', {})
 
+    stale_response = False
+    if peer_response_owner:
+        from cloud.agents.go2.workflows.free_explore import peer_response_owner as current_owner
+        stale_response = current_owner(behavior_turn, (response_turn or {}).get('policy')) != peer_response_owner
+        if stale_response:
+            # A configured message bypassed open-ended social arbitration.
+            # Never turn it into an autonomous task if its binding disappeared.
+            initial_tool = ('select_event_response', {})
 
     async def build_messages(current: GraphRun):
         from cloud.agents.go2.personality.profile import get_profile
@@ -213,8 +223,8 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
         messages = await invoke_blocking(go2_messages, current, supplement=supplemental,
             space_id=context.space_id, execution_context=context, profile=profile)
         if context.trigger_event:
-            messages.insert(1, context_message({'trigger_event': context.trigger_event,
-                'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
+            messages.insert(1, trigger_context_message(context.trigger_event,
+                configured=bool(behavior_turn or (response_turn or {}).get('matched'))))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:
@@ -272,6 +282,8 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
         get_goal_registry().check(context.goal_revision)
         nonlocal interaction_token, motion_unconfirmed
         execution_context = context
+        if stale_response:
+            return {'result': 'cancelled', 'error': 'peer_response_changed', 'final': True}
         if name not in READ_ONLY_TOOLS and name != "submit_game_decision":
             from cloud.peers.turns import peer_turn_available
             if not peer_turn_available():
@@ -458,6 +470,10 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
                 task_adapter.settle_status(current)
                 if task_adapter.finish_decision(current):
                     return current
+            if peer_reply_sent(context.trigger_event):
+                current.response, current.reply_source = '', 'runtime'
+                current.reply_ready = True
+                return current
             if delegated:
                 current.response = public_reply_text(current.decision_draft) if initial_tool is None else ""
                 current.reply_source = "decision_model" if current.response else "runtime"
@@ -534,7 +550,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
         if behavior_turn:
             from cloud.agents.common.training.responses.runtime import ContinueBehaviorEvent
             declarations['continue_behavior_event'] = ContinueBehaviorEvent
-        if response_turn and response_turn['matched']:
+        if stale_response or (response_turn and response_turn['matched']):
             from cloud.agents.common.training.responses.runtime import SelectEventResponse
             declarations['select_event_response'] = SelectEventResponse
         if allowed_tools is None:

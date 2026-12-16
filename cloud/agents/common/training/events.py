@@ -31,7 +31,8 @@ SHARED_EVENTS = [
      'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object', 'color': 'string'}},
     {'id': 'device.action_completed', 'name': '动作完成',
      'fields': {'source_unit_id': 'string', 'action': 'string', 'params': 'object', 'color': 'string'}},
-    {'id': 'peer.message', 'name': '收到消息', 'fields': {'source_unit_id': 'string'}},
+    {'id': 'peer.message', 'name': '收到消息',
+     'fields': {'source_unit_id': 'string', 'content': 'string'}},
     {'id': 'device.execution', 'name': '执行过程',
      'fields': {'source_unit_id': 'string', 'execution_kind': 'string',
                 'execution_id': 'string', 'phase': 'string'},
@@ -326,8 +327,14 @@ def validate_shared_trigger(trigger, catalog):
         schema = deepcopy(action['params_schema'])
         schema['required'] = []
         _validate_schema(schema, params)
-    elif set(where) != {'source_unit_id'}:
-        raise ValueError('invalid_peer_message_condition')
+    elif event_id == 'peer.message':
+        if set(where) - {'source_unit_id', 'content'}:
+            raise ValueError('invalid_peer_message_condition')
+        if 'content' in where:
+            content = where['content']
+            if (not isinstance(content, str) or not 1 <= len(content) <= 1000
+                    or content != content.strip()):
+                raise ValueError('invalid_peer_message_content')
 
 
 def event_matches(trigger, event):

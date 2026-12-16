@@ -7,6 +7,19 @@
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
   const executionPhases = {started:'开始',ended:'结束',failed:'失败',cancelled:'取消'};
   const executionRef = item => `${item.execution_kind}:${item.execution_id}`;
+  const peerLabel = item => (typeof getAgentDisplayName==='function'
+    ?getAgentDisplayName({unit_id:item.unit_id,name:item.name}):item.name || item.unit_id)
+    +(item.online===false?'（离线）':'');
+  function actionSchema(edge,catalog) {
+    const schema=edge?.params_schema;
+    if(edge?.action!=='send_message')return schema;
+    const target=schema.properties.target,peers=catalog.event_sources || [];
+    const labels=Object.fromEntries(peers.map(item=>[item.unit_id,peerLabel(item)]));
+    return {...schema,properties:{
+      target:{...target,title:'发送给',format:'device-source','x-enum-labels':labels,
+        emptyLabel:target.enum?.length?'请选择':'暂无同伴',unavailableLabel:'原同伴已不可用'},
+      content:{...schema.properties.content,title:'消息内容'}}};
+  }
   function executionEventLabel(event, where = {}) {
     const source=(event?.sources || []).find(item=>item.unit_id===where.source_unit_id);
     const name=source?(typeof getAgentDisplayName==='function'
@@ -118,10 +131,10 @@
     const ordered = [...(catalog?.transitions || [])].sort((a, b) => (order.get(a.id) ?? 10000) - (order.get(b.id) ?? 10000));
     for (const edge of ordered) {
       if (!edge.trainable || !edge.action) continue;
-      const kind = edge.skill_id || edge.kind === 'skill' || !declaredIds.has(edge.id) ? 'skill' : 'action';
+      const kind = !edge.cloud_action && (edge.skill_id || edge.kind === 'skill' || !declaredIds.has(edge.id)) ? 'skill' : 'action';
       const key = `${kind}:${edge.action}:${JSON.stringify(edge.selector_params || {})}`;
       if (!grouped.has(key)) grouped.set(key, {id: key, kind, label: capabilityLabel(card, catalog, edge),
-        action: edge.action, skill_id: edge.skill_id, transitions: [], schema: copy(edge.params_schema || {type: 'object', properties: {}}),
+        action: edge.action, skill_id: edge.skill_id, transitions: [], schema: copy(actionSchema(edge,catalog) || {type: 'object', properties: {}}),
         fixed: copy(edge.fixed_params || []),
         bindings:Object.fromEntries(Object.entries(edge.params_schema?.properties || {}).filter(([key,spec])=>spec.readOnly && catalog?.bindings?.[key]!=null).map(([key])=>[key,catalog.bindings[key]])),
         parameterLabels: catalog?.presentation?.parameters?.[edge.action] || {}});
@@ -247,10 +260,11 @@
     if (!event || !['device.state_changed','device.parameter_changed','device.action_started','device.action_completed','device.execution','peer.message'].includes(event.id)) return event;
     const sources=event.sources || [],source=sources.find(item=>item.unit_id===where.source_unit_id);
     const properties={source_unit_id:{type:'string',title:'来源',format:'device-source',enum:sources.map(item=>item.unit_id),
-      'x-enum-labels':Object.fromEntries(sources.map(item=>[item.unit_id,
-        (typeof getAgentDisplayName==='function'?getAgentDisplayName({unit_id:item.unit_id,name:item.name}):item.name || item.unit_id)
-          +(item.online===false?'（离线）':'')]))}};
+      'x-enum-labels':Object.fromEntries(sources.map(item=>[item.unit_id,peerLabel(item)]))}};
     const required=['source_unit_id'],dependentRequired={};
+    if(event.id==='peer.message' && event.fields?.content) {
+      properties.content={type:'string',title:'内容等于',minLength:1,maxLength:1000};
+    }
     if(event.id==='device.execution') {
       const executions=source?.executions || [];
       properties.source_unit_id.title='来源设备';
@@ -328,7 +342,7 @@
   function updateEventParams(event, where, key, value) {
     let updated=copy(where || {});
     if(event?.id==='system.timer' && key==='kind')updated={timezone:updated.timezone || 'Asia/Shanghai'};
-    if(key==='source_unit_id')updated=event?.id==='device.execution' && updated.phase!==undefined?{phase:updated.phase}:{};
+    if(key==='source_unit_id' && event?.id!=='peer.message')updated=event?.id==='device.execution' && updated.phase!==undefined?{phase:updated.phase}:{};
     if(event?.id==='device.execution' && key==='execution_ref') {
       delete updated.execution_kind;delete updated.execution_id;
       if(typeof value==='string') {
@@ -394,7 +408,7 @@
     if (!source || !target) return [];
     const destination=edge=>base && (!states || states.some(node=>node.field===edge.state_field && node.value===edge.dst))
       ? edge.dst : endState(edge);
-    return (catalog?.transitions || []).filter(edge => edge.trainable && edge.state_field === source.field
+    return (catalog?.transitions || []).filter(edge => edge.trainable && !(base && edge.cloud_action) && edge.state_field === source.field
       && edge.src === source.value && edge.state_field === target.field
       && (destination(edge) === target.value || !base && edge.dst===target.value));
   }
@@ -581,9 +595,9 @@
       proposal_id:record?.confirmed || record?.cancelled || record?.superseded || record?.expired ? undefined : record?.proposal_id};
   }
   function compatibleStep(group, previous, params = {}) {
-    if(group?.manualOnly)return null;
+    if(group?.manualOnly || (group?.action==='send_message' && !group.schema?.properties.target.enum?.length))return null;
     let selected = group?.transitions || [];
-    if (previous) selected = selected.filter(edge => edge.state_field !== previous.field || edge.src === previous.value);
+    if (previous) selected = selected.filter(edge => edge.state_field !== previous.field ? !edge.cloud_action : edge.src === previous.value);
     if (!selected.length) return null;
     const first = selected[0];
     selected = selected.filter(edge => edge.state_field === first.state_field && edge.action === first.action
@@ -610,7 +624,6 @@
     const result = copy(definition);
     if(event)result.reusable=false;
     result.trigger = event ? {event_id: manual?'user.request':event.id, where:manual?{}:eventSelection(event,where || eventDefaults(event))} : null;
-    if(event?.id==='peer.message' && event.situation!==undefined)result.situation=event.situation || null;
     if (event && !manual && !result.origins.includes('agent_autonomous')) result.origins.push('agent_autonomous');
     return result;
   }
@@ -953,7 +966,7 @@
     isPhaseNode,admissionState,restoreLayout,stepExecution,executionOnlyNodes,connectionReason,
     capabilities, capabilityLabel, schemaDefaults, navigationParameters, parameterApplicable, parameterValues, stepFor, stepEdges, stepEnd, eventDefaults, eventSelection, eventGroups, eventOptions, eventSpec, eventValues, updateEventParams, executionEventLabel, definitionFor,reusableDefinition,authorDefinition,graphDefinition,allSteps,
     optionsBetween, nodeFor, controlStates, baseGraph, baseControlChoice, graphFromRecord, recordIdentity, compatibleStep, appendStep, setTrigger,decisionKey,responseDecision,setResponseDecision,runFactsFor,nodeIsCurrent,boardRuntime,callableEndpoints,callableBetween,
-    parameterIssues, definitionIssues, actionCount, stepGroup, replaceStep, edgePayload};
+    parameterIssues, definitionIssues, actionCount, actionSchema, stepGroup, replaceStep, edgePayload};
   root.BehaviorDraft = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

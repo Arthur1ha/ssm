@@ -75,6 +75,8 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
                                         unit_id, peer["unit_id"])] if include_social else []
     profile = get_profile()
     instructions = (planning_prompt(include_social=include_social) + "\n" + DECISION_GUIDANCE
+                    + "\n当前目标允许可选做法时，参考长期关注方向权衡照明舒适、氛围表达和同伴协作；"
+                    "自主分享和打扰偏好只影响非必要主动交流，不额外追加灯光动作。"
                     + "\n" + persona_reply_prompt(run, profile))
     return role_messages(instructions, run.goal, supplement=supplement,
                          context={"agent_context": build_agent_context("lamp", profile=profile,

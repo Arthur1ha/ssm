@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cloud.storage.json_files import locked_directory, write_record
+from cloud.personality.preferences import AUTONOMY_SPECS, MOTIVATION_OPTIONS
 
 
 class RevisionConflict(ValueError):
@@ -35,13 +36,34 @@ def _read_json(path: Path) -> dict | None:
 
 class ProfileStore:
     def __init__(self, *, agent_id: str, path: Path, name: str, prompt: str,
-                 trait_specs: dict[str, dict], growth_supported: bool = False):
+                 trait_specs: dict[str, dict], growth_supported: bool = False,
+                 motivation_specs: dict[str, dict] | None = None):
         self.agent_id = agent_id
         self.path = path
         self.name = name
         self.prompt = prompt
         self.trait_specs = trait_specs
         self.growth_supported = growth_supported
+        self.motivation_specs = {
+            key: {**deepcopy(spec), "default": "balanced", "options": deepcopy(MOTIVATION_OPTIONS)}
+            for key, spec in (motivation_specs or {}).items()
+        }
+
+    @staticmethod
+    def _choices(value: Any, specs: dict, field: str) -> dict:
+        if (not isinstance(value, dict) or set(value) - set(specs)
+                or any(not isinstance(choice, str) or choice not in {
+                    option["value"] for option in specs[key]["options"]}
+                       for key, choice in value.items())):
+            raise ValueError(f"invalid {field}")
+        return {key: value.get(key, spec["default"]) for key, spec in specs.items()}
+
+    def _motivations(self, data: dict) -> dict:
+        return self._choices(data.get("motivations", {}), self.motivation_specs, "motivations")
+
+    def _autonomy_preferences(self, data: dict) -> dict:
+        return self._choices(data.get("autonomy_preferences", {}), AUTONOMY_SPECS,
+                             "autonomy_preferences")
 
     def _growth(self, data: dict) -> dict:
         growth = data.get("growth", {"enabled": self.growth_supported, "locked_traits": []})
@@ -60,6 +82,8 @@ class ProfileStore:
         return {"schema_version": 1, "agent_id": self.agent_id, "name": self.name,
                 "prompt": self.prompt,
                 "autonomy_prompt": "",
+                "motivations": self._motivations({}),
+                "autonomy_preferences": self._autonomy_preferences({}),
                 "growth": {"enabled": self.growth_supported, "locked_traits": []},
                 "traits": {key: spec["default"] for key, spec in self.trait_specs.items()},
                 "revision": 1, "metadata": {}}
@@ -77,12 +101,18 @@ class ProfileStore:
         if not isinstance(autonomy_prompt, str) or len(autonomy_prompt) > 4000:
             raise ValueError("invalid autonomy prompt")
         self._growth(data)
+        self._motivations(data)
+        self._autonomy_preferences(data)
         return data
 
     def _view(self, data: dict) -> dict:
         return {"agent_id": self.agent_id, "name": data.get("name") or self.name,
                 "prompt": data["prompt"],
                 "autonomy_prompt": data.get("autonomy_prompt", ""),
+                "motivations": self._motivations(data),
+                "motivation_specs": deepcopy(self.motivation_specs),
+                "autonomy_preferences": self._autonomy_preferences(data),
+                "autonomy_specs": deepcopy(AUTONOMY_SPECS),
                 "growth_supported": self.growth_supported, "growth": self._growth(data),
                 "traits": dict(data["traits"]), "trait_specs": deepcopy(self.trait_specs),
                 "revision": data["revision"]}
@@ -94,7 +124,8 @@ class ProfileStore:
     def update_profile(self, changes: dict, context: Any) -> dict:
         require_admin_context(context)
         if not isinstance(changes, dict) or set(changes) - {
-                "name", "prompt", "autonomy_prompt", "traits", "growth", "revision"}:
+                "name", "prompt", "autonomy_prompt", "motivations", "autonomy_preferences",
+                "traits", "growth", "revision"}:
             raise ValueError("unknown personality field")
         if type(changes.get("revision")) is not int:
             raise ValueError("revision is required")
@@ -112,6 +143,12 @@ class ProfileStore:
             if not isinstance(autonomy_prompt, str) or len(autonomy_prompt.strip()) > 4000:
                 raise ValueError("autonomy_prompt must contain at most 4000 characters")
             growth = self._growth({"growth": changes.get("growth", self._growth(data))})
+            incoming_motivations = changes.get("motivations", {})
+            self._motivations({"motivations": incoming_motivations})
+            motivations = {**self._motivations(data), **incoming_motivations}
+            incoming_autonomy = changes.get("autonomy_preferences", {})
+            self._autonomy_preferences({"autonomy_preferences": incoming_autonomy})
+            autonomy_preferences = {**self._autonomy_preferences(data), **incoming_autonomy}
             incoming = changes.get("traits", {})
             if not isinstance(incoming, dict) or set(incoming) - set(self.trait_specs):
                 raise ValueError("unknown personality trait")
@@ -121,6 +158,7 @@ class ProfileStore:
                     raise ValueError(f"{key} must be an integer from {spec['min']} to {spec['max']}")
             updated = {**data, "name": name.strip(), "prompt": prompt.strip(),
                        "autonomy_prompt": autonomy_prompt.strip(), "growth": growth,
+                       "motivations": motivations, "autonomy_preferences": autonomy_preferences,
                        "traits": {**data["traits"], **incoming}, "revision": data["revision"] + 1}
             write_record(self.path, updated)
             return self._view(updated)

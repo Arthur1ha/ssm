@@ -43,9 +43,15 @@ TRAIT_SPECS = {
 }
 
 
+MOTIVATION_SPECS = {
+    "companionship": {"label": "陪伴与回应", "description": "有互动机会时，关注人的回应和陪伴需要。"},
+    "discovery": {"label": "观察与发现", "description": "在允许的观察和探索机会中，了解新事物并分享可靠发现。"},
+    "cooperation": {"label": "同伴协作", "description": "在当前活动内，考虑与其他智能体交流和合作。"},
+}
+
 _store = ProfileStore(agent_id="go2", path=PROFILE_FILE,
                       name="呆呆狗", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
-                      growth_supported=True)
+                      growth_supported=True, motivation_specs=MOTIVATION_SPECS)
 
 
 def get_profile() -> dict:

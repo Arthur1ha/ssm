@@ -21,7 +21,7 @@ const BehaviorMaterials = (() => {
     Closed_Fist:'握拳',Open_Palm:'张掌',Pointing_Up:'食指朝上',Thumb_Up:'点赞',Thumb_Down:'拇指朝下',
     Victory:'V 手势',ILoveYou:'我爱你手势',crouching:'下蹲',one_hand_raised:'单手举起',
     both_hands_raised:'双手举起',arms_extended:'双臂平举',crouch_to_stand:'蹲后站起'};
-  const names = {NAVIGATE:'导航到目标',
+  const names = {NAVIGATE:'导航到目标',send_message:'发送消息',
     MOVE:'按距离移动',SET_STEADY:'常亮',TURN_OFF:'关灯',BLINK:'闪烁',SET_LED:'机身灯',OBSERVE:'观察'};
   // Labels are presentation only. Renaming observations in the capability
   // fingerprint would invalidate otherwise unchanged saved teachings.
@@ -186,8 +186,8 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
     && spec.minimum===0 && spec.maximum===255));
   const renderField=([key,spec])=>{
     const label=BehaviorMaterials.parameterLabel(key,spec,labels),value=values[key] ?? '';
-    const numeric=['integer','number'].includes(spec.type),text=['name','target','question'].includes(key);
-    const placeholder=text?label:required.has(key)?'填写':'默认';
+    const numeric=['integer','number'].includes(spec.type),text=['name','target','question'].includes(key) && spec.format!=='device-source';
+    const placeholder=key==='content'?(eventFields?'留空不限':'填写消息'):text?label:required.has(key)?'填写':'默认';
     const select=!!spec.enum || spec.type==='boolean';
     const options=spec.enum || [true,false];
     const unavailable=select && value!=='' && !options.some(option=>String(option)===String(value));
@@ -200,7 +200,7 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
       const raw=event.target.value;
       onChange?.(key,raw===''?undefined:spec.type==='boolean'?raw==='true':numeric?Number(raw):raw);
     };
-    const width=spec.format==='time'?'calc(5ch + 44px)':spec.format==='datetime-local'?'calc(16ch + 44px)':
+    const width=key==='content'?'clamp(12ch, 14vw, 30ch)':spec.format==='time'?'calc(5ch + 44px)':spec.format==='datetime-local'?'calc(16ch + 44px)':
       BehaviorMaterials.fieldWidth(select?selectedLabel:value===''?placeholder:value,select || numeric?26:12);
     return <label key={key} className={`behavior-param behavior-param--${numeric?'number':'text'}${text?' behavior-param--implicit':''}`}
       data-param-key={key} title={label}>
@@ -217,6 +217,10 @@ function BehaviorParameterFields({schema={},values={},labels={},onChange,onPatch
         inputMode={numeric?'decimal':undefined} step={spec.type==='integer'?1:numeric?'any':undefined}
         min={spec.minimum} max={spec.maximum} minLength={spec.minLength} maxLength={spec.maxLength}
         placeholder={placeholder} value={value} disabled={disabled}
+        onBlur={key==='content'?event=>{
+          const body=event.target.value.trim();
+          if(body!==value)onChange?.(key,body || undefined);
+        }:undefined}
         style={{width}} onChange={change} onPointerDown={event=>event.stopPropagation()}/>}
     </label>;
   };
@@ -236,7 +240,7 @@ function behaviorMaterialView(item,value) {
   return {variant,params,fieldValues};
 }
 
-function behaviorMaterialParameterElements({item,value,onChange,disabled,compact=true,eventFields=item.kind==='event',showSituation=true}) {
+function behaviorMaterialParameterElements({item,value,onChange,disabled,compact=true,eventFields=item.kind==='event'}) {
   const {variant,params,fieldValues}=behaviorMaterialView(item,value),name=BehaviorMaterials.label(item);
   const update=(key,next)=>{
     const updated=item.kind==='event' && BehaviorDraft.updateEventParams?BehaviorDraft.updateEventParams(variant,params,key,next):{...params};
@@ -269,11 +273,6 @@ function behaviorMaterialParameterElements({item,value,onChange,disabled,compact
     </select>,
     <BehaviorParameterFields key="params" schema={variant.schema} values={fieldValues} labels={variant.parameterLabels} compact={compact} eventFields={eventFields} onPatch={patch}
       fixed={variant.fixed} onChange={update} disabled={disabled}/>,
-    showSituation && variant.id==='peer.message' && <label key="situation" className="behavior-param behavior-param--text" title="消息适用情境">
-      <span>内容符合</span><input aria-label="消息适用情境" placeholder="不限内容" value={value?.situation || ''} disabled={disabled}
-        style={{width:BehaviorMaterials.fieldWidth(value?.situation || '不限内容')}}
-        onChange={event=>onChange?.({variant:variant.id,params,situation:event.target.value})}/>
-    </label>,
     unavailable && <span key="availability" className="behavior-material__availability" role="status" title={availabilityReason}>不可用</span>];
 }
 
@@ -283,7 +282,7 @@ function BehaviorMaterialParameters(props) {
 
 function BehaviorCapabilityCard({item,value,stateView,onChange,onChoose,onDragStart,disabled,loose=false,onRemove}) {
   const {variant,params}=behaviorMaterialView(item,value),name=BehaviorMaterials.label(item);
-  const material=()=>({...variant,kind:item.kind,params,...(variant.id==='peer.message'?{situation:value?.situation || null}:{})});
+  const material=()=>({...variant,kind:item.kind,params});
   return <div className={`behavior-capability behavior-material behavior-capability--${item.startSource?'event':item.kind}${loose?' behavior-capability--loose':''}`}
     role="button" tabIndex={disabled?-1:0} draggable={!disabled} aria-disabled={disabled || undefined}
     title={item.description} data-behavior-start-source={item.startSource?item.id:undefined}

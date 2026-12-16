@@ -26,6 +26,25 @@ from cloud.observability import emit_agent_event
 SOCIAL_CHECK_INTERVAL = 5
 
 
+def configured_peer_response(event, snapshot, space_id):
+    """Route an original peer message to its existing owner before social arbitration."""
+    from cloud.agents.common.training.graph_runtime import active_event_intent
+    from cloud.agents.common.training.responses.service import list_policies, match_policy
+    intent = active_event_intent('go2', event, snapshot, space_id=space_id)
+    if intent:
+        return peer_response_owner(intent, None)
+    policy = match_policy(event, list_policies('go2', space_id=space_id))
+    return peer_response_owner(None, policy)
+
+
+def peer_response_owner(intent, policy):
+    if intent:
+        return ('behavior', intent['state']['run_id']) if not intent.get('replayed') else ('replayed',)
+    if policy:
+        return ('policy', policy['policy_id'], policy['revision'])
+    return None
+
+
 class MotivationState(TypedDict, total=False):
     state: str
     curiosity: int
@@ -230,6 +249,8 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                             SystemMessage(content=(
                                 "你是 Go2 的自主任务仲裁器。依据可信活动原话、当前事实和人格，"
                                 "选择此刻需要的下一步：observe 只观察当前位置、不转身或移动；"
+                                "在允许的选项中结合长期关注方向，权衡陪伴、观察发现和同伴协作；"
+                                "分享和打扰偏好不构成探索或运动许可。"
                                 "social 交给既有同伴 Graph 自主交流、邀请或等待；"
                                 "explore 执行既有安全探索流程，可能转身和移动；wait 等待新事件。"
                                 "活动已开启和自主模式已启用不等于要求探索。先照顾活动目标，"
@@ -265,6 +286,13 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                         "event_decision": "decline", "selected_teaching_id": None,
                         "decision_reason": "response_policy_required", "next_action": "none"}
             if event.get("kind") == "peer_message":
+                if event.get('configured_response'):
+                    return {"should_explore": False, "should_social": False,
+                            "event_decision": "accept", "decision_reason": "configured_response",
+                            "decision_speech": "", "decision_emotion": "neutral",
+                            "current_goal": {"kind": "peer_message", "event_id": event["event_id"],
+                                             "deadline": event["deadline"]},
+                            "task_stage": "accepted", "next_action": "run_peer_task", "step_count": 0}
                 if model is None:
                     return {"should_explore": False, "event_decision": "defer",
                             "decision_reason": "model_unavailable"}
@@ -279,6 +307,7 @@ def build_motivation_graph(*, profile_loader, checkpointer: Any = None, model: A
                         SystemMessage(content=f"你是 {role_name} 的自主任务仲裁器。判断是否接受当前协作提议，"
                                       "可拒绝或延后。玩法邀请只包含提议，接受不证明已完成。"
                                       "游戏规则与策略从本次 game 元数据读取，结合自己的 traits 与当前上下文判断。"
+                                      "长期关注方向参与可选提议的取舍；分享和打扰偏好只影响非必要主动交流。"
                                       "区分接受参与、准备验证与正式执行：若玩法将观察或参数约定安排在接受后，"
                                       "不要把尚未进行的准备当作接受邀请的前提；历史失败也不能代替本局新观察。"
                                       "接受只允许进入该玩法的准备流程，后续仍须独立确认规则与真实设备结果。"

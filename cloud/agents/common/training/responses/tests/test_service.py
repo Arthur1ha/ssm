@@ -32,6 +32,8 @@ def policy_env(monkeypatch, tmp_path):
     catalog = catalog_for(card)
     records = []
     for index, edge in enumerate(catalog['transitions']):
+        if edge.get('cloud_action'):
+            continue  # This fixture builds the two parameterless device behaviors.
         record = store.commit({
             'schema_version': 2, 'teaching_id': f'behavior-{index}', 'unit_id': card['unit_id'],
             'space_id': 'main', 'name': edge['action'], 'source_text': 'confirmed test behavior',

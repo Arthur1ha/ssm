@@ -37,7 +37,33 @@ def catalog_for(card: dict, *, source_cards=None, source_partitions=None) -> dic
         result['bindings'] = {'localization_session_id': token}
     result['event_sources'] = (event_sources_for(card, source_cards) if source_partitions is None
                               else event_sources_for(card, source_cards, source_partitions=source_partitions))
+    _add_peer_messages(result)
     return result
+
+
+def _add_peer_messages(catalog):
+    """Bind communication to editable positions without changing the device Card."""
+    positions = {(edge['region'], edge['src']): edge for edge in catalog['transitions']
+                 if edge['trainable']}
+    if not positions:
+        return
+    targets = [row['unit_id'] for row in catalog['event_sources']]
+    schema = {'type': 'object', 'additionalProperties': False, 'required': ['target', 'content'],
+              'properties': {'target': {'type': 'string', 'enum': targets, 'title': '接收设备'},
+                             'content': {'type': 'string', 'minLength': 1, 'maxLength': 1000,
+                                         'title': '消息内容'}}}
+    for (region, src), source in sorted(positions.items()):
+        edge = {'region': region, 'src': src, 'dst': src, 'completion_state': src,
+                'action': 'send_message', 'trigger': 'send_message', 'cloud_action': True,
+                'state_field': source['state_field'], 'parent': source['parent'],
+                'source_label': source['source_label'], 'destination_label': source['source_label'],
+                'trainable': True, 'goal_eligible': False, 'selector_params': {}, 'fixed_params': [],
+                'conditions': list(catalog['state_fields']), 'params_schema': deepcopy(schema),
+                'events': [event['id'] for event in catalog['events']]}
+        edge['id'] = transition_id(region, edge)
+        catalog['transitions'].append(edge)
+    catalog['presentation']['actions']['send_message'] = '发送消息'
+    catalog['presentation']['parameters']['send_message'] = {'target': '接收设备', 'content': '消息内容'}
 
 
 @lru_cache(maxsize=4)
@@ -109,6 +135,9 @@ def _build_catalog(card: dict) -> dict:
     for edge in capability['transitions']:
         edge['events'] = [event_id for event_id in edge['events'] if event_id != 'device.execution']
     for event in capability['events']:
+        if event['id'] == 'peer.message':
+            # Optional message filters are validated separately from physical capabilities.
+            event['fields'].pop('content', None)
         event.pop('available', None)
         event.pop('unavailable_reason', None)
     result['hash'] = _fingerprint(capability)

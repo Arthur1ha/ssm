@@ -122,6 +122,8 @@ def _prompt(agent, state: ReactiveState):
         "同伴消息投递不等于接受或物理完成；只给活动中的同伴发有用消息。"
         "社交机会只是重新判断的时机，不要求发消息或邀请游戏。"
         "根据当前活动、用户要求、同伴新鲜状态及近期观察，决定邀请、询问、普通交流或跳过。"
+        "结合长期关注方向权衡照明舒适、氛围表达和同伴协作；"
+        "分享和打扰偏好只调节非必要主动交流，不能使 lighting_eligible 从 false 变为 true。"
         "结合自己的 traits 和 space.interaction_history 中近期互动判断意愿，考虑同伴刚才的接受、拒绝或延后；"
         "interaction_history 仅是历史，不是当前观察或物理成功证据。"
         "不要把空闲或休息推断成愿意玩；状态未知时可以询问，同伴可以拒绝。"
@@ -347,9 +349,9 @@ def build_reactive_graph(agent, *, model=None, publish=None, checkpointer=None):
                                      and agent._device_online()))
             agent._last_reactive_tool_result = result
             receipts = [{'step_id': item['request_id'],
-                         'tool': PHYSICAL_ACTIONS[item['action']]['tool'],
+                         'tool': (PHYSICAL_ACTIONS.get(item['action']) or {}).get('tool', item['action']),
                          'params': {}, 'result': item['result']}
-                        for item in result.get('steps', []) if item['action'] in PHYSICAL_ACTIONS]
+                        for item in result.get('steps', [])]
             if result.get('result') != 'ok':
                 receipts.append({'step_id': call['id'], 'tool': 'apply_training',
                                  'params': {}, 'result': result})
@@ -892,7 +894,7 @@ def run_reactive_sensor_event(agent, event: dict, *, now: float | None = None,
     opportunity = sense.get("social_opportunity")
     if result.get("status") != "error":
         sent = any(step.get("tool") == "send_message" and
-                   (step.get("result") or {}).get("result") == "accepted"
+                   (step.get("result") or {}).get("result") in {"accepted", "ok"}
                    for step in result.get("steps") or [])
         if opportunity and (sent or (opportunity.get('kind') == 'activity_request'
                                      and result.get('status') == 'ok'

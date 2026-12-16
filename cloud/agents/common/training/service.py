@@ -585,6 +585,10 @@ def evaluate_execution(card, current, action, params, context, records, completi
         records = [selected if row['teaching_id'] == selected['teaching_id'] else row for row in records]
     action_edges = [edge for edge in catalog['transitions'] if edge['action'] == action
                     and all(params.get(key) == value for key, value in edge['selector_params'].items())]
+    if selected is not None and action == 'send_message':
+        # A robot may have both a life state and a body state at this instant.
+        ids = selected['definition']['steps'][selected_index]['transition_ids']
+        action_edges = [edge for edge in action_edges if edge['id'] in ids]
     current_edges = [edge for edge in action_edges if current.get(edge['state_field']) == edge['src']
                      or navigation_continuation and edge['state_field'] == 'body_state' and edge['src'] == 'standing']
     if len(current_edges) == 1 and not current_edges[0]['trainable'] and selected is None:

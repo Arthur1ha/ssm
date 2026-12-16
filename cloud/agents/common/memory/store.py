@@ -19,6 +19,7 @@ import time
 from cloud.storage.json_files import (
     CorruptRecordError, locked_directory, read_record, record_path, write_record,
 )
+from .models import UNSET, association
 
 MAX_ENTRIES = 32
 MAX_CONTENT_CHARS = 500
@@ -92,6 +93,7 @@ def _validate_entry(key: str, value: dict, revision: int) -> None:
             or value["updated_at"] < value["created_at"]):
         raise ValueError("invalid_memory_entry")
     _text(value.get("content"), "content", MAX_CONTENT_CHARS)
+    association(value.get("topic", "general"), value.get("subject"))
     _source(value.get("source"), persisted=True)
 
 
@@ -137,6 +139,7 @@ def _context(data: dict, *, include_source_text: bool = False) -> dict:
     projection = []
     for row in entries:
         entry = deepcopy(row)
+        entry.update(association(row.get("topic", "general"), row.get("subject")))
         # Exact original user wording belongs to the audit trail. Repeating it
         # for every durable fact would turn semantic memory back into a chat log.
         if not include_source_text:
@@ -173,7 +176,8 @@ def management_context(role: str, space_id: str = "main") -> dict:
 
 def remember(role: str, *, key: str, content: str, kind: str = "preference",
              source: dict, space_id: str = "main", before_commit: Callable[[], None] | None = None,
-             expected_revision: int | None = None) -> dict:
+             expected_revision: int | None = None, topic: str | None = None,
+             subject=UNSET) -> dict:
     """Upsert one explicitly learned fact; never silently evict another fact."""
     path = _path(role, space_id)
     key = _key(key)
@@ -187,7 +191,15 @@ def remember(role: str, *, key: str, content: str, kind: str = "preference",
             before_commit()
         _check_revision(data, expected_revision)
         previous = data["entries"].get(key)
-        if previous and previous["content"] == content and previous["kind"] == kind:
+        previous_association = association((previous or {}).get("topic", "general"),
+                                           (previous or {}).get("subject"))
+        selected_topic = previous_association["topic"] if topic is None else topic
+        selected_subject = (previous_association["subject"] if subject is UNSET else subject)
+        if topic == "general" and subject is UNSET:
+            selected_subject = None
+        selected = association(selected_topic, selected_subject)
+        if (previous and previous["content"] == content and previous["kind"] == kind
+                and previous_association == selected):
             return {"result": "ok", "changed": False, "revision": data["revision"],
                     "entry": deepcopy(previous)}
         if previous is None and len(data["entries"]) >= MAX_ENTRIES:
@@ -197,7 +209,7 @@ def remember(role: str, *, key: str, content: str, kind: str = "preference",
         entry = {"key": key, "content": content, "kind": kind, "revision": revision,
                  "created_at": previous["created_at"] if previous else now,
                  "updated_at": max(now, previous["updated_at"]) if previous else now,
-                 "source": provenance}
+                 "source": provenance, **selected}
         data["entries"][key] = entry
         data["revision"] = revision
         data["history"].append({"revision": revision, "operation": "remember", "key": key,

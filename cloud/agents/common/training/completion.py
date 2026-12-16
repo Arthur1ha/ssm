@@ -12,6 +12,9 @@ def _equivalent(left, right):
     keys = ('region', 'state_field', 'action', 'trigger', 'selector_params',
             'params_schema', 'fixed_params', 'parent', 'dst', 'completion_state',
             'completion', 'skill_id', 'trainable')
+    # Cloud messaging preserves whichever physical state finite BLINK restored.
+    if left.get('cloud_action') and right.get('cloud_action') and left['action'] == 'send_message':
+        keys = tuple(key for key in keys if key not in ('dst', 'completion_state'))
     return all(left.get(key) == right.get(key) for key in keys)
 
 

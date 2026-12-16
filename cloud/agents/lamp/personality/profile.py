@@ -40,8 +40,15 @@ TRAIT_SPECS = {
 }
 
 
+MOTIVATION_SPECS = {
+    "comfort": {"label": "照明舒适", "description": "可自主调光时，关注当前活动与照明需要。"},
+    "expression": {"label": "氛围与表达", "description": "有合适的互动机会时，通过语言或允许的灯光表达参与。"},
+    "cooperation": {"label": "同伴协作", "description": "在当前活动内，考虑与其他智能体交流和合作。"},
+}
+
 _store = ProfileStore(agent_id="esp32_desk_led", path=PROFILE_FILE,
-                      name="皮皮灯", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS)
+                      name="皮皮灯", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      motivation_specs=MOTIVATION_SPECS)
 
 
 def get_profile() -> dict:

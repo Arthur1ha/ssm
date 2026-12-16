@@ -107,15 +107,32 @@ assert.deepEqual(nativeMaterial.schema,initial.edges.find(edge=>edge.controlTran
 assert(initial.nodes.every(node=>!node.phase && node.kind!=='phase'),'Movement remains a real Card state.');
 assert(initial.edges.every(edge=>!edge.structural),'The base graph cannot invent phase events.');
 const represented=new Set(initial.edges.flatMap(edge=>(edge.alternatives || []).flatMap(choice=>(choice.definition?.steps || []).flatMap(step=>step.transition_ids))));
-const visibleIds=catalog.transitions.filter(edge=>edge.trainable).map(edge=>edge.id);
+const visibleIds=catalog.transitions.filter(edge=>edge.trainable && !edge.cloud_action).map(edge=>edge.id);
 assert.deepEqual([...represented].sort(),visibleIds.sort(),'Grouping must preserve every composable action, including all same-state actions and navigation skills.');
 assert(initial.edges.some(edge=>edge.alternatives?.length>1));
 const noCatalog=B.baseGraph(card,null);
 assert(noCatalog.edges.some(edge=>edge.controlTransition.velocity_control),'Native movement remains available without the teaching catalog.');
 assert(noCatalog.edges.every(edge=>edge.definition===null),'Missing teaching capability data cannot authorize a definition.');
 const loadingItems=B.capabilities(card,null);
-assert.deepEqual(loadingItems.actions.map(item=>item.action).sort(),items.actions.map(item=>item.action).sort(),
+assert.deepEqual(loadingItems.actions.map(item=>item.action).sort(),items.actions.filter(item=>item.action!=='send_message').map(item=>item.action).sort(),
   'Loading the teaching catalog must not move skill cards out of the action shelf.');
+const send=group('send_message'),incoming=items.events.find(item=>item.id==='peer.message');
+assert(send && !loadingItems.actions.some(item=>item.action==='send_message'));
+for(const edge of send.transitions) {
+  const position={field:edge.state_field,value:edge.src};
+  const step=B.compatibleStep(send,position,{target:lampSource.unit_id,content:'准备 好了'});
+  assert.deepEqual(step.transition_ids,[edge.id],'Communication stays in the authored region and state.');
+  assert.deepEqual(B.stepEnd(step,catalog),position);
+  assert(!B.optionsBetween(catalog,position,position,{base:true}).some(row=>row.cloud_action));
+}
+const anyMessage=B.eventDefaults(incoming);
+assert.deepEqual(anyMessage,{source_unit_id:lampSource.unit_id});
+const exact=B.updateEventParams(incoming,anyMessage,'content','准备 好了');
+assert.deepEqual(exact,{...anyMessage,content:'准备 好了'});
+assert.deepEqual(B.updateEventParams(incoming,exact,'content',undefined),anyMessage);
+const noPeers=structuredClone(send);
+noPeers.schema.properties.target.enum=[];
+assert.equal(B.compatibleStep(noPeers,null),null);
 assert.equal(loadingItems.skills.length,0,'Composable skill materials wait for the teaching catalog.');
 assert(initial.edges.every(edge=>edge.controlTransition?.action && !edge.readOnly && !edge.observation),
   'The editable card collection contains only declared controls, never telemetry feedback cards.');

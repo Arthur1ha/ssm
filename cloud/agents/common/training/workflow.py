@@ -44,6 +44,46 @@ def checkpoint_thread_id(unit_id, reference, revision, context, run_id):
     return 'teaching:' + key
 
 
+def _send_message(card, catalog, resolved, context, snapshot):
+    """Recheck the selected teaching at the cloud boundary, just as devices do."""
+    from cloud.agents.common.training import service, store
+    from cloud.agents.common.training.graph_runtime import _state_error
+    from cloud.api.main import get_agent_messenger
+    from cloud.peers.turns import current_peer_turn
+    from cloud.space.user_goals import get_goal_registry
+
+    unit_id = card['unit_id']
+    params = resolved['params']
+    edge = next(edge for edge in catalog['transitions'] if edge['id'] == resolved['transition_id'])
+    if not edge.get('cloud_action'):
+        raise ValueError('training_action_unavailable')
+    if snapshot.get('connected') is not True or _state_error({'field': edge['state_field']}, snapshot):
+        raise ValueError('state_unknown')
+    messenger = get_agent_messenger()
+    if messenger is None:
+        raise ValueError('peer_messenger_unavailable')
+    turn = current_peer_turn(messenger, unit_id, params['target'])
+    event = context.training_graph_event or context.trigger_event or {}
+    if (event.get('id') == 'peer.message' and event.get('source_unit_id') == params['target']
+            and (turn is None or turn.message['message_id'] != event['event_id'])):
+        raise ValueError('peer_context_superseded')
+    with store.partition_lock(unit_id, space_id=context.space_id) as data:
+        checked = service.evaluate_execution(
+            card, snapshot, 'send_message', params, context, data['records'].values(),
+            lambda *_: (False, None), response_policies=data['response_policies'])
+    if not checked['allowed']:
+        raise ValueError(checked['reasons'][0]['code'])
+    if context.expires_at and context.expires_at <= time.time():
+        raise ValueError('execution_context_expired')
+    if not get_goal_registry().is_current(context.goal_revision):
+        raise ValueError('newer_user_goal')
+    result = messenger.send_message(unit_id, params['target'], params['content'], expect_reply=turn is None)
+    if result.get('result') == 'accepted':
+        # This step ends at publication, independent of the recipient's actions.
+        return {**result, 'result': 'ok', 'delivery_status': 'sent'}
+    return result
+
+
 async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                                 run_id: str, snapshot, execute,
                                 before_step=None, after_step=None, observe=None,
@@ -235,8 +275,12 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
                                 action=resolved['action'], params=effective) as dispatched_cause:
                             trusted = replace(trusted, trigger_event=dispatched_cause)
                             with use_context(trusted):
-                                result = await _call(execute, resolved['action'], resolved['params'],
-                                                     trusted, request_id)
+                                if resolved['action'] == 'send_message':
+                                    result = await invoke_blocking(_send_message, card, catalog, resolved, trusted,
+                                                                   await _call(snapshot))
+                                else:
+                                    result = await _call(execute, resolved['action'], resolved['params'],
+                                                         trusted, request_id)
                         if execution.trigger_event:
                             effect_params = effective
                     except ValueError as exc:
@@ -288,7 +332,7 @@ async def run_training_workflow(prepared: dict, context: ExecutionContext, *,
             # new behavior requires a new user/event request, not a fresh ID
             # for an uncertain physical step.
             observed = None
-            if prior.get('pending') and observe is not None:
+            if prior.get('pending') and prior['pending']['action'] != 'send_message' and observe is not None:
                 observed = await _call(observe, prior['pending'])
             return {**prior['result'], 'steps': prior.get('receipts') or [],
                     'step_count': len(prior.get('receipts') or []),

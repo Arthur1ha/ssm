@@ -2,24 +2,40 @@
 
 智能体配置沿用设备寻址，HTTP 路径中的 `agent_id` 使用对应智能体标识。配置不修改 Card 的能力、状态机或执行权限，也不启动活动、续接目标或派发动作。Card 及设备能力仍以 [Agent Card](agent-card.md) 为准。
 
-## 档案与自主指引
+## 档案、动机与自主方式
 
 `GET/PUT /api/agents/{agent_id}/personality` 读取和修改当前角色档案。读取要求管理员会话；写入同时校验 CSRF。字段及长度以 [PersonalityUpdate](../cloud/api/personality.py) 为准。
 
 - `name/prompt/traits` 为名称、人格表达与角色特质；`trait_specs` 提供角色当前特质及其分类、说明、范围和两端含义。
+- `motivations` 为本角色长期关注方向的相对优先程度，方向及说明来自 `motivation_specs`。值为 `low/balanced/high`；允许多个方向同时较高。它不是当前任务或活动，也不修改 `goal_revision`。未知方向不接受保存，省略的方向保留原值。
+- `autonomy_preferences` 为结构化的主动分享与打扰偏好，字段及允许值见 [AutonomyPreferences](../cloud/personality/preferences.py)，含义和选项由 `autonomy_specs` 提供。仅影响允许机会中的非必要自主选择，不改变原有机会频率，不抑制明确请求、必要问题或真实结果反馈；未知忙闲不得当作忙碌或允许打扰的事实。
 - `autonomy_prompt` 为独立的自然语言自主指引，允许为空。角色统一上下文的 `identity.autonomy_prompt` 在当前允许的自主选择或可选判断中提供偏好，不覆盖明确用户目标、固定响应或系统职责，也不证明任何当前观察。
 - `revision` 为档案修订；写入必须携带读取时的确切修订。保存时已变化则返回 `409`，不覆盖更新的内容。部分更新不清除未提交的其他字段。
 - `growth_supported` 表示角色是否支持特质演化。支持时，`growth.enabled` 决定是否允许自动调整，`growth.locked_traits` 指定保持不变的特质。字段只接受本角色声明的特质；不支持成长的角色不能启用成长或锁定特质。
+- `cognition_supported` 是管理接口是否提供该角色认知投影的声明，不表示环境已被观察或人物身份已确认。
 
-配置保存只证明持久化。角色判断读取相应配置后使用；保存不能恢复已失效运行或重做动作。
+动机、自主方式与原有自主指引由角色统一上下文供聊天、活动仲裁、同伴互动及智能响应选择参考。它们只在原有前提满足的可选做法间影响取舍；明确目标、固定响应、执行权限及新鲜观察仍分别校验，不能据此启动活动、授予运动许可或恢复已中断任务。均衡默认保留原有判断。
+
+配置保存只证明持久化。角色判断读取相应配置后使用；保存不能恢复已失效运行或重做动作。动机及自主方式属于管理员设定，Go2 现有特质演化不修改这些字段。
 
 ## 长期记忆
 
 `GET /api/agents/{agent_id}/memory` 返回当前会话空间内、当前角色的长期事实与偏好，含 `revision/namespace/entries`。管理员可展开条目的来源原文；模型的长期记忆投影不包含来源原文或完整审计历史。记忆的事实边界及原生工具回执见 [topics.md](topics.md)。
 
-`POST /memory` 新增条目，`PUT /memory/{key}` 保存指定条目，`DELETE /memory/{key}` 撤回条目；以上路径均接在 `/api/agents/{agent_id}` 之后。写请求要求管理员会话与 CSRF，携带记忆集合当前 `revision`；新增或保存另携带 `content/kind`，允许值与限额以 [MemoryUpdate](../cloud/api/personality.py) 为准。
+`POST /memory` 新增条目，`PUT /memory/{key}` 保存指定条目，`DELETE /memory/{key}` 撤回条目；以上路径均接在 `/api/agents/{agent_id}` 之后。写请求要求管理员会话与 CSRF，携带记忆集合当前 `revision`；新增或保存另携带 `content/kind`，可携带 `topic/subject`，允许值与限额以 [MemoryUpdate](../cloud/api/personality.py) 和 [MemorySubject](../cloud/agents/common/memory/models.py) 为准。
+
+`topic` 将同一份长期记忆分为一般知识、关系及环境知识，`kind` 仍区分事实与偏好。关系必须关联人物或智能体；环境知识可关联地点、物体或区域。`subject` 使用稳定标识，可带用户命名，不能声称当前识别、在场、能力或权限。省略分类与关联时保留原条目；显式改为一般知识会清除关联，关系条目不能单独去除必需的主体。原生 `remember_fact` 和管理员编辑共用此分类、存储和修订；更正关联同样沿用原 key，不建立第二份关系或环境账本。
 
 空间、角色和来源由服务端绑定；浏览器不能声明来源、权限或用户身份。写入前在原子存储边界复核会话有效性及集合修订，过期或冲突不覆盖条目。回应包含真实保存结果和新的 `memory` 投影。管理操作与原生记忆工具共用相同记录，保留更正、撤回历史及已撤回标记。
+
+## 关系与环境认知
+
+`GET /api/agents/{agent_id}/cognition` 要求管理员会话，返回本角色的记忆修订、实体引用目录、`relationships` 和 `environment`。读取不触发模型、保存记忆、连接设备或派发动作。
+
+- `relationships.entries` 来自该角色当前保留的关系记忆；`interactions` 为带历史标记的活动互动。人物引用来自共享人员元数据，同伴引用来自 MQTT Card 的空间投影，各角色的相处事实与偏好独立保存。未能解析的引用保留为未知；登记与历史相处不证明人物当前在场，也不推断接受意愿。
+- `environment.known` 为用户明确提供的长期环境知识；`observations` 取现有环境与同伴状态投影，保留观测时间并复核新鲜度，过期或未知时不提供当前数值；`history` 为明确标记的历史观察和发现。状态有效性沿用 [freshness.py](../cloud/space/freshness.py)，不以读取时间或配置保存时间刷新物理观测。
+- 实体引用目录中的区域、物体和地点从当前环境记忆派生，标为用户定义并按类型与标识去重；最后一条引用撤回后不再保留。此目录不创建第二份实体注册表，也不把用户描述升级为当前物理观察。
+- 角色统一上下文使用相同的关系和环境语义。当前观察与历史知识矛盾时保持区分，不将推测自动持久化。命名地点仍使用 Go2 原有导航接口和坐标系校验；认知记录中的地点名称本身不是可导航坐标。
 
 ## 成长
 

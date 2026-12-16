@@ -78,13 +78,12 @@ assert.equal(startDragged.kind,'start','Dragging retains startup semantics inste
 const readOnlyStart=BehaviorCapabilityCard({item:userStart,disabled:true,onChoose:()=>startChosen++});
 readOnlyStart.props.onClick({target:{closest:()=>null}});
 assert.equal(startChosen,2,'Read-only users cannot edit the startup source.');
-const messageEvent={id:'peer.message',kind:'event',sources:[{unit_id:'lamp',name:'灯'}]};
-const messageValue={params:{source_unit_id:'lamp'},situation:'邀请游戏'};
+const messageEvent={id:'peer.message',kind:'event',fields:{source_unit_id:'string',content:'string'},sources:[{unit_id:'lamp',name:'灯'}]};
+const messageValue={params:{source_unit_id:'lamp'}};
 const messageParameters=renderToStaticMarkup(React.createElement(BehaviorMaterialParameters,{item:messageEvent,value:messageValue}));
-assert.match(messageParameters,/消息适用情境/,'Message materials retain their authored situation input.');
-const triggerParameters=renderToStaticMarkup(React.createElement(BehaviorMaterialParameters,{item:messageEvent,value:messageValue,showSituation:false}));
-assert.doesNotMatch(triggerParameters,/消息适用情境|内容符合|邀请游戏/,'Trigger editors hide unsupported situation input instead of showing an edit that cannot be saved.');
-assert.match(triggerParameters,/data-field="source_unit_id"/,'Hiding situation preserves the declared message event fields.');
+assert.match(messageParameters,/data-field="source_unit_id"/);
+assert.match(messageParameters,/data-field="content"[^>]*placeholder="留空不限"/);
+assert.doesNotMatch(messageParameters,/消息适用情境|内容符合/,'Semantic preferences belong to the intelligent branch.');
 const eventItem={id:'vision.owner_recognized',kind:'event',label:'识别到主人',available:false,
   availabilityReason:'当前识别服务不可用，暂不能自动触发',schema:{properties:{}},fields:{recognized:'boolean'}};
 const unavailable=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:eventItem,value:{params:{recognized:true}}}));
@@ -184,11 +183,11 @@ const parameterMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilit
 assert.match(parameterMarkup,/<option value="blue" selected="">蓝色<\/option>/);
 assert.doesNotMatch(parameterMarkup,/data-field="[rgb]"/);
 assert.equal(eventLabel(parameterColorEvent,{source_unit_id:'lamp',parameter:'color',color:'red'}),'智能灯变红');
-const messageItem={...sharedEvent,id:'peer.message',label:'收到消息'};
+const messageItem={...messageEvent,label:'收到消息'};
 const messageMarkup=renderToStaticMarkup(React.createElement(BehaviorCapabilityCard,{item:messageItem,
-  value:{params:{source_unit_id:'lamp'},situation:'希望我提醒'}}));
-assert.match(messageMarkup,/aria-label="消息适用情境"/);
-assert.match(messageMarkup,/希望我提醒/);
+  value:{params:{source_unit_id:'lamp',content:'请 提醒我'}}}));
+assert.match(messageMarkup,/aria-label="内容等于"/);
+assert.match(messageMarkup,/value="请 提醒我"/);
 const {BehaviorStateMark}=context.window;
 const stateGroups={body_state:['standing','lying','sitting','moving'],life_state:['idle','play','explore','rest'],ism:['OFF','ON','BLINKING']};
 const svgOf=markup=>markup.match(/<svg\b[\s\S]*?<\/svg>/)?.[0];

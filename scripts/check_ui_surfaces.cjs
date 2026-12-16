@@ -181,7 +181,10 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           assert(await page.$('[aria-label="智能体分类"]'),'Steward reuses the current agent editor');
           assert.equal(await page.$('.space-settings__steward > .space-settings__section-heading'),null,'The steward editor must not repeat its object title and introduction');
           assert.equal(await page.$('.agent-workspace__heading'),null,'The active category is already named by its navigation');
-          await page.waitForSelector('#agent-autonomy-cloud_orchestrator');
+          await page.click('.agent-workspace__nav button[aria-controls$="-profile"]');
+          await page.waitForSelector('#agent-name-cloud_orchestrator',{visible:true});
+          await page.click('.agent-workspace__nav button[aria-controls$="-autonomy"]');
+          await page.waitForSelector('#agent-autonomy-cloud_orchestrator',{visible:true});
           assert((await page.$eval('#agent-autonomy-cloud_orchestrator',node=>node.getBoundingClientRect().height))<=136,
             'Short instructions use a compact editor inside settings');
         }

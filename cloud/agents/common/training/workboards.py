@@ -144,7 +144,7 @@ def stage_save(request, data, catalog, *, identities=None):
         raise training.TrainingError('workboard_source_mismatch', 409)
     if source is not None:
         native = next((edge for edge in catalog['transitions'] if edge['id'] == source), None)
-        if native is None or not native.get('trainable') or not native.get('action'):
+        if native is None or native.get('cloud_action') or not native.get('trainable') or not native.get('action'):
             raise training.TrainingError('workboard_source_unavailable', 422)
         if args['behavior'] is None and not (current or {}).get('behavior_id'):
             raise training.TrainingError('workboard_source_requires_behavior', 422)

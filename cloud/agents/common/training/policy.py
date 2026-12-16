@@ -65,6 +65,8 @@ def step_parameters(record: dict, catalog: dict, step_index: int, overrides: dic
         raise ValueError('training_transition_mismatch')
     overrides = overrides or {}
     for edge in edges:
+        if edge.get('cloud_action') and overrides:
+            raise ValueError('message_parameters_require_revision')
         if set(overrides) & set(edge['fixed_params']):
             raise ValueError('cannot override fixed transition parameters')
         _partial_params(edge['params_schema'], overrides, fragment=True)
@@ -156,6 +158,11 @@ def validate_definition(definition: dict, catalog: dict) -> dict:
         if parent and previous_states.get(parent['state_field']) not in (None, {parent['state']}):
             raise ValueError('step_parent_state_unavailable: restore the parent lifecycle state explicitly')
         for edge in selected:
+            if edge.get('cloud_action'):
+                _validate_schema(edge['params_schema'], step['defaults'])
+                content = step['defaults']['content']
+                if content != content.strip():
+                    raise ValueError('invalid_message_content')
             if set(step['defaults']) & set(edge['fixed_params']):
                 raise ValueError('cannot override fixed transition parameters')
             _partial_params(edge['params_schema'], step['defaults'])

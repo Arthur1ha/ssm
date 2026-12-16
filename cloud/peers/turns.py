@@ -52,6 +52,13 @@ def current_peer_turn(messenger, sender: str, target: str) -> PeerTurn | None:
     return None
 
 
+def peer_reply_sent(event: dict | None) -> bool:
+    """Only a correlated reply to this ordinary message replaces closing speech."""
+    turn = _current_turn.get()
+    return bool(turn and turn.sent and event and event.get('id') == 'peer.message'
+                and event.get('event_id') == turn.message['message_id'])
+
+
 def peer_turn_available() -> bool:
     """Recheck the trusted owner's lifetime before producing a new effect.
 

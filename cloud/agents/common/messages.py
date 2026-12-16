@@ -45,6 +45,14 @@ def context_message(data: dict, *, name: str = "context") -> HumanMessage:
                         + json.dumps(data, ensure_ascii=False, default=str))
 
 
+def trigger_context_message(event: dict, *, configured: bool) -> HumanMessage:
+    instruction = '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'
+    if event.get('id') == 'peer.message':
+        instruction = ('本轮行为由已确认编排处理。依据实际结果自主回应同伴，不追加动作。' if configured else
+                       '本条同伴消息未命中编排。根据情境和权限自主决定如何回应、是否行动。')
+    return context_message({'trigger_event': event, 'instruction': instruction})
+
+
 def role_messages(instructions: str, user_input: str, *, context: dict | None = None,
                   supplement: str = "") -> list[AnyMessage]:
     if context and "agent_context" in context:

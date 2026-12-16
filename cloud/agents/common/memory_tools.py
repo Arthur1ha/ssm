@@ -6,6 +6,7 @@ import time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from cloud.agents.common.memory.models import MemorySubject, MemoryTopic
 
 
 class RememberFact(BaseModel):
@@ -18,6 +19,10 @@ class RememberFact(BaseModel):
     key: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     content: str = Field(min_length=1, max_length=500)
     kind: Literal["preference", "fact"] = "preference"
+    topic: MemoryTopic | None = Field(default=None,
+        description="general 为一般记忆，relationship 为人物/同伴关系，environment 为环境知识；纠正时省略保留原分类。")
+    subject: MemorySubject | None = Field(default=None,
+        description="关系引用已知 person/agent 的稳定标识；环境可关联 place/object/area。引用不证明当前身份或在场。")
 
 
 class ForgetFact(BaseModel):
@@ -68,6 +73,7 @@ async def execute_memory_tool(name, params, step_id, *, role, run, execution_con
         if name == "remember_fact":
             return remember(role, key=params["key"], content=params["content"],
                 kind=params.get("kind", "preference"), source=source, space_id=trusted.space_id,
+                **{key: params[key] for key in ("topic", "subject") if key in params},
                 before_commit=ensure_current)
         return forget(role, key=params["key"], source=source, space_id=trusted.space_id,
                       before_commit=ensure_current)

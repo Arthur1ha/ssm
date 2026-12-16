@@ -818,6 +818,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
       const baseTarget=graphRef.current.kind==='base' && target?.edge
         ?baseEditorItem(graphRef.current.edges.find(row=>row.id===target.edge)):null;
       if(graphRef.current.kind==='base' && !baseTarget && ['state','event'].includes(material.kind))return;
+      if(graphRef.current.kind==='base' && !baseTarget && material.action==='send_message')
+        throw new Error('请先选择要编排的转换，或在新行为中添加发送消息。');
       if(graphRef.current.behaviorGraph && material.kind==='event' && material.id==='system.timer' && !target?.edge
         && (target?.node || target?.material || !graphRef.current.edges.some(edge=>edge.id===selected && edge.definition)))
         throw new Error('请先选择已连接输入状态的入口转换，再设置定时启动。');
@@ -1470,7 +1472,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
         {trigger && !selectedGroup && <option value="unavailable" disabled>原事件已不可用</option>}
         {eventCards.map(option=><option key={option.id} value={option.id}>{BehaviorMaterials.label(option)}</option>)}
       </select>
-      {!!trigger && event && <BehaviorMaterialParameters compact eventFields showSituation={false}
+      {!!trigger && event && <BehaviorMaterialParameters compact eventFields
         item={selectedGroup || {...event,kind:'event'}} value={{variant:event.id,params:trigger.where}}
         disabled={!canEdit || graph.kind==='base' && !baseControlsReady} onChange={next=>{
           try{const declared=eventOptions.find(row=>row.id===next.variant) || event;
@@ -1777,7 +1779,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
               value={currentOption.id} disabled={!editable} onChange={event=>changeAction(item,index,event.target.value)}>
               {currentEntry.variants.map(variant=><option key={variant.id} value={variant.id}>{variant.variantLabel || BehaviorMaterials.label(variant)}</option>)}
             </select>}
-            <div className="behavior-step__parameters"><BehaviorParameterFields compact schema={spec?.params_schema} values={step.defaults}
+            <div className="behavior-step__parameters"><BehaviorParameterFields compact schema={group?.schema || spec?.params_schema} values={step.defaults}
               labels={catalog?.presentation?.parameters?.[spec?.action]}
               fixed={spec?.fixed_params} disabled={!editable} onChange={(key,value)=>editStepParam(item,index,key,value)}
               onPatch={changes=>editStepParam(item,index,changes)}/></div>
@@ -1832,7 +1834,8 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const value=shelfValues[item.id || item.key] || {params:item.kind==='event'?B.eventDefaults(item):B.schemaDefaults(item.schema)};
     // Parameter selection only prepares shelf material. chooseMaterial and
     // startMaterialDrag enforce where it may be applied to the current graph.
-    return <BehaviorCapabilityCard key={item.id || item.key} item={normalized} value={value} disabled={!canEdit}
+    const noRecipient=item.action==='send_message' && !item.schema.properties.target.enum?.length;
+    return <BehaviorCapabilityCard key={item.id || item.key} item={normalized} value={value} disabled={!canEdit || noRecipient}
       stateView={type==='states'?behaviorStateView(card,item.field,item.value):undefined}
       onChange={next=>setShelfValues(previous=>({...previous,[item.id || item.key]:next}))}
       onChoose={chooseMaterial} onDragStart={startMaterialDrag}/>;

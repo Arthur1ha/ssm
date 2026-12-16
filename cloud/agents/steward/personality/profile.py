@@ -43,8 +43,15 @@ TRAIT_SPECS = {
                               "category": "autonomy", "low_label": "更多参考已知信息", "high_label": "偏向先问清楚",
                               "effect": "歧义意图处理", "default": 50, "min": 0, "max": 100},
 }
+MOTIVATION_SPECS = {
+    "understanding": {"label": "理解与梳理", "description": "存在可选处理方式时，帮助用户理清需求和安排。"},
+    "consideration": {"label": "关照与陪伴", "description": "交流中关注用户是否需要倾听、关照或留出空间。"},
+    "coordination": {"label": "协调与配合", "description": "有多种可行方案时，考虑设备之间的分工与协作。"},
+}
+
 _store = ProfileStore(agent_id="cloud_orchestrator", path=PROFILE_FILE,
-                      name="空间管家", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS)
+                      name="空间管家", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      motivation_specs=MOTIVATION_SPECS)
 
 
 def get_profile() -> dict:

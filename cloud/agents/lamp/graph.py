@@ -21,7 +21,8 @@ from cloud.agents.lamp.tools.execute import execute_lamp_tool
 from cloud.agents.lamp.tools.schemas import visible_schemas
 from cloud.agents.common.progress_facts import progress_event_facts
 from cloud.agents.common.replies import finalize_reply, valid_reply_format
-from cloud.agents.common.messages import context_message
+from cloud.agents.common.messages import context_message, trigger_context_message
+from cloud.peers.turns import peer_reply_sent
 from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.lamp.personality.profile import get_profile
 from cloud.esp32.physical_tasks import get as get_physical_task, stable_task_id
@@ -317,6 +318,10 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
             task_adapter.settle_status(current)
             if task_adapter.finish_decision(current):
                 return current
+        if peer_reply_sent(context.trigger_event):
+            current.response, current.reply_source = '', 'runtime'
+            current.reply_ready = True
+            return current
         if current.parent_run_id and context.origin_kind == "user_delegated":
             current.response = current.decision_draft
             current.reply_source = "decision_model" if current.response else "runtime"
@@ -363,8 +368,8 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
                                      supplement=text if resume else "", space_id=context.space_id,
                                      lighting_only=lighting_only, execution_context=context)
         if context.trigger_event:
-            messages.insert(1, context_message({'trigger_event': context.trigger_event,
-                'instruction': '这是本轮真实收到的事件。外部事件仅由已确认响应策略选择完整行为；不改写行为参数。'}))
+            messages.insert(1, trigger_context_message(context.trigger_event,
+                configured=bool(behavior_turn or (response_turn or {}).get('matched'))))
         if selection:
             messages.insert(1, context_message({"training_selection": selection}))
         if context.behavior_draft:

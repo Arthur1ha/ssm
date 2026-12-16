@@ -668,7 +668,17 @@ class Drive:
                 "action": "run_peer_task" if decision["choice"] == "accept" else "none"}
             return self._last_decision
         from cloud.agents.common.checkpoint import FileCheckpointSaver
-        from cloud.agents.go2.workflows.free_explore import build_motivation_graph
+        from cloud.agents.go2.workflows.free_explore import build_motivation_graph, configured_peer_response
+        from cloud.peers.turns import peer_message_event
+        response_owner = None
+        if event.get('kind') == 'peer_message' and event.get('message'):
+            occurrence = peer_message_event(event['message'])
+            if occurrence:
+                try:
+                    response_owner = await asyncio.to_thread(
+                        configured_peer_response, occurrence, lambda: go2.state_snapshot(), self._context.space_id)
+                except ValueError as exc:
+                    return {**stale, "reason": str(exc)}
         saver = saver or FileCheckpointSaver()
         try:
             model = get_text_llm() if event.get("kind") in {
@@ -681,6 +691,8 @@ class Drive:
         public_event = {key: event.get(key) for key in
                         ("event_id", "kind", "source", "content", "deadline", "activity_id",
                          "interaction_kind", "game_id", "reply_to", "reply_kind")}
+        if response_owner:
+            public_event['configured_response'] = True
         if event.get("interaction_kind") == "game_invite":
             from cloud.peers.games import get_game
             game = get_game(event.get("game_id"))
@@ -726,7 +738,9 @@ class Drive:
                                "speech": result.get("decision_speech", ""),
                                "emotion": result.get("decision_emotion", "neutral"),
                                "action": result.get("next_action", "none")}
-        if event.get("kind") in {"peer_message", "activity_started", "activity_observed", "activity_progress"}:
+        if response_owner:
+            self._last_decision['response_owner'] = response_owner
+        elif event.get("kind") in {"peer_message", "activity_started", "activity_observed", "activity_progress"}:
             from cloud.observability import emit_agent_event
             emit_agent_event("model.decision", agent_id="go2", run_id=event["event_id"],
                 activity_id=event.get("activity_id"), stage="event_arbitration",
@@ -1152,7 +1166,8 @@ class Drive:
             # immediately so unrelated autonomous/user work cannot inherit it.
             task = asyncio.create_task(run_go2_loop("peer_" + message["conversation_id"],
                     _peer_input(message, messenger), context=context,
-                    run_id=event["message_id"], deadline=event["deadline"], publish_reply=False))
+                    run_id=event["message_id"], deadline=event["deadline"], publish_reply=False,
+                    **({'peer_response_owner': decision['response_owner']} if decision.get('response_owner') else {})))
         try:
             while not task.done():
                 if (not current() or self.user_interrupt or not go2.is_connected

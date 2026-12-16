@@ -205,8 +205,10 @@ async def test_existing_go2_inbox_passes_original_occurrence_to_role_once(isolat
 
 
 @pytest.mark.parametrize('role', [LAMP, DOG])
-@pytest.mark.parametrize('outcome', ['ok', 'unknown'])
-def test_original_role_select_branch_passes_policy_context_to_workflow_once(teachings, monkeypatch, role, outcome):
+@pytest.mark.parametrize('outcome,explicit', [('ok', False), ('ok', True), ('unknown', False)])
+def test_original_role_select_branch_passes_policy_context_to_workflow_once(
+        teachings, monkeypatch, role, outcome, explicit):
+    from cloud.peers.turns import peer_turn
     from cloud.agents.go2 import graph as dog_graph
     from cloud.agents.lamp import graph as lamp_graph
     from cloud.agents.go2.run_view import Go2RunView
@@ -218,6 +220,15 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(teac
     context = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 90), trigger_event=occurrence)
     calls = []
+    module = lamp_graph if role == LAMP else dog_graph
+    async def close_reply(current, **_kwargs):
+        current.response = '我来接话'
+        current.reply_ready = True
+    closer = AsyncMock(side_effect=close_reply)
+    monkeypatch.setattr(module, 'finalize_reply', closer)
+    monkeypatch.setattr(module, 'build_agent_context', lambda *_a, **_k: {})
+    monkeypatch.setattr('cloud.agents.go2.personality.profile.get_profile', lambda: {'prompt': '机器狗'})
+    monkeypatch.setattr(lamp_graph, 'get_profile', lambda: {})
 
     async def workflow(prepared, trusted, **kwargs):
         calls.append((prepared, trusted, kwargs))
@@ -241,7 +252,12 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(teac
         assert result['response_decision']['teaching_id'] == record['teaching_id']
         assert result['task_id'] == 'original-physical-task'
         run.steps = [{'step_id': 'select-saved', 'tool': 'select_event_response', 'params': {}, 'result': result}]
-        run.status, run.reply_ready, run.response = outcome, True, ''
+        run.status, run.reply_ready, run.response = outcome, False, ''
+        with peer_turn(object(), incoming) as turn:
+            turn.sent = explicit
+            await kwargs['finalize'](run)
+        assert run.reply_ready and run.response == ('' if explicit else '我来接话')
+        assert closer.await_count == int(not explicit)
         return run
 
     base_messages = lambda *_args, **_kwargs: [SystemMessage(content='测试角色'), HumanMessage(content=incoming['content'])]
@@ -269,8 +285,68 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(teac
         monkeypatch.setattr(dog_graph, 'run_role_graph', runner)
         monkeypatch.setattr('cloud.go2.service.run_training_behavior', workflow)
         result = asyncio.run(dog_graph.run_go2_loop(context.session_id, incoming['content'], context=context,
-                                                   run_id=incoming['message_id'], publish_reply=False))
+            run_id=incoming['message_id'], publish_reply=False,
+            peer_response_owner=('policy', policy['policy_id'], policy['revision'])))
     assert result['result'] == outcome
     assert len(calls) == 1
     assert calls[0][0]['record']['definition'] == record['definition']
     assert calls[0][2]['run_id'] == response_run_id(role, incoming['message_id'])
+
+
+def _save_message_rule(role, content, *, replace_existing=True):
+    original = responses.list_policies(role)[0]
+    definition = deepcopy(original['definition'])
+    definition['trigger']['where']['content'] = content
+    return responses.save({'unit_id': role,
+        'policy_id': original['policy_id'] if replace_existing else None,
+        'expected_revision': original['revision'] if replace_existing else 0,
+        'capability_hash': original['capability_hash'], 'name': '按消息正文提醒',
+        'definition': definition}, {'session_id': 'peer-editor', 'actor': 'admin',
+                                  'space_id': 'main', 'expires_at': time.time() + 300})['policy']
+
+
+def test_message_filter_rejects_overlap_and_keeps_exact_text(teachings):
+    from cloud.agents.common.training.responses.validation import ResponsePolicyError, match_policy
+    with pytest.raises(ResponsePolicyError, match='response_policy_conflict'):
+        _save_message_rule(LAMP, '开始', replace_existing=False)
+    for invalid in (None, '', ' ', ' 开始', '开始 ', 12, 'a' * 1001):
+        with pytest.raises(ResponsePolicyError, match='invalid_response_policy'):
+            _save_message_rule(LAMP, invalid)
+    first = _save_message_rule(LAMP, '开始 A')
+    second = _save_message_rule(LAMP, '开始 a', replace_existing=False)
+    rules = responses.list_policies(LAMP)
+    for content, policy in [('开始 A', first), ('开始 a', second)]:
+        matched = match_policy(peer_message_event(message(content=content)), rules)
+        assert matched['policy_id'] == policy['policy_id']
+    for content in ('开始', '开始  A', '开始 A！'):
+        assert match_policy(peer_message_event(message(content=content)), rules) is None
+    assert match_policy(peer_message_event(message(content='开始 A', sender='other')), rules) is None
+
+
+@pytest.mark.asyncio
+async def test_go2_configured_message_enters_original_graph_without_social_veto(teachings, monkeypatch):
+    from cloud.go2.activity_context_checks import MemorySaver
+    from cloud.go2.mode import free_explore as drive_module
+    drive = drive_module.Drive()
+    policy = _save_message_rule(DOG, '开始')
+    model = Mock()
+    model.with_structured_output.return_value.ainvoke = AsyncMock(
+        return_value={'choice': 'decline', 'reason': '正在休息'})
+    monkeypatch.setattr(drive_module, 'get_profile', lambda: {'revision': 1, 'traits': {}})
+    monkeypatch.setattr('cloud.agents.go2.workflows.free_explore.build_agent_context', lambda *_a, **_k: {})
+    monkeypatch.setattr(drive_module, 'prompt_space_context', lambda: '{}')
+    monkeypatch.setattr(drive_module, 'get_text_llm', lambda: model)
+    monkeypatch.setattr(drive_module, 'go2', SimpleNamespace(is_connected=True))
+    async def route(content):
+        incoming = message(sender=LAMP, target=DOG, content=content)
+        return await asyncio.wait_for(drive._decide_event({'kind': 'peer_message', 'message': incoming,
+            'event_id': incoming['message_id'], 'content': content, 'deadline': incoming['deadline']},
+            saver=MemorySaver()), 5)
+    matched = await route('开始')
+    assert matched['choice'] == 'accept'
+    assert matched['response_owner'] == ('policy', policy['policy_id'], policy['revision'])
+    drive.user_interrupt = True
+    assert (await route('开始'))['choice'] == 'defer'
+    drive.user_interrupt = False
+    assert (await route('开始？'))['choice'] == 'decline'
+    model.with_structured_output.return_value.ainvoke.assert_awaited_once()

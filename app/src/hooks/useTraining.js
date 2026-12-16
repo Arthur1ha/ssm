@@ -128,7 +128,7 @@ function trainingNeedsConfirmation(record, catalog) {
     || record.capability_hash && catalog?.hash && record.capability_hash !== catalog.hash);
 }
 const trainingParameterLabels = {count:'次数',r:'红色分量',g:'绿色分量',b:'蓝色分量',brightness:'亮度',
-  target:'目标',detected:'检测到',recognized:'识别到',situation:'适用情境'};
+  target:'目标',content:'消息内容',detected:'检测到',recognized:'识别到',situation:'适用情境'};
 function trainingValueText(value, schema = {}) {
   return schema['x-enum-labels']?.[value] || (typeof value === 'boolean' ? value ? '是' : '否'
     : value != null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
@@ -211,7 +211,7 @@ function trainingTransitionView(record,catalog) {
     const edge=catalog?.transitions?.find(item=>item.id===id);
     const source=edge?.source_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.src] || '源状态待同步';
     const target=edge?.destination_label || catalog?.state_fields?.[edge?.state_field]?.labels?.[edge?.dst] || '目标状态待同步';
-    const actionLabel=catalog?.presentation?.actions?.[edge?.action];
+    const actionLabel=catalog?.presentation?.actions?.[edge?.action] || edge?.label;
     const pathEvent=stepIndex===0 ? eventText : edge?.event_label || (actionLabel ? `请求${actionLabel}` : '事件待同步');
     return {source,target,actionText:actionLabel || record?.stepSummaries?.find(item=>item.step_index===stepIndex)?.actionText || target,
       transitionId:id,stepIndex,eventText:pathEvent,chain:`${source} → ${pathEvent} → ${target}`};
@@ -233,7 +233,7 @@ function trainingRuleView(record, catalog) {
     const edges = (step.transition_ids || []).map(id => catalog?.transitions?.find(edge => edge.id === id));
     const schemas = key => {
       if (!edges.length || edges.some(edge => !edge || edge.fixed_params?.includes(key) || !edge.params_schema?.properties?.[key])) return null;
-      const specs = edges.map(edge => edge.params_schema.properties[key]);
+      const specs = edges.map(edge => (edge.action==='send_message'?BehaviorDraft.actionSchema(edge,catalog):edge.params_schema).properties[key]);
       const result = {...specs[0]};
       if (specs.some(spec => spec.readOnly || 'const' in spec || spec.type !== result.type)) result.readOnly=true;
       for (const key of ['minimum','minLength']) {
@@ -246,7 +246,7 @@ function trainingRuleView(record, catalog) {
       if (enums.length) result.enum=enums[0].filter(value=>enums.every(values=>values.includes(value)));
       return result;
     };
-    const actions = [...new Set(edges.filter(Boolean).map(edge => catalog?.presentation?.actions?.[edge.action] || edge.action))];
+    const actions = [...new Set(edges.filter(Boolean).map(edge => catalog?.presentation?.actions?.[edge.action] || edge.label || edge.action))];
     return {label:trainingDefinitionSteps(definition).length > 1 ? `动作 ${step.step_index+1}` : '动作',
       value:step.actionText || actions.join(' / ') || (step.label.includes('→') ? '能力待同步' : step.label),
       fields:Object.entries(step.defaults || {}).map(([key,value]) => field(key,value,schemas(key),`step:${step.step_index}:${key}`,

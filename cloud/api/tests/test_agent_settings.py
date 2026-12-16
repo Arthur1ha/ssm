@@ -148,3 +148,98 @@ async def test_growth_settings_and_records_reflect_actual_commits(client, agent_
         assert (await client.get(f"/api/agents/{agent_id}/growth")).json() == {
             "supported": False, "records": [], "last_evolved": None}
     assert (await client.get("/api/agents/unknown/growth")).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id,role", [
+    ("go2", "go2"), ("esp32_desk_led", "lamp"), ("cloud_orchestrator", "steward")])
+async def test_motivations_and_autonomy_save_as_one_revision(client, agent_settings, agent_id, role):
+    url = f"/api/agents/{agent_id}/personality"
+    headers = await login_admin(client)
+    original = (await client.get(url)).json()
+    assert original["cognition_supported"] is True
+    key = next(iter(original["motivation_specs"]))
+    payload = {"revision": original["revision"], "motivations": {key: "high"},
+               "autonomy_preferences": {"sharing": "reserved", "interruption": "quiet"}}
+    assert (await client.put(url, json=payload)).status_code == 403
+    saved = await client.put(url, json=payload, headers=headers)
+    assert saved.status_code == 200, saved.text
+    current = saved.json()
+    assert current["motivations"][key] == "high"
+    assert current["autonomy_preferences"] == payload["autonomy_preferences"]
+    assert current["traits"] == original["traits"]
+    assert current["growth"] == original["growth"]
+    assert current["revision"] == original["revision"] + 1
+    assert (await client.put(url, json=payload, headers=headers)).status_code == 409
+    for changes, status in [({"motivations": {"unknown_direction": "high"}}, 400),
+                            ({"motivations": {key: 99}}, 422),
+                            ({"autonomy_preferences": {"permission": "move"}}, 422)]:
+        response = await client.put(url, json={"revision": current["revision"], **changes}, headers=headers)
+        assert response.status_code == status, response.text
+
+
+@pytest.mark.asyncio
+async def test_relationship_and_environment_edits_share_memory_revision_and_retraction(
+        client, agent_settings, monkeypatch):
+    from cloud.agents.common import cognition
+
+    monkeypatch.setattr(cognition, "load_people_entities", lambda *_a, **_k: [])
+    monkeypatch.setattr(personality, "_cognition_history", lambda *_a: {})
+    snapshot = {"peers": [{"unit_id": "esp32_desk_led", "name": "灯"}],
+                "environment": [{"source": "light", "status": "stale", "as_of": 100}],
+                "interaction_history": {"kind": "history", "events": []}}
+    monkeypatch.setattr(personality, "_cognition_space", lambda _agent_id: snapshot)
+    url = "/api/agents/go2/memory"
+    assert (await client.get("/api/agents/go2/cognition")).status_code == 401
+    headers = await login_admin(client)
+    relation = {"revision": 0, "content": "与灯交流时，先简短说明想玩的活动。", "kind": "preference",
+                "topic": "relationship", "subject": {"type": "agent", "id": "esp32_desk_led"}}
+    response = await client.post(url, json=relation, headers=headers)
+    assert response.status_code == 200, response.text
+    entry = response.json()["memory"]["entries"][0]
+    # Old editors may omit associations; content corrections must retain them.
+    response = await client.put(url + "/" + entry["key"], json={"revision": 1,
+        "content": "与灯交流时，先问是否愿意参与。", "kind": "preference"}, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["memory"]["entries"][0]["subject"] == relation["subject"]
+    environment = {"revision": 2, "content": "窗边是阅读区。", "kind": "fact", "topic": "environment",
+                   "subject": {"type": "area", "id": "reading", "label": "阅读区"}}
+    response = await client.post(url, json=environment, headers=headers)
+    assert response.status_code == 200, response.text
+    projected = (await client.get("/api/agents/go2/cognition")).json()
+    assert projected["revision"] == 3
+    assert projected["relationships"]["entries"][0]["key"] == entry["key"]
+    assert projected["environment"]["known"][0]["content"] == environment["content"]
+    observation = projected["environment"]["observations"][0]
+    assert observation["status"] == "stale" and not observation.get("values")
+    assert not (await client.get("/api/agents/esp32_desk_led/cognition")).json()["relationships"]["entries"]
+    deleted = await client.request("DELETE", url + "/" + entry["key"], json={"revision": 3}, headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    projected = (await client.get("/api/agents/go2/cognition")).json()
+    assert projected["relationships"]["entries"] == []
+    assert entry["key"] in long_term_context("go2")["retracted_keys"]
+    for changes in [ {"topic": "relationship", "subject": {"type": "area", "id": "reading"}},
+                     {"topic": "environment", "subject": {"type": "person", "id": "someone"}},
+                     {"topic": "relationship", "subject": None} ]:
+        bad = await client.post(url, json={"revision": 4, "content": "不能保存的关联", **changes}, headers=headers)
+        assert bad.status_code == 400, bad.text
+
+
+def test_cognition_snapshot_uses_registered_state_without_connecting(monkeypatch):
+    from types import SimpleNamespace
+    from cloud.cards import registry
+    from cloud.esp32 import service
+    from cloud.space import context, registry as space_registry
+
+    cards = {"go2": {"unit_id": "go2", "state": {"body_state": "unknown"}}}
+    registered = SimpleNamespace(get_all_cards=lambda: cards)
+    monkeypatch.setattr(registry, "get_registry", lambda: registered)
+    monkeypatch.setattr(service, "get_agent", lambda: None)
+    monkeypatch.setattr(space_registry, "get_space_cards", lambda value: value)
+    def projection(agent_id, *, state, registry):
+        assert agent_id == "go2" and registry is registered
+        assert state.sensor_snapshot() == {}
+        assert state.actuator_snapshot() == {"go2": {"state": cards["go2"]["state"]}}
+        return {"environment": []}
+    monkeypatch.setattr(context, "get_space_context", projection)
+    assert personality._cognition_space("go2") == {"environment": []}
