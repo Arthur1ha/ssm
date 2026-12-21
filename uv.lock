@@ -1964,6 +1964,7 @@ dependencies = [
     { name = "tencentcloud-sdk-python" },
     { name = "unitree-webrtc-connect" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "watchfiles" },
 ]
 
 [package.dev-dependencies]
@@ -1990,6 +1991,7 @@ requires-dist = [
     { name = "tencentcloud-sdk-python", specifier = ">=3.1.188" },
     { name = "unitree-webrtc-connect", specifier = ">=2.1.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.46.0" },
+    { name = "watchfiles", specifier = ">=1.1.1" },
 ]
 
 [package.metadata.requires-dev]

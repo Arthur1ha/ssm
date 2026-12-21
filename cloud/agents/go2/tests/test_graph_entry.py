@@ -234,7 +234,7 @@ async def test_identity_prose_from_openai_compatible_provider_reaches_chat_reply
     assert result['result'] == 'ok' and result['response'] == answer
     assert result['tool_results'] == [] and result['actions_taken'] == []
     assert len(model.inputs) == 1
-    assert model.response_options == {'extra_body': {'response_format': {'type': 'json_object'}}}
+    assert not hasattr(model, "response_options")
     assert any(event == 'agent_reply' and fields.get('text') == answer
                for event, fields in entry)
 
@@ -651,9 +651,8 @@ async def test_visitor_cannot_dispatch_admin_tool_from_model(entry, monkeypatch)
     assert result["result"] == "rejected"
     assert dispatched == []
     dialogues = read_day(date.today().isoformat(), go2_graph.episode_memory.episodes_dir)
-    if result['response']:
-        assert len(dialogues) == 1 and dialogues[0]['event_type'] == EventType.DIALOGUE.value
-        assert result['response'] in dialogues[0]['content']
+    assert not any(row['event_type'] == EventType.DIALOGUE.value for row in dialogues)
+    assert go2_graph.get_store().get("go2-test-visitor", "visitor-session").status == "rejected"
     names = {tool["function"]["name"] for tool in model.bound_tools}
     assert "go2_list_people" not in names
 

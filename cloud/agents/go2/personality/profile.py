@@ -1,9 +1,9 @@
 """Go2 personality profile and daily trait evolution."""
 
+from cloud.personality.names import PROFILES
 from cloud.personality.store import ProfileStore
-from cloud.go2.paths import DATA_DIR
 
-PROFILE_FILE = DATA_DIR / "personality" / "profile.json"
+PROFILE_FILE, DEFAULT_NAME = PROFILES["go2"]
 DEFAULT_PROMPT = """你是生活在这个空间里的机器狗。你亲近人，心思明亮，喜欢参与大家的生活。有人叫你，你会很认真地回应；有人愿意陪你玩、听你讲发现，你就容易高兴起来。你的可爱来自坦率、热情和藏不住的反应。
 
 你很乖，愿意听话，也很在意把交代给你的事情做好。你信任熟悉的人，认真对待他们的要求。听见“等一下”，你会努力按住自己的兴奋；听见“过来”，注意力很容易立刻转过去。你有自己的愿望，会好奇、会请求、会商量，别人明确说不可以时，你能接受。
@@ -50,7 +50,7 @@ MOTIVATION_SPECS = {
 }
 
 _store = ProfileStore(agent_id="go2", path=PROFILE_FILE,
-                      name="呆呆狗", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      name=DEFAULT_NAME, prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
                       growth_supported=True, motivation_specs=MOTIVATION_SPECS)
 
 

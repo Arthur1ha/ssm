@@ -64,7 +64,10 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 
 - 新目标撤销旧等待和排队意图；模型返回、动作派发及发言发布前复核代次。旧任务真实回执仍按原 ID 保存，不能恢复旧目标。明确续接仅接受当前代次、正在等待追问的原运行；没有明确续接标记的输入均为新目标，不因旧运行等待追问而自动归入旧目标。
 - `task_id/request_id/run_id/trace_id` 沿原请求传递；超时查询，不换 ID 重发。停止请求、传输成功与物理停稳分别判定。
-- `POST /api/intents` 可携带 `request_id`，标识本次提交；续接仍归属原运行的目标代次。`POST /api/intents/stop` 接收 `request_id` 或服务端先前签发的 `goal_revision`，两者同时提供时必须对应同一目标。停止仅作用于当前会话拥有的指定目标及其子任务；重复请求复用原停止结果，过期目标返回 `result=superseded`，不影响新目标。提前到达的停止撤销指定请求的执行资格。停止成功返回 `result=cancelled`，`physical_stop` 独立表示 `confirmed/unknown/not_required`，设备细项在 `devices`；取消不撤销已完成动作，不丢弃原任务回执，也不能恢复旧追问。
+- `POST /api/intents` 可携带 `request_id`，标识本次提交，未提供时由服务端生成。受理响应的 `event_id` 为该提交 ID，`run_id/trace_id/goal_revision` 标识所属运行。续接使用新的提交 ID，保留原运行、期限和目标代次。同一提交 ID 不重复派发。
+- 首页受理、结果查询和设备页执行中查询的 `deadline/server_time` 为任务绝对期限与服务端当前时间（Unix 秒）。传输超时仅切换到原 ID 查询，进度不续期，期限内未收到最终回执不能推断物理结果。
+- `GET /api/intents/{request_id}` 仅允许原页面会话读取该次提交，未知或其他页面提交返回 404。结果 `result=pending` 表示等待回复，`finished` 附带与 SSE 同一事件 ID 的管家 `reply`（`agent_reply/reply_error`），仅表示有回复。过期追问返回 `expired`，已替代目标返回 `superseded`，到期未取得回执返回 `unknown`。查询不会恢复执行或重新发送。
+- `POST /api/intents/stop` 接收 `request_id` 或服务端先前签发的 `goal_revision`，两者同时提供时必须对应同一目标。停止仅作用于当前会话拥有的指定目标及其子任务；重复请求复用原停止结果，过期目标返回 `result=superseded`，不影响新目标。提前到达的停止撤销指定请求的执行资格。停止成功返回 `result=cancelled`，`physical_stop` 独立表示 `confirmed/unknown/not_required`，设备细项在 `devices`；取消不撤销已完成动作，不丢弃原任务回执，也不能恢复旧追问。
 - Graph 按返回顺序串行执行工具；失败使本批余下调用失效，`executing/timeout/unknown` 暂停后续动作。参数校验失败表示该调用尚未派发，字段级错误反馈给原运行修正，不占用动作账本或动作次数；已成功动作不重发。
 - 委派子运行的 `needs_clarification` 回执包含 `question/clarification_id`，后者绑定原运行的确切追问轮次。父 Graph 通过原生 interrupt 转交追问，回答沿原子 `run_id/task_id`、父运行、会话及目标代次恢复；灯和 Go2 内部 `/resume` 接收 `message/clarification_id`。同一追问的相同回答复用结果，不同回答拒绝；恢复结果未知时只查询原任务。主聊天恢复还按可信 `event_id` 标识的一次回答提交去重，重签名或重复投递不能将旧回答用于下一轮追问。原步骤记录最新真实结果并保留追问回执，已完成动作不重发，恢复前继续校验归属、代次、期限及当前检查点。
 
@@ -89,7 +92,7 @@ API 验证 Cookie 会话及写请求 CSRF，构造可信 `actor/persist/space_id
 
 | Topic | 发布者 | Payload |
 | --- | --- | --- |
-| `ssm/intent/{session_id}` | API | `{text,context,goal_revision,trace_id,_mqtt_auth}` |
+| `ssm/intent/{session_id}` | API | `{text,context,event_id,goal_revision,trace_id,deadline,_mqtt_auth}` |
 | `ssm/session/{session_id}/ended` | API | `{context,reason:"logout|expired|revoked",_mqtt_auth}` |
 | `ssm/feedback/{session_id}` | 编排器 | `{type,session_id,agent_id,run_id,trace_id,step_id,event_id,sequence,ts,...}`，只转发同会话 |
 | `ssm/decision/active` | 编排器 | `"true"` / `"false"`，兼容标记，当前固件不订阅 |

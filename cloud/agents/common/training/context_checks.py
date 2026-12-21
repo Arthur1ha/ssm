@@ -299,3 +299,45 @@ async def test_new_session_selects_saved_reference_without_reconstructing_parame
         assert [edges[step["transition_ids"][0]]["action"]
                 for step in prepared["steps"]] == ["StandUp", "Hello"]
     assert store.list_records(card["unit_id"], space_id="main") == [saved]
+
+
+@pytest.mark.parametrize("agent_id", ["cloud_orchestrator", "esp32_desk_led", "go2"])
+@pytest.mark.parametrize("can_propose", [True, False])
+async def test_catalog_query_discloses_only_authorized_proposal_schema(
+        monkeypatch, tmp_path, agent_id, can_propose):
+    from cloud.agents.common.checkpoint import FileCheckpointSaver
+    from cloud.agents.common.effects import FileEffectLedger
+    from cloud.agents.common.training.context import DECISION_GUIDANCE
+    from cloud.agents.common.training.tools import SCHEMAS
+
+    monkeypatch.setenv("SSM_USER_GOALS_DIR", str(tmp_path / "goals"))
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *a, **k: None)
+    monkeypatch.setattr("cloud.agents.common.checkpoint.emit_agent_event", lambda *a, **k: None)
+    calls = []
+
+    class Model:
+        def bind_tools(self, tools, **kwargs):
+            self.names = {tool["function"]["name"] for tool in tools}
+            return self
+
+        async def ainvoke(self, messages):
+            calls.append((self.names, any(m.content == DECISION_GUIDANCE for m in messages)))
+            if len(calls) == 1:
+                return AIMessage(content="", tool_calls=[{"name": "list_training",
+                    "args": {"unit_id": "go2"}, "id": "catalog"}])
+            return AIMessage(content="还没有保存的教导。")
+
+    schemas = dict(SCHEMAS)
+    if not can_propose:
+        del schemas["propose_training"]
+    run = GraphRun("disclose", "test", "帮我看看学过什么", time.time() + 30, agent_id=agent_id)
+    await run_role_graph(run, model=Model(), tool_schemas=schemas,
+        build_messages=lambda current: [HumanMessage(content=current.goal)],
+        execute=lambda *args: {"result": "ok", "result_kind": "query", "records": []},
+        effectful=lambda name: name != "list_training",
+        checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
+        effect_ledger=FileEffectLedger(tmp_path / "effects"))
+    assert run.status == "ok"
+    first, second = calls
+    assert "list_training" in first[0] and "propose_training" not in first[0] and not first[1]
+    assert ("propose_training" in second[0]) == second[1] == can_propose

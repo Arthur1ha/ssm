@@ -1,6 +1,14 @@
 """Bounded dialogue in the existing LangGraph agent/session thread."""
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, trim_messages
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, trim_messages
+
+from cloud.agents.common.tool_results import SUCCESS
+
+
+def is_dialogue_reply(run):
+    """Runtime notices stay in the run and action ledger, outside role speech."""
+    return (run.status in SUCCESS and run.reply_source != "runtime"
+            and run.reply_ready and bool(run.response.strip()))
 
 
 def _recent_dialogue(messages, *, include_pending=False, limit=16):
@@ -74,14 +82,38 @@ def with_dialogue(messages, history, run_id):
 
 
 def dialogue_turn(run):
-    answer = run.response or run.decision_draft
-    if not answer:
+    if not is_dialogue_reply(run):
         return []
     text = run.goal
     if run.supplement:
         text += "\n用户补充：" + run.supplement
     return [HumanMessage(content=text, id=f"{run.run_id}:user"),
-            AIMessage(content=answer, id=f"{run.run_id}:assistant")]
+            AIMessage(content=run.response, id=f"{run.run_id}:assistant")]
+
+
+def completed_dialogue(history, run):
+    """Commit a complete exchange or discard just this run's pending questions."""
+    prefix = run.run_id + ":"
+    current = [m for m in history if (m.id or "").startswith(prefix)]
+    if not current:
+        return trim_dialogue([*history, *dialogue_turn(run)])
+    if not is_dialogue_reply(run):
+        return trim_dialogue([m for m in history if not (m.id or "").startswith(prefix)])
+    return trim_dialogue([*history, AIMessage(content=run.response, id=prefix + "assistant")])
+
+
+def new_run_messages(saver, config, values, run_id):
+    """A fresh goal cannot inherit an interrupted or failed previous exchange."""
+    if "messages" not in values:
+        return legacy_dialogue(saver, config, run_id)
+    previous = values.get("run") or {}
+    if previous.get("run_id") and (previous.get("status") not in SUCCESS
+                                   or previous.get("reply_source") == "runtime"
+                                   or not previous.get("reply_ready", True)):
+        prefix = previous["run_id"] + ":"
+        return [RemoveMessage(id=m.id) for m in values["messages"]
+                if (m.id or "").startswith(prefix)]
+    return []
 
 
 def legacy_dialogue(saver, config, current_run_id):
@@ -96,7 +128,9 @@ def legacy_dialogue(saver, config, current_run_id):
                 or not data.get("reply_ready", True)):
             continue
         seen.add(data["run_id"])
-        answer = data.get("response") or data.get("decision_draft")
+        if data.get("status") not in SUCCESS or data.get("reply_source") == "runtime":
+            continue
+        answer = data.get("response")
         if not data.get("goal") or not answer:
             continue
         text = data["goal"]

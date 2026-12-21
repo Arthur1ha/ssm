@@ -87,61 +87,53 @@ const commandBus = {
       return data;
     } catch (error) {
       if (options.signal?.aborted) return {result:'cancelled'};
-      if (go2Run && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
+      if (go2Run && (error.name === 'AbortError' || error.name === 'TypeError' || [502,503,504].includes(error.status))) {
         return this.waitForGo2Task(taskId, error.name === 'AbortError' ? 90000 : 15000,options.signal);
       }
-      if (deviceChat && (error.name === 'AbortError' || error.status === 502 || error.status === 503)) {
+      if (deviceChat && (error.name === 'AbortError' || error.name === 'TypeError' || [502,503,504].includes(error.status))) {
         return this.waitForLampRun(unitId, lampRunId,90000,options.signal);
       }
       return { result: error.name === 'AbortError' ? 'timeout' : 'error', error: error.message };
     } finally { clearTimeout(timer);options.signal?.removeEventListener('abort',abort); }
   },
 
-  async waitForGo2Task(taskId, timeoutMs = 90000, signal) {
+  waitForGo2Task(taskId, timeoutMs = 90000, signal) {
+    return this._waitForRun(`/api/commands/go2/tasks/${encodeURIComponent(taskId)}`,
+      {task_id:taskId}, timeoutMs, signal);
+  },
+
+  waitForLampRun(unitId, runId, timeoutMs = 90000, signal) {
+    return this._waitForRun(`/api/commands/${encodeURIComponent(unitId)}/runs/${encodeURIComponent(runId)}`,
+      {run_id:runId}, timeoutMs, signal);
+  },
+
+  async _waitForRun(path, identity, timeoutMs, signal) {
     let deadline = Date.now() + timeoutMs;
+    let bound = false;
     while (Date.now() < deadline) {
-      if (signal?.aborted) return {result:'cancelled',task_id:taskId};
+      if (signal?.aborted) return {result:'cancelled',...identity};
       const controller = new AbortController();
-      const abort=()=>controller.abort();
+      const abort = () => controller.abort();
       signal?.addEventListener('abort',abort,{once:true});
-      const timer = setTimeout(() => controller.abort(), Math.min(10000, deadline - Date.now()));
+      const timer = setTimeout(abort,Math.min(10000, deadline-Date.now()));
       try {
-        const result = await apiClient.request(`/api/commands/go2/tasks/${encodeURIComponent(taskId)}`, {
-          signal: controller.signal,
-        });
+        const result = await apiClient.request(path,{signal:controller.signal});
         if (result?.result !== 'executing') return result;
-        // The same task can outlive the HTTP window, especially object search.
-        // Follow its absolute server deadline plus result/stop collection time.
-        if (Number.isFinite(result.deadline)) deadline = result.deadline * 1000 + 10000;
-      } catch (error) {
-        if (signal?.aborted) return {result:'cancelled',task_id:taskId};
-        if (error.status === 403 || error.status === 401) {
-          return { result: 'error', task_id: taskId, error: error.message };
+        if (!bound && Number.isFinite(result.deadline)) {
+          const now = Number.isFinite(result.server_time) ? result.server_time : Date.now()/1000;
+          deadline=Date.now()+Math.max(0,(result.deadline-now)*1000)+10000;
+          bound=true;
         }
+      } catch (error) {
+        if (signal?.aborted) return {result:'cancelled',...identity};
+        if ([401, 403].includes(error.status)) return { result: 'error', ...identity, error: error.message };
       } finally {
-        clearTimeout(timer);signal?.removeEventListener('abort',abort);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',abort);
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
-    return { result: 'executing', task_id: taskId };
-  },
-
-  async waitForLampRun(unitId, runId, timeoutMs = 90000, signal) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) return {result:'cancelled',run_id:runId};
-      try {
-        const result = await apiClient.request(
-          `/api/commands/${encodeURIComponent(unitId)}/runs/${encodeURIComponent(runId)}`,{signal},
-        );
-        if (result?.result !== 'executing') return result;
-      } catch (error) {
-        if (signal?.aborted) return {result:'cancelled',run_id:runId};
-        if ([401, 403].includes(error.status)) return { result: 'error', run_id: runId, error: error.message };
-      }
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-    return { result: 'executing', run_id: runId, reply: '任务仍在处理，可按原任务继续查询。' };
+    return {result:'unknown',...identity,error:'reply_unconfirmed'};
   },
 
   async waitForLampTask(unitId, taskId, timeoutMs = 25000, signal, onReceipt) {
@@ -201,6 +193,7 @@ const commandBus = {
     if (result?.result === 'timeout') return '等待完成反馈超时，结果尚未确认';
     if (result?.result === 'unknown' && result.error === 'receipt_unavailable'
         && result.execution_active === false) return '设备已不再执行这条任务，但历史结果无法确认；不会自动重发';
+    if (result?.error === 'reply_unconfirmed') return '暂未取得任务最终回复，未重新发送。';
     if (result?.result === 'unknown') return '设备动作结果未知；不会自动重发';
     if (result?.result === 'partial') return processUserText(result.reply || result.response) || '部分步骤未完成';
     if (result?.error || result?.message && ['error','blocked','rejected'].includes(result.result)) {

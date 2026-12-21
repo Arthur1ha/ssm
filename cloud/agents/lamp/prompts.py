@@ -10,7 +10,7 @@ from cloud.agents.lamp.personality.profile import get_profile
 from cloud.agents.common.agent_context import build_agent_context
 from cloud.personality.names import agent_names
 from cloud.agents.common.messages import role_messages
-from cloud.agents.common.training.context import DECISION_GUIDANCE, decision_context
+from cloud.agents.common.training.context import TRAINING_OVERVIEW, decision_context
 from cloud.space.context import get_space_context, _summarize
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
 
@@ -74,7 +74,7 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
              for game in game_catalog((space.get("activity") or {}).get("activity_id"),
                                         unit_id, peer["unit_id"])] if include_social else []
     profile = get_profile()
-    instructions = (planning_prompt(include_social=include_social) + "\n" + DECISION_GUIDANCE
+    instructions = (planning_prompt(include_social=include_social) + "\n" + TRAINING_OVERVIEW
                     + "\n当前目标允许可选做法时，参考长期关注方向权衡照明舒适、氛围表达和同伴协作；"
                     "自主分享和打扰偏好只影响非必要主动交流，不额外追加灯光动作。"
                     + "\n" + persona_reply_prompt(run, profile))

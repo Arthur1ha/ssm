@@ -187,7 +187,7 @@ function App({ session, logout, refreshSession }) {
       for (let index = prev.length - 1; index >= 0; index--) {
         if (prev[index].requestId === requestId) { position = index + 1; break; }
       }
-      return [...prev.slice(0, position),
+      return [...prev.slice(0, position).filter(entry => entry.eventId !== `waiting:${requestId}`),
         { type: 'ai', agent: 'cloud_orchestrator', requestId, text, final: true, eventId, emotion },
         ...prev.slice(position)];
     });
@@ -278,7 +278,10 @@ function App({ session, logout, refreshSession }) {
           event.agent_id || 'cloud_orchestrator',
           event.stage === 'narrated' ? '' : event.text || '', event.event_id, event);
       },
-      onStatus: msg => setActivityLog(prev => insertBeforeRequestEnd(prev,requestId,
+      onUnconfirmed: msg => setActivityLog(prev => insertBeforeRequestEnd(prev,requestId,
+        {type:'system',requestId,text:msg,eventId:`waiting:${requestId}`})),
+      onStatus: msg => setActivityLog(prev => insertBeforeRequestEnd(prev.filter(
+        entry=>entry.eventId!==`waiting:${requestId}`),requestId,
         {type:'system',requestId,text:msg,eventId:`status:${requestId}`})),
       onTraceId: (traceId, eventId) => {
         traceRequests.current.set(traceId, requestId);

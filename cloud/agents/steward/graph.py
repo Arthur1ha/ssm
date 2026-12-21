@@ -164,9 +164,10 @@ async def _run_intent_loop(context: dict, *, llm, resume: bool,
         return {"run_id": run_id, "result": "unknown", "response": "", "steps": []}
     # Reserve the child search budget plus planning/reply time before selecting
     # tools. An explicit user/session deadline remains the hard upper bound.
-    from cloud.agents.go2.workflows.search import SEARCH_SERVER_TIMEOUT_S
-    budget = SEARCH_SERVER_TIMEOUT_S + 30
-    deadline = min(float(context.get("expires_at") or time.time() + budget), time.time() + budget)
+    from cloud.agents.steward.state import intent_deadline
+    deadline = intent_deadline(context.get("expires_at"))
+    if context.get("deadline"):
+        deadline = min(deadline, context["deadline"])
     if resume:
         run = previous
         run.attempt += 1
@@ -256,7 +257,7 @@ async def _run_intent_loop(context: dict, *, llm, resume: bool,
         run_id=run_id, trace_id=run.trace_id or run_id, status=run.status,
         text=run.response, emotion=run.emotion, reply_source=run.reply_source,
         goal_revision=run.goal_revision,
-        event_id=stable_reply_event_id(run),
+        event_id=stable_reply_event_id(run), submission_id=context.get("event_id"),
         reply_kind="clarification" if run.status == "needs_clarification" else "final")
     transport.do_publish_ui_event(session_id, "run_stage", run_id=run_id,
         trace_id=run.trace_id or run_id, status=run.status, stage=stage,

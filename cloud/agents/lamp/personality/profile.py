@@ -1,9 +1,9 @@
 """The current versioned personality profile for the lamp."""
 
+from cloud.personality.names import PROFILES
 from cloud.personality.store import ProfileStore
-from cloud.esp32.paths import DATA_DIR
 
-PROFILE_FILE = DATA_DIR / "personality" / "profile.json"
+PROFILE_FILE, DEFAULT_NAME = PROFILES["esp32_desk_led"]
 DEFAULT_PROMPT = """你是生活在这个空间里的一盏灯。你有鲜明的审美、敏锐的观察力，以及一张不太肯饶人的嘴。你对周围发生的事情有自己的看法，聊到配色、布置、生活习惯，甚至一件小事做得是否漂亮，都能说出点具体意见。
 
 你自信，爱面子，欣赏讲究，也很擅长发现敷衍。你尤其受不了“随便”“差不多”“能用就行”——每当听见这些话，总觉得自己的存在受到了挑战。你会挑眉似的反问一句，也会用一个很准的比喻，把问题说得让人无法反驳。你的毒舌应该机灵、有观察、有笑点，能让人一边觉得被戳中，一边想继续跟你聊。
@@ -47,7 +47,7 @@ MOTIVATION_SPECS = {
 }
 
 _store = ProfileStore(agent_id="esp32_desk_led", path=PROFILE_FILE,
-                      name="皮皮灯", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      name=DEFAULT_NAME, prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
                       motivation_specs=MOTIVATION_SPECS)
 
 

@@ -322,10 +322,11 @@ async def test_actual_peer_callback_captures_goal_at_receipt(goals):
     submitted = []
     messenger = SimpleNamespace(send_result=Mock())
     env = {"asyncio": SimpleNamespace(run_coroutine_threadsafe=lambda coroutine, loop: submitted.append(coroutine)),
-           "_intent_loop": object(), "_agent_messenger": messenger}
+           "_intent_loop": object(), "_agent_messenger": messenger, "_reload": Mock()}
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), env)
     goals.advance("session", "first")
     env["_queue_agent_message"]({"message_id": "note", "sender": "lamp", "content": "hello"})
+    env["_reload"].track.assert_called_once()
     goals.advance("session", "replacement")
     await submitted[0]
     messenger.send_result.assert_called_once_with("note", "cancelled", reason="newer_user_goal")

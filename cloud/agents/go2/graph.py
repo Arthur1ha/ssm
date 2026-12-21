@@ -10,6 +10,7 @@ import asyncio
 from dataclasses import replace
 
 from cloud.agents.common.runner import GraphRun, run_role_graph, invoke_blocking
+from cloud.agents.common.conversation import is_dialogue_reply
 from cloud.agents.common.emotions import normalize_emotion
 from cloud.agents.common.models import async_model_clients
 from cloud.agents.go2.run_view import Go2RunView, stable_reply_event_id
@@ -607,7 +608,7 @@ async def _run_go2_loop_locked(session_id: str, message: str, *, context: Execut
             goal_revision=run.goal_revision,
             event_id=run.reply_event_id)
     if run.status != "needs_clarification":
-        if run.response and not context.session_id.startswith("peer_"):
+        if is_dialogue_reply(run) and not context.session_id.startswith("peer_"):
             dialogue = run.goal
             if supplemental:
                 dialogue += "\n用户补充：" + supplemental

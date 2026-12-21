@@ -68,6 +68,8 @@ def test_legacy_history_uses_final_ready_reply_and_keeps_chronological_order():
 
     saver = SimpleNamespace(list=lambda *_a, **_k: iter([
         checkpoint("current", "当前问题", response="当前回复"),
+        checkpoint("failed", "失败的目标", response="系统错误", reply_source="runtime"),
+        checkpoint("unfinished", "未完成", decision_draft="待校验"),
         checkpoint("second", "第二个问题", response="第二个回复"),
         checkpoint("second", "第二个问题", response="未定稿", reply_ready=False),
         checkpoint("first", "我喜欢紫色", response="记住了"),
@@ -169,3 +171,64 @@ async def test_go2_recovery_preserves_previous_dialogue(tmp_path, monkeypatch):
     head = saver.get_tuple({"configurable": {"thread_id": thread_id_for("go2", "session")}})
     assert [message.content for message in head.checkpoint["channel_values"]["messages"]] == [
         "我喜欢紫色", "知道了，你喜欢紫色。"]
+
+
+@pytest.mark.parametrize("agent_id", ["esp32_desk_led", "go2", "cloud_orchestrator"])
+async def test_runtime_notice_keeps_run_but_does_not_become_dialogue(agent_id, tmp_path, monkeypatch):
+    from cloud.agents.common.conversation import is_dialogue_reply
+    from cloud.agents.common.replies import finalize_reply
+
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
+    saver = FileCheckpointSaver(tmp_path / "checkpoints")
+    ledger = FileEffectLedger(tmp_path / "effects")
+    model = Model()
+
+    class Empty(Model):
+        async def ainvoke(self, messages):
+            return AIMessage(content="   ")
+
+    async def invoke(identifier, text, client):
+        run = GraphRun(identifier, "session", text, time.time() + 30, agent_id=agent_id)
+        return await run_role_graph(run, model=client, tool_schemas={},
+            build_messages=lambda value: [HumanMessage(content=value.goal)],
+            execute=lambda *_: pytest.fail("unexpected action"),
+            finalize=lambda value: finalize_reply(value, model=client, instructions=""),
+            checkpointer=saver, effect_ledger=ledger)
+
+    first = await invoke("one", "我喜欢紫色", model)
+    assert is_dialogue_reply(first)
+    failed = await invoke("two", "故障期间的问题", Empty())
+    assert failed.status == "error" and failed.response and not is_dialogue_reply(failed)
+    config = {"configurable": {"thread_id": thread_id_for(agent_id, "session")}}
+    values = saver.get_tuple(config).checkpoint["channel_values"]
+    assert values["run"]["response"] == failed.response
+    assert [m.content for m in values["messages"]] == [first.goal, first.response]
+    await invoke("three", "我喜欢什么？", model)
+    inputs = [m.content for m in model.inputs[-1]]
+    assert first.goal in inputs and failed.response not in inputs and failed.goal not in inputs
+
+
+def test_failed_resume_discards_only_its_own_pending_turn():
+    from cloud.agents.common.conversation import completed_dialogue
+    history = [HumanMessage(content="之前的问题", id="ok:user"),
+               AIMessage(content="正常回答", id="ok:assistant"),
+               HumanMessage(content="开始任务", id="active:user"),
+               AIMessage(content="去哪？", id="active:clarification:question:1"),
+               HumanMessage(content="客厅", id="active:clarification:answer:1")]
+    run = GraphRun("active", "session", "开始任务", time.time() + 10,
+                   status="ok", response="回复失败", reply_source="runtime")
+    assert completed_dialogue(history, run) == history[:2]
+    run.response, run.reply_source = "已收到执行回执", "tool_receipt"
+    assert [m.content for m in completed_dialogue(history, run)] == [
+        *(m.content for m in history), run.response]
+
+
+def test_new_goal_removes_only_prior_failed_or_interrupted_exchange():
+    from cloud.agents.common.conversation import new_run_messages
+    from langgraph.graph.message import add_messages
+    old = [HumanMessage(content="之前的问题", id="ok:user"),
+           AIMessage(content="正常回答", id="ok:assistant")]
+    messages = [*old, HumanMessage(content="失败的问题", id="failed:user"),
+                AIMessage(content="系统提示", id="failed:assistant")]
+    values = {"messages": messages, "run": {"run_id": "failed", "status": "error"}}
+    assert add_messages(messages, new_run_messages(None, {}, values, "new")) == old

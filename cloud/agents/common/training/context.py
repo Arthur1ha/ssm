@@ -6,6 +6,13 @@ from cloud.agents.common.training.catalog import catalog_for
 
 logger = logging.getLogger(__name__)
 
+TRAINING_OVERVIEW = (
+    "创建或修改教导、自动响应或任务编排先用 list_training 查询目标设备，"
+    "查询成功后可按本次工具权限获取完整草案格式。草案只供确认，不能代替保存或执行。"
+    "按情境选用已有行为时核对确切版本及执行资格，必要时查询完整定义；"
+    "用 apply_training 执行，临时覆盖不改长期记录。配置与历史都不能证明当前状态。"
+)
+
 TEACHING_GUIDANCE = (
     "教导是创建或修改任务编排与多动作行为的入口。training 和默认 list_training 只提供分页索引。"
     "面向用户将原生动作和技能统称为动作，将待确认组合草案称为编排建议，事件启动绑定称为自动响应设置；技术字段及能力许可保持原义。"

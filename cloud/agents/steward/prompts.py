@@ -11,8 +11,8 @@ from cloud.agents.steward.personality.profile import get_profile
 from cloud.agents.steward.personality.behavior import clarification_guidance, current_persona
 from cloud.agents.steward.tools.state import steward_space_context as get_space_context
 from cloud.orchestrator import tools as transport
-from cloud.personality.names import agent_names
-from cloud.agents.common.training.context import TEACHING_GUIDANCE
+from cloud.personality.names import display_name
+from cloud.agents.common.training.context import TRAINING_OVERVIEW
 
 
 def reply_prompt(run: Run, profile: dict) -> str:
@@ -41,8 +41,11 @@ def build_messages(current: Run, supplemental: str = "", *, execution_context=No
                      profile_revision=profile["revision"],
                      content_hash=hashlib.sha256(profile["prompt"].encode()).hexdigest(),
                      prompt_trimmed=False)
-    data = {"agent_names_by_id": agent_names(),
-            "space": get_space_context(state=transport._state, registry=transport._registry)}
+    space = get_space_context(state=transport._state, registry=transport._registry)
+    names = {peer["unit_id"]: display_name(peer["unit_id"], peer.get("name") or peer["unit_id"])
+             for peer in space.get("peers", []) if peer.get("unit_id") and peer["unit_id"] != profile["agent_id"]}
+    names[profile["agent_id"]] = profile["name"]
+    data = {"agent_names_by_id": names, "space": space}
     current.decision_space = deepcopy(data["space"])
     data["agent_context"] = build_agent_context("steward", profile=profile,
         query=current.goal, execution_context=execution_context, space=data["space"])
@@ -55,5 +58,5 @@ def build_messages(current: Run, supplemental: str = "", *, execution_context=No
         "用户目标允许多种处理方式时，参考长期关注方向权衡需求梳理、关照与设备协调；"
         "分享和打扰偏好只影响非必要的主动建议，不省略必要问题和实际结果。"
     )
-    return role_messages(prompt + "\n" + TEACHING_GUIDANCE + "\n" + reply_prompt(current, profile), current.goal,
+    return role_messages(prompt + "\n" + TRAINING_OVERVIEW + "\n" + reply_prompt(current, profile), current.goal,
                          context=data, supplement=supplemental)

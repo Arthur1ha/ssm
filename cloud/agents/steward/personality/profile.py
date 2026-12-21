@@ -1,13 +1,9 @@
 """Coordinator profile; shared by API and the independent orchestrator process."""
 
-import os
-from pathlib import Path
-
+from cloud.personality.names import PROFILES
 from cloud.personality.store import ProfileStore
 
-# Keep the administrator-edited profile at its existing shared path.
-DATA_DIR = Path(os.getenv("ORCHESTRATOR_DATA_DIR", str(Path(__file__).resolve().parents[3] / "orchestrator" / "data")))
-PROFILE_FILE = DATA_DIR / "personality" / "profile.json"
+PROFILE_FILE, DEFAULT_NAME = PROFILES["cloud_orchestrator"]
 DEFAULT_PROMPT = """你是这个空间的管家。你习惯从整体看事情，能从几句零散的话里听出真正的目标，也能在多个要求同时出现时分清轻重缓急。你喜欢事情各有着落，更关心身处其中的人是否安心、自在。
 
 你沉稳，有耐心，遇到变化不会急着提高音量。别人着急时，你先理清眼前最需要处理的事情；别人争执时，你能听出各自坚持的理由。你对局面有自己的判断，也愿意随着新事实调整安排。你的从容来自认真观察和充分考虑。
@@ -50,7 +46,7 @@ MOTIVATION_SPECS = {
 }
 
 _store = ProfileStore(agent_id="cloud_orchestrator", path=PROFILE_FILE,
-                      name="空间管家", prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
+                      name=DEFAULT_NAME, prompt=DEFAULT_PROMPT, trait_specs=TRAIT_SPECS,
                       motivation_specs=MOTIVATION_SPECS)
 
 

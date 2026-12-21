@@ -8,13 +8,22 @@ import queue
 import time
 import logging
 import threading
+import sys
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from cloud.orchestrator.reload import WorkerReload, watch_sources
+
+_reload = WorkerReload()
+if "--reload" in sys.argv:
+    threading.Thread(target=watch_sources,
+                     args=(Path(__file__).resolve().parents[1], _reload.changed),
+                     name="ssm-source-watch", daemon=True).start()
+
 from cloud.observability import configure_logging, emit_agent_event
 
 configure_logging("orchestrator")
 logger = logging.getLogger("orchestrator.main")
 
-from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
@@ -84,6 +93,8 @@ async def _run_intent(session_id: str, intent_context: dict) -> None:
             trace_id = intent_context.get("trace_id") or run_id
             logger.warning("[Main] intent rejected session=%s reason=%s", session_id, reason)
             agent_tools.do_publish_ui_event(session_id, "reply_error", run_id=run_id,
+                                            submission_id=intent_context.get("event_id"),
+                                            goal_revision=intent_context.get("goal_revision", 0),
                                             trace_id=trace_id, status="rejected", text=message)
         logger.info("[Main] ── 逐步任务完成 session=%s ──", session_id)
     except asyncio.CancelledError:
@@ -93,6 +104,8 @@ async def _run_intent(session_id: str, intent_context: dict) -> None:
         run_id = intent_context.get("resume_run_id") or intent_context.get("event_id") or ""
         trace_id = intent_context.get("trace_id") or run_id
         agent_tools.do_publish_ui_event(session_id, "reply_error", run_id=run_id,
+                                        submission_id=intent_context.get("event_id"),
+                                        goal_revision=intent_context.get("goal_revision", 0),
                                         trace_id=trace_id, status="error",
                                         text="任务处理异常，请查看任务状态。")
 
@@ -152,7 +165,7 @@ def _queue_agent_message(message: dict) -> None:
     """Capture cancellation provenance at receipt, before async scheduling."""
     from cloud.space.user_goals import get_goal_registry
     queued = {**message, "goal_revision": get_goal_registry().current()["revision"]}
-    asyncio.run_coroutine_threadsafe(_handle_agent_message(queued), _intent_loop)
+    _reload.track(asyncio.run_coroutine_threadsafe(_handle_agent_message(queued), _intent_loop))
 
 
 def _publish_peer_result(client, request_id: str, result: dict) -> None:
@@ -321,7 +334,7 @@ def on_message(client, userdata, msg):
         elif not pending:
             logger.info("[Peer] request=%s accepted from=%s origin=%s",
                         request_id, trusted["initiator_unit_id"], trusted["origin_kind"])
-            _peer_worker.submit(_run_peer_request, client, trusted)
+            _reload.track(_peer_worker.submit(_run_peer_request, client, trusted))
         return
 
     # ssm/agents/{unit_id}/{msg_type}
@@ -468,6 +481,9 @@ def _cleanup_session(session_id: str):
     logger.info("[Session] cleaned session=%s", session_id)
 
 while True:
+    if _reload.ready(mqtt_client, event_queue):
+        logger.info("[Main] 编排器空闲，重新加载云端代码和配置")
+        raise SystemExit(75)
     if _connected and not _announced:
         _subscribe_and_announce(mqtt_client)
         _announced = True
@@ -490,9 +506,9 @@ while True:
         if trigger == "intent":
             session_id = event.get("session_id", "")
             logger.info("[Main] ── 逐步任务启动 session=%s ──", session_id)
-            asyncio.run_coroutine_threadsafe(
+            _reload.track(asyncio.run_coroutine_threadsafe(
                 _run_intent(session_id, build_intent_run_context(event["payload"])),
-                _intent_loop)
+                _intent_loop))
             continue
 
         if trigger == "session_ended":

@@ -180,7 +180,7 @@ async def test_question_interrupt_reopens_without_repeating_completed_action(
     saver = FileCheckpointSaver(tmp_path / "checkpoints")
     ledger = FileEffectLedger(tmp_path / "effects")
     current = GraphRun("human-input", "session", "先调整，再去指定位置", time.time() + 60,
-                       agent_id=agent_id)
+                       agent_id=agent_id, origin_kind="user_delegated")
     executed = []
 
     async def execute(name, args, step_id):
@@ -190,7 +190,8 @@ async def test_question_interrupt_reopens_without_repeating_completed_action(
     model = Model([
         AIMessage(content="", tool_calls=[{
             "name": "adjust_device", "args": {"final": False}, "id": "physical-1"}]),
-        response("question", "接下来去哪里？"),
+        AIMessage(content="", tool_calls=[{
+            "name": "ask_user", "args": {"text": "接下来去哪里？"}, "id": "question-1"}]),
     ])
     common = dict(tool_schemas={"adjust_device": adjust_device}, execute=execute,
                   build_messages=lambda run: [HumanMessage(content=run.supplement or run.goal)])
@@ -199,7 +200,7 @@ async def test_question_interrupt_reopens_without_repeating_completed_action(
     assert paused.status == "needs_clarification"
     assert paused.question == "接下来去哪里？"
     assert len(paused.steps) == 1
-    assert {item["function"]["name"] for item in model.tools} == {"adjust_device"}
+    assert {item["function"]["name"] for item in model.tools} == {"adjust_device", "ask_user"}
 
     reopened = FileCheckpointSaver(saver.root)
     snapshot = reopened.get_tuple({"configurable": {
@@ -242,6 +243,7 @@ async def test_final_response_with_question_mark_does_not_pause(tmp_path, monkey
     '{"kind":"unknown","text":"去哪里？"}',
     '{"kind":"question","text":"   "}',
     '{"kind":"question","text":"去哪里？","tool":"adjust_device"}',
+    '{"kind":"question","text":"去哪？"',
     '{broken json',
 ])
 async def test_invalid_dialogue_response_cannot_pause_or_execute(content, tmp_path, monkeypatch):
@@ -259,7 +261,23 @@ async def test_invalid_dialogue_response_cannot_pause_or_execute(content, tmp_pa
     assert final.steps == []
 
 
-def test_real_chat_client_preserves_json_output_and_non_strict_tools():
+@pytest.mark.parametrize("extra", [True, False])
+async def test_invalid_or_mixed_ask_user_never_dispatches(extra, tmp_path, monkeypatch):
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
+    calls = [{"name": "ask_user", "args": {"text": "去哪？"} if extra else {"text": " "}, "id": "ask"}]
+    if extra:
+        calls.insert(0, {"name": "adjust_device", "args": {}, "id": "move"})
+    run = GraphRun("ask", "session", "移动", time.time() + 30,
+                   agent_id="go2", origin_kind="user_delegated")
+    await run_role_graph(run, model=Model([AIMessage(content="", tool_calls=calls)]),
+        tool_schemas={"adjust_device": adjust_device}, build_messages=lambda r: [HumanMessage(content=r.goal)],
+        execute=lambda *_: pytest.fail("mixed batch dispatched"),
+        checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
+        effect_ledger=FileEffectLedger(tmp_path / "effects"))
+    assert run.status == "error" and not run.steps and not run.question
+
+
+def test_real_chat_client_preserves_dialogue_envelopes_and_non_strict_tools():
     import httpx
     from langchain_openai import ChatOpenAI
 
@@ -290,8 +308,7 @@ def test_real_chat_client_preserves_json_output_and_non_strict_tools():
         model = ChatOpenAI(model="deepseek-v4-flash", api_key="test-only",
                            base_url="https://ark.invalid/v3",
                            http_client=client, max_retries=0)
-        bound = model.bind_tools([adjust_device], parallel_tool_calls=False).bind(
-            extra_body={"response_format": {"type": "json_object"}})
+        bound = model.bind_tools([adjust_device], parallel_tool_calls=False)
         tool_call = bound.invoke([HumanMessage(content="先调整再去那里")])
         question = bound.invoke([HumanMessage(content="调整完成，继续规划")])
         final = bound.invoke([HumanMessage(content="客厅")])
@@ -301,7 +318,7 @@ def test_real_chat_client_preserves_json_output_and_non_strict_tools():
     assert DialogueResponse.model_validate_json(final.content).kind == "final"
     assert len(requests) == 3
     for payload in requests:
-        assert payload["response_format"] == {"type": "json_object"}
+        assert "response_format" not in payload
         assert payload["parallel_tool_calls"] is False
         assert payload["tools"][0]["function"]["name"] == "adjust_device"
         assert payload["tools"][0]["function"].get("strict") is not True

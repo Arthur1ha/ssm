@@ -56,8 +56,7 @@ def do_publish_ui_event(session_id: str, event_type: str, *, run_id: str,
     from cloud.space.user_goals import get_goal_registry
     if event_type in {"agent_reply", "reply_error"} and not get_goal_registry().is_current(facts.get("goal_revision", 0)):
         return
-    if _mqtt is None:
-        return
+    submission_id = facts.pop("submission_id", None)
     payload = {"type": event_type, "agent_id": "cloud_orchestrator",
                "session_id": session_id, "source": "orchestrator",
                "run_id": run_id, "trace_id": trace_id, "status": status,
@@ -69,6 +68,15 @@ def do_publish_ui_event(session_id: str, event_type: str, *, run_id: str,
     if event_type == "agent_reply":
         from cloud.agents.common.emotions import normalize_emotion
         payload["emotion"] = normalize_emotion(payload.get("emotion"))
+    if submission_id and event_type in {"agent_reply", "reply_error"}:
+        from cloud.space.user_goals import get_goal_registry
+        try:
+            get_goal_registry().record_reply(session_id, submission_id, payload)
+        except OSError:
+            import logging
+            logging.getLogger(__name__).exception("Could not save intent reply receipt")
+    if _mqtt is None:
+        return
     _mqtt.publish(f"ssm/feedback/{session_id}", json.dumps(payload, ensure_ascii=False), qos=1)
 
 

@@ -675,16 +675,25 @@ async def create_intent(
         if graph_run.status != "needs_clarification":
             raise HTTPException(status_code=409, detail="run_not_resumable")
     session = await begin_user_goal(session, resume_run_id or event_id, resume_run=graph_run)
-    if req.request_id:
-        from cloud.space.user_goals import GoalSuperseded, get_goal_registry
-        try:
-            get_goal_registry().bind_request(session["session_id"], req.request_id, session["goal_revision"])
-        except GoalSuperseded as exc:
-            raise HTTPException(409, detail="user_goal_superseded") from exc
+    from cloud.space.user_goals import GoalSuperseded, get_goal_registry
+    from cloud.agents.steward.state import intent_deadline
+    deadline = min(graph_run.deadline, session["expires_at"]) if graph_run else intent_deadline(session["expires_at"])
+    if deadline <= time.time():
+        raise HTTPException(409, detail="run_expired")
+    intent = {"event_id": event_id, "trace_id": trace_id, "run_id": resume_run_id or event_id,
+              "deadline": deadline, "goal_revision": session["goal_revision"]}
+    try:
+        get_goal_registry().bind_request(session["session_id"], event_id, session["goal_revision"],
+                                         intent=intent)
+    except GoalSuperseded as exc:
+        raise HTTPException(409, detail="user_goal_superseded") from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail="intent_already_submitted") from exc
     from cloud.api.activity import user_intervention
     user_revision = await user_intervention(event_id)
     payload: dict[str, Any] = {
         "text": req.text,
+        "deadline": deadline,
         "context": _context(session),
         "event_id": event_id,
         "trace_id": trace_id,
@@ -704,9 +713,29 @@ async def create_intent(
                      origin_kind="user_delegated", input=req.text,
                      entry="/api/intents", event_id=event_id)
     _mqtt_publish_signed(f"ssm/intent/{session['session_id']}", payload)
-    return {"accepted": True, "event_id": event_id, "trace_id": trace_id,
-            "session_id": session["session_id"], "user_revision": user_revision,
-            "goal_revision": session["goal_revision"]}
+    return {**intent, "accepted": True, "server_time": time.time(),
+            "session_id": session["session_id"], "user_revision": user_revision}
+
+
+@router.get("/api/intents/{request_id}")
+def get_intent(request_id: str, response: Response, session: dict = Depends(require_session)):
+    """Read a single submission. Never resume a Graph or dispatch a second task."""
+    from cloud.space.user_goals import get_goal_registry
+    registry = get_goal_registry()
+    response.headers["Cache-Control"] = "no-store"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
+        raise HTTPException(400, detail="invalid request_id")
+    intent = registry.intent(session["session_id"], request_id)
+    if not intent:
+        raise HTTPException(404, detail="intent_not_found")
+    now = time.time()
+    if not registry.is_current(intent["goal_revision"]):
+        return {"result": "superseded", "event_id": request_id}
+    reply = intent.get("reply")
+    if reply and reply["status"] == "needs_clarification" and now >= intent["deadline"]:
+        return {"result": "expired", "event_id": request_id}
+    return {**intent, "server_time": now,
+            "result": "finished" if reply else "unknown" if now >= intent["deadline"] else "pending"}
 
 
 _stop_tasks: dict[tuple[str, int], asyncio.Task] = {}
@@ -1201,7 +1230,7 @@ async def get_lamp_chat_run(unit_id: str, run_id: str,
                 "question": None, "steps": run.steps, "goal_revision": run.goal_revision}
     if not run.reply_ready:
         return {"run_id": run.run_id, "trace_id": run.trace_id or run.run_id,
-                "result": "executing", "reply": "", "question": None,
+                "deadline": run.deadline, "server_time": time.time(), "result": "executing", "reply": "", "question": None,
                 "steps": run.steps, "goal_revision": run.goal_revision}
     event_id = run.reply_event_id or None
     if event_id is None:
@@ -1224,7 +1253,10 @@ async def get_go2_direct_command(request_id: str, session: dict[str, Any] = Depe
 async def get_go2_command_task(task_id: str, session: dict[str, Any] = Depends(require_session)):
     if len(task_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
         raise HTTPException(status_code=400, detail="invalid task_id")
-    return await _internal_request(f"/api/go2/tasks/{task_id}", "GET", session)
+    result = await _internal_request(f"/api/go2/tasks/{task_id}", "GET", session)
+    if isinstance(result, dict) and result.get("result") == "executing" and result.get("deadline"):
+        return {**result, "server_time": time.time()}
+    return result
 
 
 @router.post("/api/commands/go2/tasks/{task_id}/resume")

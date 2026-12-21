@@ -97,7 +97,7 @@ make orchestrator
 make pwa
 ```
 
-服务统一在 tmux 窗口前台运行，退出客户端后仍继续运行；在对应窗口按 Ctrl+C 正常停止。`make api` 监视 `cloud/` Python 和 `cloud/.env`；编排器配置修改后须单独重启。
+服务统一在 tmux 窗口前台运行，退出客户端后仍继续运行。在对应窗口按 Ctrl+C 正常停止。`make api` 和 `make orchestrator` 都监视 `cloud/` 下的 Python 文件及 `cloud/.env`。API 由 Uvicorn 重载，编排器等已接收的任务和同伴请求处理完再重启整个进程。两个服务的重载时间可能不同。首次从没有监视功能的旧版本升级时，需重新启动 `make orchestrator`。更新依赖后按安装步骤同步环境。
 
 API/PWA 仅监听 `127.0.0.1:8082/8081`。同源代理应将 `/api` 转发到 API、其余路径转发到 PWA；`/api/go2/video/frames` 须用 HTTP/1.1 转发 `Upgrade` 和 `Connection: upgrade`，保留原始 Host（含端口），才能使用视频 WebSocket；仓库不负责安装或生成 nginx 配置。现有 Cloudflare 部署使用 `cloudflared tunnel run ssm`，在独立 tmux 窗口运行 `make tunnel`。
 

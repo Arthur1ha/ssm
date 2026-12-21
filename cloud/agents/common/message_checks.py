@@ -32,7 +32,8 @@ def test_role_decisions_separate_instructions_request_and_live_facts(role, monke
                    "curiosity": 50, "extraversion": 50, "boldness": 50, "warmth": 50}}
     for module in (lamp, steward, robot):
         monkeypatch.setattr(module, "get_profile", lambda: profile)
-        monkeypatch.setattr(module, "agent_names", lambda: {"test": "测试角色"})
+        if module is not steward:
+            monkeypatch.setattr(module, "agent_names", lambda: {"test": "测试角色"})
     space = {"peers": [], "activity": None, "recent_discoveries": []}
     monkeypatch.setattr(lamp, "get_space_context", lambda *a, **k: space)
     monkeypatch.setattr(steward, "get_space_context", lambda *a, **k: space)

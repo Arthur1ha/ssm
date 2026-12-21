@@ -37,7 +37,8 @@ api:
 # ── Orchestrator ─────────────────────────────────────────────
 orchestrator:
 	@while true; do \
-		PYTHONPATH=$(SSM_DIR) uv run python -u cloud/orchestrator/main.py; \
+		PYTHONPATH=$(SSM_DIR) uv run python -u cloud/orchestrator/main.py --reload; \
+		if [ $$? -eq 75 ]; then continue; fi; \
 		echo "[`date '+%Y-%m-%d %H:%M:%S'`] Orchestrator 退出，3 秒后自动重启... (Ctrl+C 停止)"; \
 		sleep 3; \
 	done

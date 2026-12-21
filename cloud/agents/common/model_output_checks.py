@@ -114,6 +114,54 @@ async def test_truncated_response_is_diagnosed_without_dispatch_or_same_budget_r
                for event, fields in events)
 
 
+@pytest.mark.parametrize("role,agent", [("steward", "cloud_orchestrator"), ("lamp", "esp32_desk_led"), ("go2", "go2")])
+@pytest.mark.parametrize("reply", ["我是空间管家。", '{"kind":"final","text":"我是空间管家。"}', " " * 51])
+async def test_whitespace_retry_keeps_native_tools_without_forced_json(tmp_path, monkeypatch, reply, role, agent):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://model.test/v1")
+    monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *a, **k: None)
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        content = " " * 32 if len(requests) == 1 else reply
+        return httpx.Response(200, json={"id": "chat", "object": "chat.completion",
+            "created": 1, "model": body["model"], "choices": [{"index": 0,
+                "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
+
+    if role == "lamp":
+        from cloud.agents.lamp.tools.schemas import visible_schemas
+        tools = visible_schemas(lighting_only=False, user_delegated=True)
+    elif role == "go2":
+        from cloud.agents.go2.tools.declarations import tool_schemas
+        from cloud.space.execution import ExecutionContext
+        tools = tool_schemas(ExecutionContext("session", "visitor", False))
+    else:
+        tools = STEWARD_TOOL_SCHEMAS
+    current = GraphRun("chat", "session", "你是谁", time.time() + 30,
+                       agent_id=agent, origin_kind="user_delegated")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        model = models.get_text_model(role, model_class=lambda **kw:
+            models.ChatOpenAI(**kw, http_async_client=client))
+        await run_role_graph(current, model=model, tool_schemas=tools,
+            build_messages=lambda run: [HumanMessage(content=run.goal)],
+            execute=lambda *a: pytest.fail("unexpected action"),
+            checkpointer=FileCheckpointSaver(tmp_path / "checkpoints"),
+            effect_ledger=FileEffectLedger(tmp_path / "effects"))
+    first, retry = requests
+    assert "response_format" not in first
+    assert "response_format" not in retry
+    assert retry["tools"] == first["tools"] and retry["parallel_tool_calls"] is False
+    assert "ask_user" in {t["function"]["name"] for t in first["tools"]}
+    assert retry["messages"][:-1] == first["messages"]
+    assert not current.steps
+    if reply.strip():
+        assert current.status == "ok" and current.response == "我是空间管家。"
+    else:
+        assert current.status == "error"
+
+
 async def test_empty_retry_keeps_finish_reason_and_usage_without_private_reasoning(tmp_path, monkeypatch):
     events, inputs = [], []
     monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event",

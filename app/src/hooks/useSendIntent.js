@@ -17,20 +17,77 @@ function useSendIntent() {
   const finish = useCallback((request = activeRef.current) => {
     if (!request) return;
     clearTimeout(request.timeoutId);
+    request.closed=true;
+    request.lookup?.abort();
     if (request.traceId) {
       completedRef.current.set(request.traceId,request);
       while (completedRef.current.size > 20) completedRef.current.delete(completedRef.current.keys().next().value);
     }
     if (activeRef.current === request) {activeRef.current=null;setThinking(false);}
   },[]);
-  const resetTimeout = useCallback((request,milliseconds=150000) => {
-    if (!request || request.stopRequested || activeRef.current !== request) return;
+  const bindTrace = useCallback((request,receipt) => {
+    request.goalRevision=receipt.goal_revision;
+    if (Number.isFinite(receipt.deadline) && Number.isFinite(receipt.server_time)) {
+      if (!request.hasDeadline) {
+        request.until=Date.now()+Math.max(0,(receipt.deadline-receipt.server_time)*1000)+5000;
+        request.hasDeadline=true;
+      }
+    }
+    if (!receipt.trace_id || request.traceId) return;
+    request.traceId=receipt.trace_id;
+    if (request.superseded) {
+      completedRef.current.set(request.traceId,request);
+      while (completedRef.current.size > 20) completedRef.current.delete(completedRef.current.keys().next().value);
+    }
+    request.callbacks.onTraceId?.(request.traceId,receipt.event_id);
+    request.pendingEvents.splice(0).forEach(payload=>
+      apiClient.dispatchEvent(Object.assign(new Event('server-event'),{detail:payload})));
+  },[]);
+
+  // HTTP timeouts only switch transport. Never repeat a POST or extend the
+  // server's task deadline on progress. The short grace covers final delivery.
+  const recover = useCallback(async function recover(request, delay=0) {
+    const active=()=>request && activeRef.current===request && !request.stopRequested && !request.closed;
+    if (!active() || request.lookup) return;
     clearTimeout(request.timeoutId);
-    request.timeoutId=setTimeout(() => {
+    if (delay>0) {
+      request.timeoutId=setTimeout(()=>recover(request),Math.min(delay,Math.max(0,request.until-Date.now())));
+      return;
+    }
+    const lookup=request.lookup=new AbortController();
+    const timer=setTimeout(()=>lookup.abort(),8000);
+    try {
+      const receipt=await apiClient.request('/api/intents/'+encodeURIComponent(request.requestId),{signal:lookup.signal});
+      if (!active()) return;
+      if (receipt.result==='superseded' || receipt.result==='expired') {
+        finish(request);
+        request.callbacks.onStatus?.(receipt.result==='expired'?'追问已过期':'原任务已被替代');
+        return;
+      }
+      if (receipt.event_id===request.requestId && (!request.traceId || receipt.trace_id===request.traceId)) {
+        bindTrace(request,receipt);
+        if (active() && receipt.reply && receipt.reply.trace_id===request.traceId) {
+          apiClient.dispatchEvent(Object.assign(new Event('server-event'),{detail:{
+            ...receipt.reply,scope:'session',source:'orchestrator'}}));
+        }
+      }
+    } catch(error) {
+      if (active() && [401,403].includes(error.status)) {
+        finish(request);
+        request.callbacks.onStatus?.(apiErrorText(error,'无法读取原任务'));
+      }
+    } finally {
+      clearTimeout(timer);
+      request.lookup=null;
+    }
+    if (!active()) return;
+    if (Date.now()>=request.until) {
       finish(request);
-      request.callbacks.onStatus?.('操作超时，设备可能无响应');
-    },milliseconds);
-  },[finish]);
+      (request.callbacks.onUnconfirmed || request.callbacks.onStatus)?.(request.traceId?'已到任务期限，暂未取得最终回复。':'提交结果未确认，未重新发送。');
+      return;
+    }
+    recover(request,request.terminal || !request.traceId || apiClient.eventsConnected===false ? 3000 : 30000);
+  },[finish,bindTrace]);
 
   useEffect(() => {
     const onEvent = event => {
@@ -75,8 +132,12 @@ function useSendIntent() {
         const terminal=['finished','done','partial','failed','denied','question'].includes(payload.stage);
         if (terminal && !request.stopRequested && ['cloud_orchestrator','orchestrator'].includes(payload.agent_id)) {
           if (current && !awaiting) {pendingRunRef.current=null;setWaiting(false);setClarification(null);}
-          finish(request);
-        } else resetTimeout(request);
+          // Older servers only exposed the question through this stage.
+          // With a submission receipt, recover its original message and event ID.
+          if (awaiting && !request.hasDeadline) {finish(request); return;}
+          request.terminal=true;
+          recover(request,300);
+        }
         return;
       }
       if (payload.type === 'reply_error') {
@@ -85,13 +146,26 @@ function useSendIntent() {
         return;
       }
     };
+    const reconnect=()=>{
+      const request=activeRef.current;
+      if (request?.traceId) recover(request);
+    };
+    apiClient.addEventListener('events-open',reconnect);
+    apiClient.addEventListener('events-error',reconnect);
     apiClient.addEventListener('server-event',onEvent);
     return () => {
+      apiClient.removeEventListener('events-open',reconnect);
+      apiClient.removeEventListener('events-error',reconnect);
       apiClient.removeEventListener('server-event',onEvent);
+      if (activeRef.current) {
+        activeRef.current.closed=true;
+        activeRef.current.lookup?.abort();
+        activeRef.current.controller.abort();
+      }
       clearTimeout(activeRef.current?.timeoutId);
       completedRef.current.forEach(request=>clearTimeout(request.timeoutId));
     };
-  },[finish,resetTimeout]);
+  },[finish,recover]);
 
   const send=useCallback(async (text,callbacks={}) => {
     if (!text.trim() || stoppingRef.current) return;
@@ -112,7 +186,7 @@ function useSendIntent() {
     const request={callbacks,timeoutId:null,traceId:null,pendingEvents:[],
       requestId:`intent_${crypto.randomUUID().replaceAll('-','')}`,controller:new AbortController()};
     activeRef.current=request;latestRef.current=request;setThinking(true);
-    resetTimeout(request);
+    const submitTimer=setTimeout(()=>request.controller.abort(),15000);
     setWaiting(false);setClarification(null);
     const body={text:text.trim(),request_id:request.requestId};
     if (resumeRunId) body.resume_run_id=resumeRunId;
@@ -121,24 +195,20 @@ function useSendIntent() {
     if (callbacks.intentHint) body.intent_hint=callbacks.intentHint;
     try {
       const accepted=await apiClient.request('/api/intents',{method:'POST',body,signal:request.controller.signal});
-      request.goalRevision=accepted.goal_revision;
-      request.traceId=accepted.trace_id || null;
-      if (request.traceId) {
-        if (request.superseded) {
-          completedRef.current.set(request.traceId,request);
-          while (completedRef.current.size > 20) completedRef.current.delete(completedRef.current.keys().next().value);
-        }
-        callbacks.onTraceId?.(request.traceId,accepted.event_id);
-        const buffered=request.pendingEvents.splice(0);
-        buffered.forEach(payload=>apiClient.dispatchEvent(Object.assign(new Event('server-event'),{detail:payload})));
-      }
+      request.until=Date.now()+30000;
+      bindTrace(request,accepted);
+      recover(request,30000);
     } catch(error) {
-      if (!request.stopRequested) {
+      if (request.stopRequested || request.closed) return;
+      if (!error.status || [502,504].includes(error.status)) {
+        request.until=Date.now()+30000;
+        recover(request);
+      } else {
         finish(request);
-        if (!request.superseded) callbacks.onStatus?.(apiErrorText(error,'命令没有送达，请稍后再试'));
+        callbacks.onStatus?.(apiErrorText(error,'命令没有送达，请稍后再试'));
       }
-    }
-  },[finish,resetTimeout]);
+    } finally { clearTimeout(submitTimer); }
+  },[finish,recover,bindTrace]);
   const stop=useCallback(async () => {
     const request=activeRef.current || (pendingRunRef.current ? latestRef.current : null);
     if (!request || stoppingRef.current) return;

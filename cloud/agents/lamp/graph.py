@@ -9,6 +9,7 @@ import uuid
 from dataclasses import replace
 
 from cloud.agents.common.runner import GraphRun, run_role_graph
+from cloud.agents.common.conversation import is_dialogue_reply
 from cloud.agents.common.emotions import normalize_emotion
 from cloud.agents.common.models import async_model_clients
 from cloud.agents.common.checkpoint import FileCheckpointSaver
@@ -427,7 +428,7 @@ def _run_lamp_loop_locked(agent, text: str, unit_id: str, context: ExecutionCont
     from cloud.space.user_goals import get_goal_registry
     if not get_goal_registry().is_current(run.goal_revision):
         run.status, run.response, run.question = "cancelled", "", ""
-    if (run.status != 'needs_clarification' and run.response
+    if (is_dialogue_reply(run)
             and context.origin_kind == 'user_delegated'
             and not context.session_id.startswith('peer_')):
         from cloud.agents.lamp.memory.episode import add_dialogue

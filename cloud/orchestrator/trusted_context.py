@@ -83,6 +83,10 @@ def parse_trusted_intent(
         if expires_at <= current_time or expires_at <= issued_at:
             raise TrustedContextError("session expired")
 
+    deadline = unsigned.get("deadline")
+    if deadline is not None and (type(deadline) not in (int, float)
+                                 or not issued_at < deadline <= (expires_at or float("inf"))):
+        raise TrustedContextError("invalid deadline")
     text = unsigned.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise TrustedContextError("missing intent text")
@@ -111,6 +115,7 @@ def parse_trusted_intent(
         "origin_kind": "user_delegated",
         "issued_at": float(issued_at),
         "expires_at": float(expires_at) if expires_at is not None else None,
+        **({"deadline": deadline} if deadline is not None else {}),
         "user_msg": text,
         "selection": unsigned.get("selection"),
         "requirements": [],

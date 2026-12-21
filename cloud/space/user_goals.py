@@ -54,7 +54,8 @@ class GoalRegistry:
         identity = sha256(f"{session_id}\0{request_id}".encode()).hexdigest()
         return self.directory / "requests" / (identity + ".json")
 
-    def bind_request(self, session_id: str, request_id: str, revision: int) -> None:
+    def bind_request(self, session_id: str, request_id: str, revision: int, *,
+                     intent: dict | None = None) -> None:
         """Bind a clarification request to its original server-owned target."""
         with locked_directory(self.directory):
             path = self.request_path(session_id, request_id)
@@ -64,7 +65,27 @@ class GoalRegistry:
             if prior.get("revision") not in (None, revision):
                 raise GoalSuperseded("request_already_superseded")
             self.check(revision)
-            write_record(path, {"schema_version": 1, "revision": revision})
+            if intent and prior.get("intent"):
+                raise ValueError("intent_already_submitted")
+            write_record(path, {**prior, "schema_version": 1, "revision": revision,
+                                **({"intent": intent} if intent else {})})
+
+    def intent(self, session_id: str, request_id: str) -> dict | None:
+        return (read_record(self.request_path(session_id, request_id)) or {}).get("intent")
+
+    def record_reply(self, session_id: str, request_id: str, event: dict) -> None:
+        """Attach only the public terminal event to this submission, including resumes."""
+        with locked_directory(self.directory):
+            path = self.request_path(session_id, request_id)
+            row = read_record(path) or {}
+            intent = row.get("intent")
+            if (not intent or "reply" in intent or not self.is_current(row["revision"])
+                    or any(intent[key] != event.get(key) for key in ("goal_revision", "trace_id", "run_id"))):
+                return
+            intent["reply"] = {key: event[key] for key in (
+                "type", "event_id", "agent_id", "trace_id", "run_id", "status",
+                "text", "emotion", "reply_kind", "goal_revision") if key in event}
+            write_record(path, row)
 
     def stop(self, session_id: str, request_id: str = "", revision: int | None = None) -> dict:
         """Atomically revoke only the addressed goal; retire early requests too."""

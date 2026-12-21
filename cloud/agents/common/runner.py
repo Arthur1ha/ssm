@@ -18,8 +18,6 @@ from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field
 from typing import Annotated, Any, Callable, Literal, TypedDict
 
-from langchain_core.exceptions import OutputParserException
-from langchain_core.output_parsers import PydanticOutputParser, StrOutputParser
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, messages_to_dict
 from langgraph.graph import END, START, StateGraph
@@ -31,7 +29,7 @@ from cloud.agents.common.checkpoint import FileCheckpointSaver
 from cloud.agents.common.context import thread_id_for
 from cloud.agents.common.effects import FileEffectLedger, use_effect
 from cloud.agents.common.emotions import EmotionModel, EMOTION_INSTRUCTIONS
-from cloud.agents.common.conversation import dialogue_turn, legacy_dialogue, trim_dialogue, with_dialogue
+from cloud.agents.common.conversation import completed_dialogue, new_run_messages, trim_dialogue, with_dialogue
 from cloud.agents.common.messages import progressive_tool_messages, context_message
 from cloud.agents.common.context_disclosure import (
     READ_CONTEXT_TOOL, ReadRunContext, read_run_context,
@@ -85,6 +83,13 @@ class DialogueResponse(EmotionModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["final", "question"]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class AskUser(BaseModel):
+    """缺少完成任务所必需的信息时，单独提出一个具体问题，暂停等待用户回答。"""
+
+    model_config = ConfigDict(extra="forbid", title="ask_user")
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 def _schema(name: str, declaration: Any) -> dict:
@@ -206,7 +211,11 @@ async def run_role_graph(
         raise ValueError("GraphRun.agent_id is required")
     if READ_CONTEXT_TOOL in tool_schemas:
         raise ValueError("read_run_context is reserved for the shared Graph")
-    tools = [_schema(name, value) for name, value in tool_schemas.items()]
+    # The existing catalog query is also the discovery step for the full
+    # authoring schema. Disclosure affects model input only, never permissions.
+    defer_proposal = {"list_training", "propose_training"} <= tool_schemas.keys()
+    tools = [_schema(name, value) for name, value in tool_schemas.items()
+             if not (defer_proposal and name == "propose_training")]
     tool_schemas = {**tool_schemas, READ_CONTEXT_TOOL: ReadRunContext}
     context_schema = _schema(READ_CONTEXT_TOOL, ReadRunContext)
 
@@ -216,19 +225,17 @@ async def run_role_graph(
     if not once_per_run_tools <= tool_schemas.keys() or any(
             not is_effectful(name) for name in once_per_run_tools):
         raise ValueError("once_per_run_tools must name declared effectful tools")
-    # Request JSON mode and let LangChain validate structured decisions.
-    # OpenAI-compatible providers may still return ordinary final prose.
-    # Passing this through the SDK's auto-parser would require strict schemas
-    # for every business tool, changing their existing optional parameters.
-    def bind_model(available_tools):
-        bound = model.bind_tools(available_tools, parallel_tool_calls=False) if available_tools else model
-        if hasattr(bound, "bind"):
-            bound = bound.bind(extra_body={"response_format": {"type": "json_object"}})
-        return bound
+    # Forced JSON can replace ordinary text with spaces on compatible APIs.
+    # Clarification is a Graph control signal, never a business action.
+    if "ask_user" in tool_schemas:
+        raise ValueError("ask_user is reserved for the shared Graph")
+    question_tool = convert_to_openai_tool(AskUser) if run.origin_kind == "user_delegated" else None
 
-    bound_model = bind_model(tools)
-    response_parser = PydanticOutputParser(pydantic_object=DialogueResponse)
-    text_parser = StrOutputParser()
+    def bind_model(available_tools):
+        if question_tool:
+            available_tools = [*available_tools, question_tool]
+        return model.bind_tools(available_tools, parallel_tool_calls=False) if available_tools else model
+
     response_policy = SystemMessage(content=(
         "通过原生 tool calling 调用业务工具；调用时不输出面向用户的文字。"
         "可在同次调用的 decision_reason 给出简短公开说明，并以 evidence_refs 引用本轮真实证据。"
@@ -240,9 +247,9 @@ async def run_role_graph(
         "还需根据结果继续原目标时，当前调用必须明确 final=false；查询默认继续。"
         "工具结果 final=true 后运行直接结束，不再规划或执行后续调用。"
         "accepted 与 ok 都按动作成功处理，不为等待另一种成功回执重复执行。"
-        "缺少必要信息时返回 JSON：{\"kind\":\"question\",\"text\":\"一个具体问题\"}，"
-        "运行图将暂停等待回答。已有信息足够时不要反复确认。"
-        "无需工具或目标完成时返回 JSON：{\"kind\":\"final\",\"text\":\"以当前人格直接回应\"}。"
+        + ("缺少必要信息时只调用 ask_user，运行图会暂停等待回答。已有信息足够时不要反复确认。"
+           if question_tool else "")
+        + '无需工具或目标完成时直接用自然语言回答；若要附带情绪可返回 {"kind":"final","text":"回答","emotion":"happy"}。'
         "闲聊、反问或可选建议不属于必须等待回答的追问。" + EMOTION_INSTRUCTIONS
     ))
     saver = checkpointer or FileCheckpointSaver()
@@ -306,24 +313,34 @@ async def run_role_graph(
         if outcomes["recovered_attempts"]:
             messages.append(context_message({"outcomes": outcomes}))
         used = {name for name in once_per_run_tools if prior_tool_step(current.steps, name)}
+        # A malformed batch ran no tools. Its correction still needs the
+        # previous execution's receipts, including complete catalog details.
+        repairing = state.get("decision", {}).get("tool_format_error")
         replay, disclosed = progressive_tool_messages(
             (step for step in current.steps if step.get("dispatch_status") == "observed"),
-            execution_turn=turns - 1)
+            execution_turn=None if repairing else turns - 1)
         messages.extend(replay)
         available_tools = [tool for tool in tools if tool["function"]["name"] not in used]
         if disclosed:
             available_tools.append(context_schema)
-        planner = bind_model(available_tools) if used or disclosed else bound_model
+        if defer_proposal and "propose_training" not in used and (repairing or any(
+                step.get("tool") == "list_training" and step.get("dispatch_status") == "observed"
+                and (step.get("result") or {}).get("result") == "ok"
+                for step in current.steps)):
+            from cloud.agents.common.training.context import DECISION_GUIDANCE
+            available_tools.append(_schema("propose_training", tool_schemas["propose_training"]))
+            messages.insert(0, SystemMessage(content=DECISION_GUIDANCE))
+        planner = bind_model(available_tools)
         if used:
             messages.append(context_message({"unavailable_tools": sorted(used),
                 "reason": "本次运行已执行过这些一次性操作；沿用原回执，不重复执行。"}))
-        if state.get("decision", {}).get("tool_format_error"):
+        if repairing:
             messages.append(SystemMessage(content=(
                 "上一轮 propose_training 的原生工具参数不是合法 JSON，整批调用均未执行。"
                 "请根据原始用户目标、已查询的完整定义和工具 schema 重新生成一次完整草案调用。"
                 "保留全部事件、条件、智能偏好、动作与确切版本，不重复已成功的操作。"
                 "只修正格式，不把草案改成发言，不声称已保存或执行。错误位置："
-                + json.dumps(state["decision"]["tool_format_error"], ensure_ascii=False))))
+                + json.dumps(repairing, ensure_ascii=False))))
         messages.insert(0, response_policy)
         emit("model.request", turn=turns, input=messages)
         started = time.monotonic()
@@ -363,6 +380,7 @@ async def run_role_graph(
             except Exception as exc:
                 emit("model.error", turn=turns, error=type(exc).__name__, message=str(exc))
             else:
+                check_goal()
                 calls = getattr(response, "tool_calls", None) or []
                 content = getattr(response, "content", "")
                 details = _model_response_details(response)
@@ -396,20 +414,27 @@ async def run_role_graph(
                         "decision": {"kind": "model", "tool_format_error": diagnostics}}
             current.status, current.response = "error", "工具调用格式无效，未执行新动作。"
             return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
-        if not calls:
-            if not isinstance(content, str) or not content.strip():
+        asking = any(call["name"] == "ask_user" for call in calls)
+        if asking and (not question_tool or len(calls) != 1):
+            current.status, current.response = "error", "追问无法与动作一起执行，未执行新动作。"
+            return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
+        if asking or not calls:
+            if not asking and (not isinstance(content, str) or not content.strip()):
                 current.status, current.response = "error", "模型返回空内容，未执行新动作。"
             else:
                 try:
-                    dialogue = response_parser.invoke(response)
-                except OutputParserException as exc:
-                    if content.lstrip().startswith(("{", "[", "```")):
-                        emit("model.error", turn=turns, error=type(exc).__name__, message=str(exc))
-                        current.status, current.response = "error", "模型回复格式无效，未执行新动作。"
-                        return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
-                    # Plain prose can only end this turn. It cannot dispatch
-                    # tools, resume an action, or create a human-input interrupt.
-                    dialogue = DialogueResponse(kind="final", text=text_parser.invoke(response))
+                    if asking:
+                        question = AskUser.model_validate(calls[0]["args"])
+                        dialogue = DialogueResponse(kind="question", text=question.text)
+                    elif content.lstrip().startswith(("{", "[", "```")):
+                        # Validate the complete envelope. Partial JSON must never pause a run.
+                        dialogue = DialogueResponse.model_validate_json(content)
+                    else:
+                        dialogue = DialogueResponse(kind="final", text=content)
+                except ValidationError:
+                    emit("model.error", turn=turns, error="InvalidDialogueResponse")
+                    current.status, current.response = "error", "模型回复格式无效，未执行新动作。"
+                    return {"run": asdict(current), "decision": {"kind": "finish"}, "turns": turns}
                 current.emotion = dialogue.emotion
                 if dialogue.kind == "question":
                     current.reply_source = "decision_model"
@@ -792,14 +817,7 @@ async def run_role_graph(
             if isinstance(updated, GraphRun):
                 current = updated
         check_goal()
-        history = state.get("messages", [])
-        if any((message.id or "").startswith(current.run_id + ":") for message in history):
-            answer = current.response or current.decision_draft
-            turn = ([AIMessage(content=answer, id=f"{current.run_id}:assistant")]
-                    if answer else [])
-        else:
-            turn = dialogue_turn(current)
-        history = trim_dialogue([*history, *turn])
+        history = completed_dialogue(state.get("messages", []), current)
         return {"run": asdict(current),
                 "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *history]}
 
@@ -867,8 +885,7 @@ async def run_role_graph(
                              "step_id": f"{run.run_id}:initial"}
                 head = saver.get_tuple(config)
                 values = head.checkpoint.get("channel_values", {}) if head else {}
-                seed = (legacy_dialogue(saver, config, run.run_id)
-                        if "messages" not in values else [])
+                seed = new_run_messages(saver, config, values, run.run_id)
                 invocation = compiled.ainvoke({"run": asdict(run), "decision": first,
                     "pending_calls": [], "tool_format_repairs": 0,
                     "messages": seed, "turns": len(run.steps),

@@ -1,10 +1,42 @@
-"""Current user-facing agent names, keyed by stable unit ID."""
+"""Read display names without initializing another role or its profile store."""
+
+import json
+import logging
+import os
+from pathlib import Path
+
+from cloud.esp32.paths import DATA_DIR as LAMP_DIR
+from cloud.go2.paths import DATA_DIR as GO2_DIR
+
+logger = logging.getLogger(__name__)
+
+STEWARD_DIR = Path(os.getenv("ORCHESTRATOR_DATA_DIR", Path(__file__).resolve().parents[1] / "orchestrator" / "data"))
+PROFILES = {
+    "cloud_orchestrator": (STEWARD_DIR / "personality" / "profile.json", "空间管家"),
+    "esp32_desk_led": (LAMP_DIR / "personality" / "profile.json", "皮皮灯"),
+    "go2": (GO2_DIR / "personality" / "profile.json", "呆呆狗"),
+}
+
+
+def display_name(unit_id: str, fallback: str) -> str:
+    # Profiles are atomically replaced. A missing or malformed peer profile
+    # must neither create a file nor prevent the current role from speaking.
+    if unit_id not in PROFILES:
+        return fallback
+    path, default = PROFILES[unit_id]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError):
+        logger.warning("Display name unavailable for %s", unit_id)
+        return fallback
+    if isinstance(data, dict) and data.get("agent_id") == unit_id:
+        name = data.get("name")
+        if isinstance(name, str) and 1 <= len(name.strip()) <= 24 and name.strip().isprintable():
+            return name.strip()
+    return fallback
 
 
 def agent_names() -> dict[str, str]:
-    from cloud.agents.steward.personality.profile import get_profile as steward_profile
-    from cloud.agents.lamp.personality.profile import get_profile as lamp_profile
-    from cloud.agents.go2.personality.profile import get_profile as go2_profile
-
-    return {profile["agent_id"]: profile["name"]
-            for profile in (steward_profile(), lamp_profile(), go2_profile())}
+    return {uid: display_name(uid, default) for uid, (_, default) in PROFILES.items()}
