@@ -10,7 +10,8 @@ def prompt_space_context() -> str:
     context = get_space_context("go2", state=_esp32_state)
     context["peers"] = [
         {"unit_id": peer.get("unit_id"), "name": str(peer.get("name") or "")[:80],
-         "online": peer.get("online"), "state_summary": peer.get("state_summary"),
+         "agent_type": peer.get("agent_type"), "online": peer.get("online"),
+         "state_summary": peer.get("state_summary"),
          "skills": [{"id": skill.get("id"), "name": str(skill.get("name") or "")[:80],
                      "tags": (skill.get("tags") or [])[:5]}
                     for skill in (peer.get("skills") or [])[:5]]}

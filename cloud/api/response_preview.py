@@ -38,8 +38,9 @@ def _preview_state(card):
         return {'state': state, 'state_fresh': bool(go2.is_connected)
                 and state.get('body_telemetry_fresh') is True}
     state = deepcopy(card.get('state') or {})
-    received = state.get('_received_at')
-    fresh = card.get('online') is True and type(received) in (int, float) and 0 <= time.time() - received <= 30
+    from cloud.space.freshness import state_validity
+    online = card.get("online") is True
+    fresh = online and state_validity(state, time.time(), online=online)["status"] == "current"
     return {'state': state, 'state_fresh': fresh}
 
 

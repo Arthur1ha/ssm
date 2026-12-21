@@ -742,6 +742,9 @@ async def go2_chat(req: ChatRequest, context: ExecutionContext = Depends(require
         }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
         async def run_task():
+            # Only new work needs a connection. Task deduplication may replay a receipt.
+            if not go2.is_connected:
+                return {"result": "blocked", "error": "device_offline"}
             return await run_go2_loop(
                 context.session_id, req.message, skill_id=req.skill_id,
                 params=req.params, context=context, run_id=req.task_id,
@@ -760,6 +763,8 @@ async def go2_chat(req: ChatRequest, context: ExecutionContext = Depends(require
         session_tasks.track(context.session_id, record.task)
         result = await chat_tasks.wait(record, req.sync_window_s)
         return JSONResponse(result, status_code=202) if result.get("result") == "executing" else result
+    if not go2.is_connected:
+        raise HTTPException(status_code=409, detail="device_offline")
     task = asyncio.create_task(
         run_go2_loop(
             context.session_id, req.message, skill_id=req.skill_id,
@@ -802,6 +807,8 @@ async def go2_task_resume(task_id: str, req: ChatRequest,
     from cloud.api.intents import validate_training_selection
     selection = validate_training_selection(req.selection, asdict(context), unit_id="go2")
     async def resume(original):
+        if not go2.is_connected:
+            raise HTTPException(status_code=409, detail="device_offline")
         record = chat_tasks.get(task_id, context.session_id)
         if record is not None:
             record.result = {"result": "executing"}
@@ -849,6 +856,9 @@ async def go2_chat_stream(req: ChatRequest, context: ExecutionContext = Depends(
     from dataclasses import asdict
     from cloud.api.intents import validate_training_selection
     selection = validate_training_selection(req.selection, asdict(context), unit_id="go2")
+
+    if not go2.is_connected:
+        raise HTTPException(status_code=409, detail="device_offline")
 
     async def sse_gen():
         stream_task = asyncio.current_task()

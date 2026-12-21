@@ -8,7 +8,6 @@ from copy import deepcopy
 
 from cloud.agents.lamp.personality.profile import get_profile
 from cloud.agents.common.agent_context import build_agent_context
-from cloud.personality.names import agent_names
 from cloud.agents.common.messages import role_messages
 from cloud.agents.common.training.context import TRAINING_OVERVIEW, decision_context
 from cloud.space.context import get_space_context, _summarize
@@ -70,7 +69,7 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
     current = lamp_observation(agent, unit_id)
     include_social = not lighting_only or run.session_id.startswith("peer_game_color_")
     games = [{"target": peer["unit_id"], **game}
-             for peer in space["peers"]
+             for peer in space["peers"] if peer.get("online")
              for game in game_catalog((space.get("activity") or {}).get("activity_id"),
                                         unit_id, peer["unit_id"])] if include_social else []
     profile = get_profile()
@@ -86,7 +85,7 @@ def decision_messages(run, *, agent, unit_id: str, supplement: str = "",
                                       "state": current.get("values", {}),
                                       **{key: current[key] for key in ("status", "as_of") if key in current}}},
                                   "lamp_before": run.initial_context["lamp_before"], "space": space,
-                                  "agent_names": agent_names(), "game_catalog": games,
+                                  "game_catalog": games,
                                   "playable_games": [game for game in games if game["ready"]],
                                   "training": decision_context(unit_id, space_id=space_id,
                                       origin_kind=run.origin_kind or "user_delegated")})

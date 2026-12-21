@@ -110,7 +110,8 @@ def test_connection_state_is_separate_from_mqtt_online():
     registry.handle_message("ssm/agents/robot/status", "online")
     registry.handle_message("ssm/agents/robot/state", json.dumps({"body_state": "offline", "connected": False}))
     found = registry.get_card("robot")
-    assert found["online"] is True
+    assert found["service_online"] is True
+    assert found["online"] is False
     assert found["state"]["connected"] is False
 
 

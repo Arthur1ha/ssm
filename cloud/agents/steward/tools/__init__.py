@@ -17,7 +17,9 @@ from cloud.agents.steward.tools.card import validate_public_skill
 from cloud.peers.cancellation import peer_coordination_cancelled
 from cloud.agents.steward.tools.policy import http_timeout_for, skill_requires_persistence
 from cloud.agents.steward.tools.state import read_cached_state, steward_space_context
-from cloud.space.registry import DEFAULT_SPACE_ID, get_space_cards, get_space_registry
+from cloud.space.registry import DEFAULT_SPACE_ID, get_space_registry, is_space_agent
+from cloud.cards.registry import device_online
+from cloud.personality.names import display_name
 from cloud.space.context import get_space_context
 from cloud.space.constraints import get_constraint_store
 from cloud.orchestrator import tools as transport
@@ -34,15 +36,27 @@ def _cards(context: dict) -> dict:
     # Final membership check is repeated by validate_public_skill at dispatch.
     return {uid: card for uid, card in cards.items() if isinstance(card, dict)}
 
-def _public_view(cards: dict) -> list:
-    return [{"unit_id": uid, "online": card.get("online", False),
-             "name": card.get("name"), "services": card.get("services", {}),
-             "observations": card.get("observations", []),
-             "skills": [{"id": skill.get("id"), "name": skill.get("name"),
-                         "description": skill.get("description"),
-                         "params_schema": skill.get("params_schema", {})}
-                        for skill in card.get("skills", [])]}
-            for uid, card in cards.items()]
+def _public_view(cards: dict, unit_id: str | None = None) -> list:
+    """Disclose the skill contract only for the explicitly selected member."""
+    now = time.time()
+    devices = set(get_space_registry().get_space()["device_ids"])
+    fields = ("id", "name", "description", "params_schema") if unit_id else ("id", "name")
+    members = []
+    for uid, card in cards.items():
+        if unit_id is not None and uid != unit_id:
+            continue
+        kind = card.get("agent_type")
+        if not is_space_agent(card, devices):
+            continue
+        member = {"unit_id": uid, "name": display_name(uid, card.get("name") or uid),
+                  "online": device_online(card, now), "agent_type": kind,
+                  "skills": [{key: skill[key] for key in fields if key in skill}
+                             for skill in card.get("skills", [])]}
+        if unit_id:
+            member["observations"] = card.get("observations", [])
+        members.append(member)
+    return members
+
 
 def _wait_mqtt_result(task_id: str, session_id: str, deadline: float,
                       *, unit_id: str) -> dict:
@@ -146,8 +160,8 @@ def _invoke_skill(context: dict, arguments: dict, step_id: str, deadline: float)
         result = {"result": "rejected", "error": "unsupported_transport"}
     # The snapshot is evidence with its original device/receipt timestamps,
     # not another success receipt. Never refresh it when an action returns.
-    if kind == "mqtt" and transport._state is not None:
-        snapshot = transport._state.actuator_snapshot().get(unit_id, {})
+    if kind == "mqtt":
+        snapshot = _cards(context).get(unit_id, {})
         if isinstance(snapshot.get("state"), dict):
             result = {**result, "physical_state": deepcopy(snapshot["state"])}
     return {**result, "task_id": result.get("task_id") or step_id,
@@ -158,7 +172,8 @@ class _Args(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 class ListAgents(_Args):
-    """读取当前空间设备卡与公开技能。"""
+    """列出当前空间成员与技能索引。指定 unit_id 读取该成员的公开技能说明、参数格式和观测声明。"""
+    unit_id: str | None = Field(default=None, min_length=1)
 
 class GetSpaceContext(_Args):
     """读取可信空间现状。"""
@@ -310,7 +325,7 @@ def make_executor(run, context: dict, resume: bool = False):
             return await execute_training(name, args, {**context, "run_id": run_id,
                                                       "proposal_attempts": run.steps[training_attempt_start:-1]})
         if name == "list_agents":
-            return {"result": "ok", "agents": _public_view(_cards(context))}
+            return {"result": "ok", "agents": _public_view(_cards(context), args.get("unit_id"))}
         if name == "get_space_context":
             if args:
                 return {"result": "rejected", "error": "invalid_arguments"}

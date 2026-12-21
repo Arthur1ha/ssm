@@ -172,7 +172,7 @@ def check() -> None:
           patch.dict("cloud.peers.games.GAMES", {"color_hunt": game}, clear=True)):
         messenger = AgentMessenger(mqtt, None, None,
                                    {"esp32_desk_led", "go2"}, delivered.append)
-        messenger._allowed = lambda _sender, _target: True
+        messenger._allowed = lambda _sender, _target, receipt=False: True
         messenger._decision_context = lambda _sender: _observed_space()
         from cloud.space.decisions import decision_evidence
         invitation_ref = next(item["ref"] for item in decision_evidence(_observed_space())

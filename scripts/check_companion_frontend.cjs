@@ -20,8 +20,8 @@ function projectionChecks() {
     setTimeout:(fn,delay)=>{const id=++nextTimer;jobs.set(id,{fn,at:time+delay});return id;},
     clearTimeout:id=>jobs.delete(id)});
   const advance=ms=>{time+=ms;for(const [id,job] of [...jobs])if(job.at<=time){jobs.delete(id);job.fn();}};
-  const cards=[{unit_id:'go2',agent_type:'robot',_online:true},{unit_id:'esp32_desk_led',tags:['lighting'],_online:true}];
-  const state={connected:true,connection_state:'connected',activity_state:'active',life_state:'explore',epoch:'first',revision:1,ts:time/1000};
+  const cards=[{unit_id:'go2',agent_type:'robot',online:true},{unit_id:'esp32_desk_led',tags:['lighting'],online:true}];
+  const state={connected:true,connection_state:'connected',life_state:'explore',epoch:'first',revision:1,ts:time/1000};
   store.syncDevices(cards,{go2:{state},esp32_desk_led:{state:{ism:'ON',r:20,g:40,b:80,brightness:120,ts:time/1000}}},true);
   assert.equal(store.getSnapshot('go2').behavior,'explore');
   store.setActivity({activity_id:'current',status:'active',revision:1});
@@ -80,12 +80,12 @@ function projectionChecks() {
   store.setActivity({activity_id:'current',status:'active',revision:1});
   emit({type:'activity',activity_id:'current',event_type:'message',agent_id:'go2',event_id:'revived-reply',emotion:'angry'});
   assert.equal(store.getSnapshot('go2').emotion,'relaxed','Ended activity cannot be revived by stale snapshots or messages');
-  store.updateDevice('go2',{state:{...state,epoch:'second',revision:1,activity_state:'rest',ts:time/1000}});
+  store.updateDevice('go2',{state:{...state,epoch:'second',revision:1,life_state:'rest',ts:time/1000}});
   assert.equal(store.getSnapshot('go2').behavior,'rest');
   store.updateDevice('go2',{state:{...state,revision:99,ts:time/1000}});
   assert.equal(store.getSnapshot('go2').behavior,'rest','A retired epoch cannot revive exploration');
   advance(61000);
-  assert.equal(store.getSnapshot('go2').online,null,'An old Go2 telemetry snapshot must become uncertain');
+  assert.equal(store.getSnapshot('go2').animated,false,'An old Go2 telemetry snapshot must stop animation');
   assert.equal(store.getSnapshot('esp32_desk_led').online,true,'A change-only lamp does not require Go2 telemetry heartbeats');
   // Explicit turns, transport recovery and physical task aliases all share the
   // same lifecycle even when their original page has been unmounted.
@@ -125,7 +125,7 @@ function projectionChecks() {
   assert.equal(lifecycle.getSnapshot('esp32_desk_led').emotion,'curious','Peer expressions belong to their explicit sender');
   assert.equal(lifecycle.getSnapshot('go2').emotion,'neutral');
   lifecycle.updateDevice('go2',{health:'reconnecting'});
-  assert.equal(lifecycle.getSnapshot('go2').online,null);
+  assert.equal(lifecycle.getSnapshot('go2').label,'状态待同步');
   lifecycle.syncDevices(cards,snapshot,true);
   assert.equal(lifecycle.getSnapshot('go2').online,true,'A fresh global source recovers page-local stream health');
   const client=new EventTarget();client.eventsConnected=true;client.devicesSynced=true;
@@ -133,7 +133,7 @@ function projectionChecks() {
   lifecycle.beginRequest('go2','pending-http',{behavior:'working',kind:'command'});
   const beforeReconnect=time/1000;
   client.eventsConnected=false;client.dispatchEvent(new Event('events-error'));
-  assert.equal(lifecycle.getSnapshot('go2').online,null);
+  assert.equal(lifecycle.getSnapshot('go2').label,'状态待同步');
   advance(2000);
   client.eventsConnected=true;client.devicesSynced=false;client.eventsOpenedAt=time;
   client.dispatchEvent(new Event('events-open'));
@@ -152,8 +152,8 @@ async function commandProjectionChecks() {
   for(const file of ['app/src/utils/stateSnapshot.js','app/src/utils/agentMeta.js','app/src/avatars/registry.js','app/src/avatars/presentation.js'])
     vm.runInContext(compile(file),context,{filename:file});
   const store=context.window.createCompanionPresentation();
-  store.syncDevices([{unit_id:'go2',agent_type:'robot',_online:true}],{go2:{state:{connected:true,
-    activity_state:'active',life_state:'explore',ts:Date.now()/1000}}},true);
+  store.syncDevices([{unit_id:'go2',agent_type:'robot',online:true}],{go2:{state:{connected:true,
+    life_state:'explore',ts:Date.now()/1000}}},true);
   const requests=[];
   let resolveReply;
   const client={request:(_path,options)=>{requests.push(options);return new Promise(resolve=>{resolveReply=resolve;});}};
@@ -200,9 +200,9 @@ async function browserChecks() {
     await page.evaluate(()=>{
       window.apiClient=new EventTarget();apiClient.eventsConnected=true;apiClient.devicesSynced=true;
       window.navigate=()=>{};
-      window.cards=[{unit_id:'go2',name:'Go2',agent_type:'robot',_online:true},
-        {unit_id:'esp32_desk_led',name:'灯',agent_type:'actuator',tags:['lighting'],_online:true}];
-      window.live={go2:{state:{connected:true,connection_state:'connected',activity_state:'active',life_state:'explore',epoch:'browser',revision:1,ts:Date.now()/1000}},
+      window.cards=[{unit_id:'go2',name:'Go2',agent_type:'robot',online:true},
+        {unit_id:'esp32_desk_led',name:'灯',agent_type:'actuator',tags:['lighting'],online:true}];
+      window.live={go2:{state:{connected:true,connection_state:'connected',life_state:'explore',epoch:'browser',revision:1,ts:Date.now()/1000}},
         esp32_desk_led:{state:{ism:'ON',r:30,g:80,b:200,brightness:170,ts:Date.now()/1000}}};
       window.activity={activity_id:'browser-activity',status:'active',devices:{go2:{status:'joined'}}};
       companionPresentation.syncDevices(cards,live,true);companionPresentation.setActivity(activity);
@@ -235,7 +235,7 @@ async function browserChecks() {
     await page.evaluate(()=>{mountKey++;renderSurfaces();});
     await page.waitForSelector('#device .shape-face[data-emotion="curious"]');
     assert.equal(await page.$eval('#device .shape-face',node=>node.dataset.behavior),'explore');
-    await page.evaluate(()=>companionPresentation.updateDevice('go2',{state:{...live.go2.state,activity_state:'rest',revision:2,ts:Date.now()/1000}}));
+    await page.evaluate(()=>companionPresentation.updateDevice('go2',{state:{...live.go2.state,life_state:'rest',revision:2,ts:Date.now()/1000}}));
     await page.waitForSelector('#device .shape-face[data-behavior="rest"]');
     assert.equal(await page.$eval('#device .shape-face__expression[data-current="true"] .shape-face__eyes',node=>node.dataset.closed),'true');
     const identityColor=await page.$eval('#lamp .shape-face',node=>node.style.getPropertyValue('--avatar-color'));

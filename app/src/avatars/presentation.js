@@ -37,23 +37,21 @@ function createCompanionPresentation(options = {}) {
     && Object.keys(a).length === Object.keys(b).length;
   function project(id,item,time) {
     const state = item.state, lamp = isLamp(id,item);
-    const cardOnline=item.card?._online ?? item.card?.online;
-    const physicalOffline = cardOnline === false
-      || state.connected === false || ['offline','disconnected'].includes(state.connection_state);
+    const physicalOffline = item.card?.online !== true;
     const ts = stamp(state);
     const fresh = lamp && Boolean(state.ism) || ts !== null && ts <= time + 5000 && time - ts <= 60000;
     const clientSynced=[...clients.keys()].every(client=>client.eventsConnected!==false && client.devicesSynced!==false);
     const synced = connected && clientSynced && item.connected && item.health !== 'reconnecting';
-    const online = !synced ? null : physicalOffline ? false
-      : (cardOnline===true || state.connected===true) && fresh ? true : null;
-    const sustained=avatarStatePresentation(state,{disconnected:physicalOffline,stale:online!==true});
-    let behavior=sustained.behavior,label=online===false?'设备离线':online===null?'状态待同步':sustained.label || '等你安排';
-    if(online===true && behavior!=='rest' && !(behavior==='explore' && item.request?.kind==='event')
+    const online = !physicalOffline;
+    const ready = synced && fresh && online;
+    const sustained=avatarStatePresentation(state,{disconnected:physicalOffline,stale:!ready});
+    let behavior=sustained.behavior,label=!synced?'状态待同步':!online?'设备离线':!fresh?'状态待同步':sustained.label || '等你安排';
+    if(ready && behavior!=='rest' && !(behavior==='explore' && item.request?.kind==='event')
         && item.request?.active && scopeValid(item.request.activityId)) {
       behavior=item.request.behavior;label=item.request.uncertain?'结果待确认':behavior==='working'?'正在执行':'正在处理';
     }
-    const emotion = online === true && item.emotion?.until > time && scopeValid(item.emotion.activityId) ? item.emotion : null;
-    const gesture = online === true && behavior !== 'rest' && item.gesture?.until > time
+    const emotion = ready && item.emotion?.until > time && scopeValid(item.emotion.activityId) ? item.emotion : null;
+    const gesture = ready && behavior !== 'rest' && item.gesture?.until > time
       && scopeValid(item.gesture.activityId) ? item.gesture : null;
     const baseEmotion = behavior === 'rest' ? 'relaxed' : 'neutral';
     const current = gesture || emotion;
@@ -61,12 +59,12 @@ function createCompanionPresentation(options = {}) {
     const motion = gesture?.motion || (emotion && typeof AVATAR_EXPRESSIONS !== 'undefined'
       ? AVATAR_EXPRESSIONS[emotion.value]?.motion : 'none') || 'none';
     const validRgb = [state.r,state.g,state.b].every(value => Number.isInteger(value) && value >= 0 && value <= 255);
-    return Object.freeze({agent:item.card,shape:gesture?.shape || 'idle',emotion:mood,behavior,animated:online===true,
+    return Object.freeze({agent:item.card,shape:gesture?.shape || 'idle',emotion:mood,behavior,animated:ready,
       online,label,motion,animationKey:current?.eventId || null,animationStartedAt:current?.startedAt ?? null,
       motionDurationMs:AVATAR_TIMING.motions[motion] || 0,motionEpoch:item.motionEpoch,
-      lightingState:online===true && lamp ? state.ism : null,
-      lightingColor:online===true && lamp && validRgb ? `rgb(${state.r}, ${state.g}, ${state.b})` : null,
-      lightingBrightness:online===true && lamp && Number.isInteger(state.brightness) ? state.brightness : null});
+      lightingState:ready && lamp ? state.ism : null,
+      lightingColor:ready && lamp && validRgb ? `rgb(${state.r}, ${state.g}, ${state.b})` : null,
+      lightingBrightness:ready && lamp && Number.isInteger(state.brightness) ? state.brightness : null});
   }
   function publish() {
     const time=now();let changed=false,nextDeadline=Infinity;

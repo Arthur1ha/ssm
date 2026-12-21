@@ -122,6 +122,7 @@ def decision_context(unit_id: str, *, space_id: str = "main",
     result['policies'] = [policy_projection(row, records, catalog)
                           for row in policies if row['desired_status'] != 'removed']
     result['boards'] = boards
-    result['catalog'] = catalog
+    # Only explicit list_training queries need the Card catalog. Keep it server-side
+    # here for validation, and disclose the saved behavior and policy indexes.
     from cloud.agents.common.training.model_context import training_view
     return {**training_view(result), 'transitions': []}

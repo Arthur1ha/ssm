@@ -104,7 +104,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         body_telemetry_fresh:true,control_mode:'normal',ts:Date.now()/1000,
         available_actions:['StandUp','StandDown','Hello','Move','StopMove'],
         available_manual_actions:['StandUp','StandDown','Hello'],available_life_actions:['request_rest','start_explore']};
-      window.__agents = Object.values(fixture).map(row => ({...row.card, _online:true, online:true}));
+      window.__agents = Object.values(fixture).map(row => ({...row.card, online:true}));
       apiClient.eventsConnected=true; apiClient.devicesSynced=true;
       apiClient.request = async (url, options={}) => {
         // Viewer negotiation/cleanup is expected while displaying live video.
@@ -143,7 +143,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         location.hash='';
         if (kind==='home') return __root.render(React.createElement(App,{key:kind,
           session:{actor:'admin',session_id:'layout-test',space_name:'测试空间'},logout(){},refreshSession(){return Promise.resolve();}}));
-        const card={...__fixtures[kind].card,_online:true};
+        const card={...__fixtures[kind].card,online:true};
         __root.render(React.createElement(FsmDevicePage,{key:kind,unitId:card.unit_id,device:card,
           liveState:{state:kind==='go2'?__state:{ism:'OFF',ts:Date.now()/1000}},
           actor:'admin',sessionId:'layout-test',onBack(){}}));

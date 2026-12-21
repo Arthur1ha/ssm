@@ -14,8 +14,24 @@ from copy import deepcopy
 from cloud.cards.builder import build_card_from_manifest
 from cloud.cards.validation import normalize_card
 from cloud.cards.schema import AgentCard, DeviceSnapshot
+from cloud.space.freshness import OBSERVATION_MAX_AGE_S, state_observed_at
 
 logger = logging.getLogger(__name__)
+
+
+def device_online(card: dict, now: float | None = None) -> bool:
+    """A declared physical link must have a current, positive observation."""
+    if card.get("service_online", card.get("online")) is not True:
+        return False
+    field = (card.get("state_machine") or {}).get("connection_field")
+    if not field:
+        return True
+    state = card.get("state") or {}
+    if state.get(field) is not True or state.get("_connection_confirmed") is False:
+        return False
+    instant = time.time() if now is None else now
+    observed = state_observed_at(state, instant)
+    return observed is not None and instant - observed <= OBSERVATION_MAX_AGE_S
 
 
 class CardRegistry:
@@ -97,7 +113,7 @@ class CardRegistry:
                         if revision == previous_revision:
                             # Stable state is periodically published as a heartbeat.
                             # Equal versions may refresh freshness, never change facts.
-                            ignored = {"ts", "_received_at"}
+                            ignored = {"ts", "_received_at", "_connection_confirmed"}
                             facts = lambda item: {key: value for key, value in item.items() if key not in ignored}
                             if retained or facts(previous) != facts(state):
                                 return
@@ -113,6 +129,9 @@ class CardRegistry:
                 elif previous.get("state_schema_version") == 2:
                     # An unordered message cannot overwrite a versioned snapshot.
                     return
+                # Retained deliveries cannot re-confirm a link revoked by LWT.
+                if retained and previous.get("_connection_confirmed") is False:
+                    state["_connection_confirmed"] = False
                 self._states[unit_id] = state
                 # Return only accepted changes. The existing registry remains
                 # the sole snapshot store; callers can project new events from
@@ -134,10 +153,9 @@ class CardRegistry:
                 self._statuses[device_id] = online
                 self._status_seen_at[device_id] = time.time()
                 if not online:
-                    for uid, card in self._cards.items():
-                        if ((uid == device_id or card.get("device_id") == device_id)
-                                and self._states.get(uid, {}).get("ism") in ("OFF", "ON", "BLINKING")):
-                            self._states[uid]["_connection_confirmed"] = False
+                    for uid, state in self._states.items():
+                        if uid == device_id or self._cards.get(uid, {}).get("device_id") == device_id:
+                            state["_connection_confirmed"] = False
             logger.info("[CardRegistry] %s → online=%s", device_id, online)
             return
 
@@ -199,9 +217,27 @@ class CardRegistry:
     def _device_snapshot(self, card: AgentCard) -> DeviceSnapshot:
         """Compose runtime facts without modifying the retained declaration; lock held."""
         unit_id = card["unit_id"]
-        return {**deepcopy(card),
-                "online": self._statuses.get(card["device_id"], self._statuses.get(unit_id, False)),
-                "state": deepcopy(self._states.get(unit_id, {}))}
+        snapshot = {**deepcopy(card),
+                    "service_online": self._statuses.get(card["device_id"], self._statuses.get(unit_id, False)),
+                    "state": deepcopy(self._states.get(unit_id, {}))}
+        snapshot["online"] = device_online(snapshot)
+        return snapshot
+
+    def get_link_statuses(self, source: str | None = None) -> dict[str, bool]:
+        """Recheck expiring physical links without copying static capability schemas."""
+        with self._lock:
+            return {uid: device_online({"state_machine": card["state_machine"],
+                        "state": self._states.get(uid, {}),
+                        "service_online": self._statuses.get(card["device_id"], self._statuses.get(uid, False))})
+                    for uid, card in self._cards.items()
+                    if source in (None, uid, card["device_id"])
+                    and (card.get("state_machine") or {}).get("connection_field")}
+
+    def sensor_states(self) -> dict[str, dict]:
+        """Read accepted uncarded observations, including states preceding discovery."""
+        with self._lock:
+            return {uid: {"state": deepcopy(state)} for uid, state in self._states.items()
+                    if uid not in self._cards}
 
     def get_all_cards(self) -> dict[str, DeviceSnapshot]:
         with self._lock:

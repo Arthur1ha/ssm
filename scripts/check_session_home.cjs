@@ -30,7 +30,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.addScriptTag({content:`
       window.Icon = () => null;
       window.HomeDeviceRow = ({agent}) => React.createElement('div', null, agent.name);
-      window.isDeviceOnline = agent => agent._online;
+      window.isDeviceOnline = agent => agent.online;
       apiClient.openEvents = () => {};
       window.replies = []; window.requests = [];
       apiClient.request = async path => {
@@ -69,7 +69,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await waitText('会话已结束');
     await page.evaluate(() => root.render(React.createElement(DevicesScreen,{agents:[],unitData:{},connected:false,loading:true})));
     await page.waitForFunction(() => !document.getElementById('root').hasChildNodes());
-    await page.evaluate(() => root.render(React.createElement(DevicesScreen,{agents:[{unit_id:'lamp',name:'皮皮灯',agent_type:'actuator',_online:true}],unitData:{},connected:true,loading:true})));
+    await page.evaluate(() => root.render(React.createElement(DevicesScreen,{agents:[{unit_id:'lamp',name:'皮皮灯',agent_type:'actuator',online:true}],unitData:{},connected:true,loading:true})));
     await waitText('皮皮灯');
     assert((await body()).includes('正在同步'));
     await page.evaluate(() => root.render(React.createElement(DevicesScreen,{agents:[],unitData:{},connected:true,loading:false})));
@@ -108,6 +108,10 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await waitText('正在准备你的空间');
     await page.evaluate(() => snapshots.shift().resolve([{unit_id:'lamp',name:'皮皮灯',agent_type:'actuator',online:true}]));
     await waitText('皮皮灯');
+    assert.equal(await page.evaluate(() => agentKind({agent_type:'actuator',name:'RGB 灯'})), 'actuator');
+    assert.equal(await page.evaluate(() => agentKind({agent_type:'actuator',name:'机器狗',tags:['lighting']})), 'led');
+    assert.equal(await page.evaluate(() => isDeviceOnline({online:false,state:{connected:true}})), false);
+    assert.equal(await page.evaluate(() => isDeviceOnline({online:true,state:{connected:false},state_machine:{connection_field:'connected'}})), true);
     assert((await body()).includes('空间伙伴'));
     assert(await page.$('.chat-messages'));
     await page.type('[aria-label="聊天消息"]', '尚未发送');
@@ -132,6 +136,17 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert.equal(await page.$('.chat-panel button:not([aria-label="发送消息"])'), null);
     assert.equal(await page.$('.shape-face'), null);
     assert.equal(await page.$eval('[aria-label="聊天消息"]', input=>input.placeholder), '和空间管家说点什么…');
+    await page.evaluate(() => {
+      const rename = (name, revision) => apiClient.dispatchEvent(Object.assign(new Event('server-event'), {
+        detail:{type:'agent_name', unit_id:'cloud_orchestrator', name, revision}
+      }));
+      rename('总管家', 9);
+      rename('旧管家', 8);
+    });
+    await page.waitForFunction(() => document.querySelector('[aria-label="聊天消息"]').placeholder === '和总管家说点什么…');
+    await waitText('你好，我是总管家。');
+    await page.evaluate(() => setAgentDisplayNames({cloud_orchestrator:'空间管家'}));
+    await waitText('你好，我是空间管家。');
     await page.type('[aria-label="聊天消息"]', '先聊聊今天的安排');
     await page.keyboard.press('Enter');
     await waitText('先聊聊今天的安排');

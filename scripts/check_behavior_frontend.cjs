@@ -383,7 +383,7 @@ const html = fs.readFileSync('app/index.html','utf8');
       window.__root=ReactDOM.createRoot(document.getElementById('root'));
       window.__render=(key='go2')=>{
         __key=key;
-        const card={...__fixtures[key].card,_online:window.__deviceOnline!==false};
+        const card={...__fixtures[key].card,online:window.__deviceOnline!==false};
         __root.render(React.createElement(FsmDevicePage,{key,unitId:card.unit_id,device:card,
           liveState:{state:key==='go2'?__state:(window.__lampState || {ism:'OFF',ts:Date.now()/1000})},actor:'admin',sessionId:'workspace-test',onBack(){}}));
       };
@@ -1870,7 +1870,7 @@ const html = fs.readFileSync('app/index.html','utf8');
             transitions:[{id:'sit',source:'start',target:'seated',trigger:null,conditions:[],steps:[step('Sit','standing')]},
               {id:'rise',source:'seated',target:'done',trigger:{event_id:'vision.hand_gesture',where:{gesture:'Closed_Fist'}},conditions:[],steps:[step('RiseSit','sitting')]}],
           }}}];
-        const card={...__fixtures.go2.card,_online:true};
+        const card={...__fixtures.go2.card,online:true};
         __root.render(React.createElement(FsmDevicePage,{key:'graph-check',unitId:card.unit_id,device:card,
           liveState:{state:__state},actor:'admin',sessionId:'workspace-test',onBack(){}}));
       });

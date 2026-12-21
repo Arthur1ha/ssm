@@ -33,7 +33,7 @@ class _State:
 
 
 def test_space_context_keeps_freshness_and_scoped_requirement(monkeypatch):
-    monkeypatch.setattr("cloud.peers.view.get_space_registry", lambda: _Space())
+    monkeypatch.setattr("cloud.space.registry._registry", _Space())
     constraints = ConstraintStore()
     assert constraints.upsert({"constraint_id": "c1", "text": "请安静一点",
                                "source_session_id": "s1", "space_id": "main",

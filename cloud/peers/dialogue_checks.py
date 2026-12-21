@@ -291,14 +291,13 @@ async def test_deferred_invitation_uses_existing_social_graph_after_turn_release
     monkeypatch.setattr(free_explore, "get_profile", lambda: {"prompt": "我是机器狗", "traits": {"extraversion": 75}})
     monkeypatch.setattr(free_explore, "prompt_space_context", lambda: json.dumps(space, ensure_ascii=False))
     monkeypatch.setattr("cloud.go2.perception.identity.identity_skill.context", lambda: {})
-    monkeypatch.setattr("cloud.agents.go2.workflows.social.agent_names", lambda: {})
 
     class Model:
         def with_structured_output(self, *_args, **_kwargs):
             return self
 
         async def ainvoke(self, messages):
-            assert "peer_turn_completed" in messages[1].content
+            assert "peer_turn_completed" in messages[-1].content
             return {"decision": "send_message", "target": LAMP, "content": "现在愿意玩一局吗？",
                     "interaction_kind": "game_invite", "game_id": "rps_siege",
                     "reason": "用户要求这局游戏", "evidence_refs": ["activity_request"]}

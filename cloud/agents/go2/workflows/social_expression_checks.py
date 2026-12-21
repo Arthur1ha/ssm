@@ -30,7 +30,6 @@ def state():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('delivery', ['accepted', 'ok', 'unknown', 'rejected'])
 async def test_emotional_social_message_retains_delivery_result_without_physical_expression(tmp_path, monkeypatch, delivery):
-    monkeypatch.setattr('cloud.agents.go2.workflows.social.agent_names', lambda: {})
     sent = AsyncMock(return_value={'result': delivery})
     graph = build_social_graph(Model(), profile_loader=lambda: {'prompt': '小狗', 'traits': {'extraversion': 70}},
         can_send=lambda *_: True, send_message=sent, effect_ledger=FileEffectLedger(tmp_path / 'effects'))
@@ -44,7 +43,6 @@ async def test_emotional_social_message_retains_delivery_result_without_physical
 
 @pytest.mark.asyncio
 async def test_uncertain_social_delivery_is_not_retried(tmp_path, monkeypatch):
-    monkeypatch.setattr('cloud.agents.go2.workflows.social.agent_names', lambda: {})
     ledger = FileEffectLedger(tmp_path / 'effects')
     ledger.reserve('go2', 'go2:social:social-expression', 'social-expression', 'send_message',
                    'send_message', {'target': 'lamp', 'content': '真开心！', 'interaction_kind': 'message',

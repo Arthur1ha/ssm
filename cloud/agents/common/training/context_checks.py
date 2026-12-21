@@ -38,7 +38,6 @@ def teachings(monkeypatch, tmp_path):
                "traits": {"extraversion": 50}}
     for module in (lamp, robot):
         monkeypatch.setattr(module, "get_profile", lambda: profile)
-        monkeypatch.setattr(module, "agent_names", lambda: {})
     monkeypatch.setattr(lamp, "get_space_context", lambda *_a, **_k: {"peers": []})
     monkeypatch.setattr(robot, "prompt_space_context", lambda: {})
     monkeypatch.setattr(robot.go2, "state_snapshot", lambda: {"body_state": "lying"})
@@ -112,7 +111,10 @@ def test_new_session_sees_confirmed_teaching_and_current_state(teachings, role):
         else:
             assert context["device_state"]["body_state"] == "lying"
             assert training['transitions'] == []
-            events = training['catalog']['events']
+            assert 'catalog' not in training
+            from cloud.agents.common.training.model_context import training_view
+            index = training_view({'catalog': catalog_for(teachings.cards[role])})
+            events = index['catalog']['events']
             assert {'vision.owner_recognized', 'vision.stranger_recognized'} <= {row['id'] for row in events}
             assert all('params_schema' not in row for row in events)
 

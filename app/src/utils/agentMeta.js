@@ -1,4 +1,4 @@
-// 设备类别：tags 优先（来自 manifest），name 仅兜底。决定图标/状态文案/活跃判定。
+// 设备类别只读取 Card 声明，显示名称不参与分类。
 // Device identity and ordinary speech stay neutral; color never grants a capability.
 const DEVICE_INK = 'var(--color-text-muted)';
 
@@ -9,12 +9,6 @@ function agentKind(agent) {
   if (tags.includes('light_level')) return 'light';
   if (tags.includes('presence'))    return 'ir';
   if (tags.includes('sound'))       return 'sound';
-  const n = (agent.name || '').toLowerCase();
-  if (n.includes('led') || n.includes('rgb') || n.includes('ws2812') || n.includes('ring') || n.includes('灯')) return 'led';
-  if (n.includes('buz'))                        return 'buzzer';
-  if (n.includes('ir'))                         return 'ir';
-  if (n.includes('sound') || n.includes('mic')) return 'sound';
-  if (n.includes('light') || n.includes('lux')) return 'light';
   return agent.agent_type || 'device';
 }
 
@@ -40,23 +34,26 @@ const defaultAgentNames = {
   esp32_desk_led: '皮皮灯',
   go2: '呆呆狗',
 };
-let currentAgentNames = { ...defaultAgentNames };
+const currentAgentNames = new Map();
 
-function setAgentDisplayNames(names) {
-  currentAgentNames = { ...currentAgentNames, ...names };
-  window.dispatchEvent(new Event('agent-names-changed'));
+function setAgentDisplayNames(names, revision, baseline) {
+  let changed = false;
+  for (const [id,name] of Object.entries(names || {})) {
+    if (typeof name !== 'string' || !name.trim()) continue;
+    const previous = currentAgentNames.get(id);
+    // A delayed reconnect snapshot must not undo edits received while it was loading.
+    if (baseline && baseline.get(id) !== previous) continue;
+    if (Number.isInteger(revision) && revision < previous?.revision) continue;
+    currentAgentNames.set(id, {name, revision:revision ?? previous?.revision});
+    changed ||= name !== previous?.name;
+  }
+  if (changed) window.dispatchEvent(new Event('agent-names-changed'));
 }
 
 function getAgentDisplayName(agent) {
-  const id = typeof agent === 'string' ? agent : (agent?.agent_id || agent?.unit_id || '');
-  if (currentAgentNames[id]) return currentAgentNames[id];
-  const names = {
-    orchestrator: currentAgentNames.cloud_orchestrator,
-  };
-  if (names[id]) return names[id];
-  if (id.startsWith('esp32_')) return '桌面智能体';
-  if (id.startsWith('go2_')) return currentAgentNames.go2;
-  return typeof agent === 'object' && agent?.name || '智能体';
+  const id = typeof agent === 'string' ? agent : (agent?.unit_id || agent?.agent_id || '');
+  const key = id === 'orchestrator' ? 'cloud_orchestrator' : id;
+  return currentAgentNames.get(key)?.name || defaultAgentNames[key] || agent?.name || '智能体';
 }
 
 // Fixed openings based on the three personas, revised after user feedback.
@@ -100,12 +97,8 @@ function publicCapabilityText(value) {
     id => agentCapabilityLabel(id)) : '';
 }
 
-function isDeviceOnline(agent, unitData) {
-  if (!(agent?._online ?? agent?.online)) return false;
-  const connectionField = agent?.state_machine?.connection_field;
-  if (!connectionField) return true;
-  const state = unitData?.[agent.unit_id]?.state || agent.state || {};
-  return state[connectionField] === true;
+function isDeviceOnline(agent) {
+  return agent?.online === true;
 }
 
 // 灯的运行状态只使用契约中的三种状态，颜色参数独立显示。

@@ -41,6 +41,11 @@ def card_device_id(card: dict[str, Any]) -> str:
     return str(card.get("device_id") or card.get("parent_id") or card.get("unit_id") or "")
 
 
+def is_space_agent(card: dict, device_ids: set[str]) -> bool:
+    kind = card.get("agent_type")
+    return kind == "decision" or (kind != "sensor" and card_device_id(card) in device_ids)
+
+
 def group_cards_by_device(cards: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for card in cards.values():

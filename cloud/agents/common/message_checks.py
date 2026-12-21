@@ -32,8 +32,6 @@ def test_role_decisions_separate_instructions_request_and_live_facts(role, monke
                    "curiosity": 50, "extraversion": 50, "boldness": 50, "warmth": 50}}
     for module in (lamp, steward, robot):
         monkeypatch.setattr(module, "get_profile", lambda: profile)
-        if module is not steward:
-            monkeypatch.setattr(module, "agent_names", lambda: {"test": "测试角色"})
     space = {"peers": [], "activity": None, "recent_discoveries": []}
     monkeypatch.setattr(lamp, "get_space_context", lambda *a, **k: space)
     monkeypatch.setattr(steward, "get_space_context", lambda *a, **k: space)
@@ -352,3 +350,16 @@ def test_fallback_hides_unstructured_provider_diagnostics(message):
         "result": {"result": "error", "message": message}}])
     assert factual_fallback(current.agent_id, current.status, current) == "本次请求未完成。执行反馈：这一步暂时未完成"
     assert public_reply_text("Hello, how are you?") == "Hello, how are you?"
+
+
+def test_role_with_local_device_state_keeps_full_evidence_outside_model_context():
+    own = {"unit_id": "go2", "agent_type": "robot", "online": True}
+    lamp = {"unit_id": "lamp", "agent_type": "actuator", "online": False}
+    context = {"agent_context": {"identity": {"agent_id": "go2"}},
+               "device_state": {"connected": True}, "space": {"peers": [own, lamp]}}
+    messages = role_messages("角色", "你好", context=context)
+    sent = json.loads(messages[1].content.split("\n", 1)[1])
+    assert sent["space"]["peers"] == [lamp]
+    assert sent["agent_context"]["identity"]["online"] is True
+    assert sent["device_state"] == context["device_state"]
+    assert context["space"]["peers"] == [own, lamp]

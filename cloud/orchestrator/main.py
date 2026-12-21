@@ -54,8 +54,8 @@ BROKER_USER   = os.getenv("MQTT_ORCHESTRATOR_USER") or os.getenv("MQTT_USER", ""
 BROKER_PASSWD = os.getenv("MQTT_ORCHESTRATOR_PASSWORD") or os.getenv("MQTT_PASSWORD", "")
 ORCHESTRATOR_ID = "cloud_orchestrator"
 
-state = SharedState()
 registry = CardRegistry()   # 编排器进程自有 CardRegistry（MQTT retained 保证与 api 同源）
+state = SharedState(registry)
 event_queue: queue.Queue = queue.Queue()
 _connected  = False
 _announced  = False
@@ -342,11 +342,9 @@ def on_message(client, userdata, msg):
         unit_id  = parts[2]
         msg_type = parts[3]
 
-        if msg_type == "manifest" and isinstance(payload, dict):
-            state.on_manifest(unit_id, payload)
-            return
-
-        if msg_type in ("state", "event") and isinstance(payload, dict):
+        # The registry already accepted or rejected the state. Never save
+        # a parallel raw copy that could resurrect stale device revisions.
+        if msg_type == "event" and isinstance(payload, dict):
             state.on_agent_msg(unit_id, msg_type, payload, received_at=received_at)
 
         return

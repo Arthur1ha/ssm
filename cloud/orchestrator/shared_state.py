@@ -1,36 +1,29 @@
 # shared_state.py — Thread-safe store for MQTT and the coordinator task loop
 
 import threading
-import json
 import time
+from copy import deepcopy
+
+from cloud.cards.registry import CardRegistry
 
 
 class SharedState:
-    def __init__(self):
+    def __init__(self, registry: CardRegistry | None = None):
+        self._registry = registry or CardRegistry()
         self._lock = threading.Lock()
-        self._sensors         = {}   # unit_id → { state, event, report }
-        self._actuators       = {}   # unit_id → { state, report }
-        self._manifests       = {}   # unit_id → manifest payload（用于按 agent_type 分桶）
+        self._events = {}
         self._decision_active = False
-        self._sessions        = {}   # session_id → trusted context metadata
-
-    # ── MQTT message ingestion ────────────────────────────────
-
-    def on_manifest(self, unit_id: str, payload: dict):
-        with self._lock:
-            self._manifests[unit_id] = payload
+        self._sessions = {}
 
     def on_agent_msg(self, unit_id: str, msg_type: str, payload: dict,
                      *, received_at: float | None = None):
-        with self._lock:
-            bucket = self._actuators if self._is_actuator(unit_id) else self._sensors
-            if unit_id not in bucket:
-                bucket[unit_id] = {}
+        if msg_type == "event":
             snapshot = dict(payload)
             snapshot.pop("_received_at", None)
             if received_at is not None:
                 snapshot["_received_at"] = received_at
-            bucket[unit_id][msg_type] = snapshot
+            with self._lock:
+                self._events[unit_id] = snapshot
 
     def set_decision_active(self, active: bool):
         with self._lock:
@@ -38,13 +31,17 @@ class SharedState:
 
     # ── Read helpers ──────────────────────────────────────────
 
-    def sensor_snapshot(self) -> dict:
-        with self._lock:
-            return json.loads(json.dumps(self._sensors))
-
     def actuator_snapshot(self) -> dict:
+        """Read live, accepted physical facts for the shared lamp dispatch preflight."""
+        return {uid: {"state": card["state"]} for uid, card in self._registry.get_all_cards().items()
+                if card.get("agent_type") == "actuator" and card.get("state")}
+
+    def sensor_snapshot(self) -> dict:
+        observed = self._registry.sensor_states()
         with self._lock:
-            return json.loads(json.dumps(self._actuators))
+            for uid, event in self._events.items():
+                observed.setdefault(uid, {})["event"] = deepcopy(event)
+        return observed
 
     def is_phone_active(self) -> bool:
         with self._lock:
@@ -80,7 +77,3 @@ class SharedState:
         """Remove only one session's ephemeral task/results metadata."""
         with self._lock:
             self._sessions.pop(session_id, None)
-
-    def _is_actuator(self, unit_id: str) -> bool:
-        """按 manifest agent_type 判定执行器；未知默认非执行器（进 sensor 桶）。"""
-        return self._manifests.get(unit_id, {}).get("agent_type") == "actuator"

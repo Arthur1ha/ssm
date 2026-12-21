@@ -7,7 +7,6 @@ from copy import deepcopy
 
 from cloud.agents.go2.personality.behavior import reply_persona
 from cloud.agents.go2.personality.profile import get_profile
-from cloud.personality.names import agent_names
 from cloud.agents.common.messages import role_messages
 from cloud.agents.common.agent_context import build_agent_context
 from cloud.agents.common.training.context import TRAINING_OVERVIEW, decision_context
@@ -48,9 +47,7 @@ def build_messages(run, *, supplement: str = "", space_id: str = "main",
     space = prompt_space_context()
     if isinstance(space, str):
         space = json.loads(space)
-    context = {"agent_names": agent_names(), "connected": go2.is_connected,
-               "body_state": getattr(go2, "body_state", "unknown"),
-               "device_state": go2.state_snapshot() if hasattr(go2, "state_snapshot") else {},
+    context = {"device_state": go2.state_snapshot() if hasattr(go2, "state_snapshot") else {},
                "identity": identity_skill.context(),
                "space": space,
                "training": decision_context("go2", space_id=space_id,

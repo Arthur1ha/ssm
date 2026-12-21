@@ -17,6 +17,14 @@
 - 编排器使用 `unit_id=cloud_orchestrator`，另发布同路径 status；只进入同伴视图。保留的 card 不证明在线。
 - `ts` 为 Unix 秒；ESP32 未校时时为 `null`，不作为新鲜观察。retained 回放不刷新原观测时间。
 
+## 空间成员视图
+
+空间上下文、`list_peers` 与 `list_agents` 按 `unit_id` 标识成员。总管家是云端决策角色，可参与协作，不进入物理设备列表或设备计数。普通上下文和 `list_agents` 提供技能索引，指定 `list_agents(unit_id)` 才返回所选成员的公开技能说明、参数和观测声明。
+
+注册表的 `service_online` 表示 MQTT 服务在线，仅供内部使用。设备快照、同伴、工具及 `/api/devices` 与 SSE 共用布尔 `online`。服务离线时为假；服务在线且 Card 未声明 `state_machine.connection_field` 时为真。声明连接字段时，须有有效期内的布尔真值，丢失、断开、过期均为离线。离线后须重新收到有效连接观测，旧快照不可恢复在线。设备离线时不接受新对话或同伴互动，仍可建立连接、停止和追查原任务回执。在线不授予动作权限，也不证明动作完成。
+
+`/api/events` 的 `device` 事件以 `unit_id` 标识设备单元；卡片、连接和整机状态变化按受影响单元发送 `online`，物理状态在 `state`。名称以 `GET /api/agents/names` 的 `unit_id → name` 映射为准，改名后向当前空间广播 `agent_name` 事件 `{unit_id,name,revision}`，重连重新读取；旧版本不得覆盖新名称。
+
 ## 状态快照
 
 | 来源 | 字段与语义 |

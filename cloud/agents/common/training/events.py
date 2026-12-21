@@ -8,7 +8,10 @@ from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 import math
+import time
 
+from cloud.cards.registry import device_online
+from cloud.personality.names import display_name
 from cloud.agents.common.training.colors import COLOR_IDS, color_category
 
 
@@ -208,6 +211,7 @@ def event_sources_for(target, cards=None, *, source_partitions=None):
                       if card.get('agent_type') == 'decision'})
     values = cards.values() if isinstance(cards, dict) else cards
     sources = []
+    now = time.time()
     for card in sorted(values, key=lambda item: item.get('unit_id', '')):
         if card.get('unit_id') == target.get('unit_id') or card.get('agent_type') == 'sensor':
             continue
@@ -257,8 +261,9 @@ def event_sources_for(target, cards=None, *, source_partitions=None):
                 'unit_id': card['unit_id'], 'space_id': 'main', 'records': {}, 'workboards': {}})
                 if source_partitions is not None else None)
             executions = execution_subjects_for(card['unit_id'], capability_hash=source_hash, data=supplied)
-        sources.append({'unit_id': card['unit_id'], 'name': card.get('name') or card['unit_id'],
-                        'online': card.get('online') is True, 'state_fields': state_fields,
+        uid = card['unit_id']
+        sources.append({'unit_id': uid, 'name': display_name(uid, card.get('name') or uid),
+                        'online': device_online(card, now), 'state_fields': state_fields,
                         'parameters': parameters, 'actions': list(actions.values()), 'executions': executions})
     return sources
 

@@ -6,13 +6,15 @@ import math
 import time
 from typing import Any
 
-from cloud.cards.registry import CardRegistry
-from cloud.space.registry import SpaceRegistry, card_device_id, get_space_registry
+from cloud.cards.registry import CardRegistry, device_online
+from cloud.space.registry import SpaceRegistry, card_device_id, get_space_registry, is_space_agent
 from cloud.space.freshness import state_validity
+from cloud.personality.names import display_name
+from cloud.space.decisions import state_labels
 
 _STATE_FIELDS = ("connection_state", "life_state", "body_state",
            "body_confirmation", "control_mode", "autonomy_mode", "epoch", "revision",
-           "state_schema_version", "ism", "connected", "battery_soc", "brightness")
+           "state_schema_version", "ism", "connected", "battery_soc", "brightness", "r", "g", "b", "count")
 
 
 def _state_summary(state: Any, now: float, *, online: bool | None = None) -> dict[str, Any]:
@@ -35,6 +37,7 @@ def list_peers(
     *,
     initiator_unit_id: str,
     include_self: bool = False,
+    runtime_snapshot: tuple[dict, dict] | None = None,
     now: float | None = None,
 ) -> list[dict[str, Any]]:
     """List public peers for one member of the configured space.
@@ -45,10 +48,9 @@ def list_peers(
     instant = time.time() if now is None else now
     space = (space_registry or get_space_registry()).get_space()
     device_ids = set(space["device_ids"])
-    cards, status_times = registry.get_runtime_snapshot()
+    cards, status_times = runtime_snapshot or registry.get_runtime_snapshot()
     initiator = cards.get(initiator_unit_id)
-    is_decision = bool(initiator and initiator.get("agent_type") == "decision")
-    if not is_decision and not (initiator and card_device_id(initiator) in device_ids):
+    if not initiator or not is_space_agent(initiator, device_ids):
         return []
 
     peers: list[dict[str, Any]] = []
@@ -57,23 +59,21 @@ def list_peers(
             continue
         device_id = card_device_id(card)
         agent_type = card.get("agent_type")
-        if agent_type == "sensor" or (agent_type != "decision" and device_id not in device_ids):
+        if not is_space_agent(card, device_ids):
             continue
         status_id = device_id if device_id in status_times else unit_id
         observed_at = status_times.get(status_id)
-        state_summary = _state_summary(card.get("state"), instant, online=bool(card.get("online")))
-        connection_field = (card.get("state_machine") or {}).get("connection_field")
-        device_connected = (
-            state_summary.get(connection_field)
-            if state_summary["status"] == "current" and connection_field else None
-        )
+        online = observed_at is not None and device_online(card, instant)
+        state_summary = _state_summary(card.get("state"), instant, online=online)
+        labels = state_labels(card, state_summary)
+        if labels:
+            state_summary["labels"] = labels
         peers.append({
             "unit_id": unit_id,
+            "name": display_name(unit_id, card.get("name") or unit_id),
+            "online": online,
             "device_id": device_id,
-            "name": card.get("name") or unit_id,
             "agent_type": agent_type,
-            "online": bool(card.get("online")) and observed_at is not None,
-            "device_connected": device_connected if isinstance(device_connected, bool) else None,
             "skills": [
                 {key: skill[key] for key in ("id", "name", "tags", "params_schema") if key in skill}
                 for skill in card.get("skills", []) if isinstance(skill, dict)

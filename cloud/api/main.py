@@ -153,6 +153,24 @@ def _on_esp32_connect(client, userdata, flags, rc):
         logger.info("[ESP32Agent MQTT] Connected and subscribed")
 
 
+def _notify_peer_status(unit_id: str, online: bool) -> None:
+    if _peer_status_seen.get(unit_id, False) == online:
+        return
+    _peer_status_seen[unit_id] = online
+    agent = esp32_agent_mod.get_agent()
+    if agent and agent.get_autonomy_mode() == "reactive":
+        agent.push_sensor_event(f"peer_{unit_id}", {"online": online, "ts": int(time.time())},
+                                event_kind="status")
+
+
+def _expire_device_links() -> None:
+    # No MQTT message arrives when the last valid connection observation ages out.
+    for uid, online in get_registry().get_link_statuses().items():
+        if not online and _peer_status_seen.get(uid):
+            _notify_peer_status(uid, False)
+            intents_module.broadcast_device_status(uid)
+
+
 def _on_esp32_message(client, userdata, msg):
     topic = msg.topic
     raw = msg.payload.decode()
@@ -220,15 +238,11 @@ def _on_esp32_message(client, userdata, msg):
                             status="offline", owner=state.get("owner", ""),
                             error="device_offline")
                         get_activity_store().activate(activity["activity_id"])
-        if unit_id == "go2" and msg_type == "status":
-            online = raw.strip() == "online"
-            if not online:
-                peer_gateway.cancel_pending(target_unit_id="go2", reason="target_offline")
-            if _peer_status_seen.get(unit_id) != online:
-                _peer_status_seen[unit_id] = online
-                agent = esp32_agent_mod.get_agent()
-                if agent and agent.get_autonomy_mode() == "reactive":
-                    agent.push_sensor_event("peer_go2", {"online": online, "ts": int(time.time())}, event_kind='status')
+        if unit_id == "go2" and msg_type == "status" and raw.strip() != "online":
+            peer_gateway.cancel_pending(target_unit_id="go2", reason="target_offline")
+        if msg_type in {"status", "card", "manifest"} or change:
+            for uid, online in get_registry().get_link_statuses(unit_id).items():
+                _notify_peer_status(uid, online)
         if unit_id == "esp32_desk" and msg_type == "status" and raw.strip() != "online":
             peer_gateway.cancel_pending(target_unit_id=os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led"),
                                         reason="target_offline")
@@ -403,6 +417,7 @@ async def lifespan(app):
         last_go2_heartbeat = time.monotonic()
         while True:
             await asyncio.sleep(1)
+            _expire_device_links()
             last_control = publish_control_change(last_control)
             from cloud.esp32.physical_tasks import observed_result, receipt_query
             for task_id in _esp32_state.receipt_queries_due():

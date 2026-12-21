@@ -96,7 +96,6 @@ def select_response(policy: dict, candidates: list[dict], event: dict,
 
 def _prompt(agent, state: ReactiveState):
     from cloud.agents.lamp.personality.profile import get_profile
-    from cloud.personality.names import agent_names
     from cloud.space.context import get_space_context
     from cloud.agents.common.training.context import decision_context
 
@@ -159,7 +158,7 @@ def _prompt(agent, state: ReactiveState):
                                       query=str((space.get('activity') or {}).get('context') or ''),
                                       space=space, lamp_agent=agent),
                                   "observations": state["sense"], "space": space,
-                                  "agent_names": agent_names(), "games": games,
+                                  "games": games,
                                   "training": decision_context(agent._find_led_unit(),
                                                                origin_kind='agent_autonomous')}) + observed_tool_messages(state.get("steps", []))
 
@@ -810,9 +809,7 @@ def prepare_sensor_event(agent, event: dict, *, now: float | None = None) -> tup
         peers = list_visible_peers(agent._find_led_unit())
     except Exception:
         peers = []
-    peer_sig = tuple((peer.get("unit_id"), peer.get("online"),
-                      peer.get("device_connected"))
-                     for peer in peers)
+    peer_sig = tuple((peer.get("unit_id"), peer.get("online")) for peer in peers)
     signature = (
         profile["revision"], stable_level, sense["time_period"],
         rule_sig, peer_sig, tuple(sense["proactive_hints"]),

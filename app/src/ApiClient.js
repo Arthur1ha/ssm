@@ -75,7 +75,7 @@ class ApiClient extends EventTarget {
     };
     source.onmessage = forward;
     [
-      'device', 'lease', 'session_ended',
+      'device', 'agent_name', 'lease', 'session_ended',
       'run_stage', 'agent_progress', 'agent_reply', 'reply_error',
       'activity', 'peer_message', 'training.proposed', 'training.updated', 'training.loaded', 'training.applied', 'training.reset',
     ].forEach(name => source.addEventListener(name, forward));

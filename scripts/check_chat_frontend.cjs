@@ -56,12 +56,12 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         window.__workspaceSource=props.record || props.proposal;
         return React.createElement('div', {style:{height:120}}, '设备状态');
       };
-      window.lamp = {unit_id:'esp32_desk_led', name:'皮皮灯', _online:true, transport:{},
+      window.lamp = {unit_id:'esp32_desk_led', name:'皮皮灯', online:true, transport:{},
         state_machine:{state_field:'ism',states:['OFF','ON','BLINKING'],transitions:[],views:{}},
         modes:[],widgets:[],skills:[],suggestions:['调成暖白色','把灯调成适合阅读的亮度和色温','闪烁三次提醒我']};
       window.root = ReactDOM.createRoot(document.getElementById('root'));
       window.device = (online = true, key = 'device') => root.render(React.createElement(FsmDevicePage, {
-        key, unitId:lamp.unit_id, device:{...lamp,_online:online}, liveState:{state:{ism:'ON',ts:Date.now()/1000}},
+        key, unitId:lamp.unit_id, device:{...lamp,online:online}, liveState:{state:{ism:'ON',ts:Date.now()/1000}},
         actor:'visitor', sessionId:'chat-test', onBack() {},
       }));
       sessionStorage.setItem('ssm_chat:chat-test:device:esp32_desk_led', JSON.stringify([

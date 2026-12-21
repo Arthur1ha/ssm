@@ -1,6 +1,7 @@
 /* useSsmCore — read-only device snapshot + authenticated server events. */
-const _EXCL_TYPES = new Set(['decision']);
-const _EXCL_PLAT = new Set(['cloud']);
+function isSpaceDevice(device) {
+  return Boolean(device?.unit_id && device.agent_type && device.agent_type !== 'decision' && device.hw_platform !== 'cloud');
+}
 
 function mergeDeviceState(previous, unitId, state, cursors = new Map()) {
   if (!state || typeof state !== 'object' || !Object.keys(state).length) return previous;
@@ -21,6 +22,7 @@ function useSsmCore() {
   const [unitData, setUnitData] = useState({});
   const refreshSeqRef = useRef(0);
   const stateCursors = useRef(new Map());
+  const liveStatus = useRef(new Map());
 
   useEffect(() => {
     const detach = companionPresentation.attach(apiClient);
@@ -31,18 +33,17 @@ function useSsmCore() {
     companionPresentation.syncDevices(agents, unitData, connected && apiClient.devicesSynced !== false);
   }, [agents, unitData, connected]);
 
-  const normalizeDevices = useCallback(devices => (Array.isArray(devices) ? devices : [])
-    .filter(device => device.agent_type && !_EXCL_TYPES.has(device.agent_type) && !_EXCL_PLAT.has(device.hw_platform))
-    .map(device => ({ ...device, _online: device.online ?? device._online ?? false })), []);
-
   const refreshAgents = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
+    // A delta received after the request began takes precedence over its snapshot.
+    liveStatus.current.clear();
     setLoadingAgents(true);
     setAgentsError('');
     try {
       const devices = await apiClient.request('/api/devices');
       if (seq !== refreshSeqRef.current) return [];
-      const list = normalizeDevices(devices);
+      const list = (Array.isArray(devices) ? devices : []).filter(isSpaceDevice)
+        .map(device => ({...device, online:liveStatus.current.get(device.unit_id) ?? device.online === true}));
       setAgents(list);
       setUnitData(previous => list.reduce(
         (data, device) => mergeDeviceState(data, device.unit_id, device.state, stateCursors.current), previous
@@ -58,7 +59,7 @@ function useSsmCore() {
     } finally {
       if (seq === refreshSeqRef.current) setLoadingAgents(false);
     }
-  }, [normalizeDevices]);
+  }, []);
 
   useEffect(() => { refreshAgents(); }, [refreshAgents]);
 
@@ -79,8 +80,9 @@ function useSsmCore() {
       const payload = outer.payload || outer.data || outer;
       const kind = outer.type || payload.type || outer.event;
       if (!['device', 'card', 'status', 'state', 'event'].includes(kind)) return;
-      const unitId = payload.unit_id || payload.agent_id;
+      const unitId = payload.unit_id;
       if (!unitId) return;
+      if (typeof payload.online === 'boolean') liveStatus.current.set(unitId, payload.online);
       const isCardUpdate = Object.prototype.hasOwnProperty.call(payload, 'card');
       if (isCardUpdate) {
         ++refreshSeqRef.current;
@@ -91,11 +93,11 @@ function useSsmCore() {
         if (isCardUpdate) {
           const kept = previous.filter(device => device.unit_id !== unitId
             && !(card && device.unit_id === card.device_id && card.unit_id !== card.device_id));
-          return card ? [...kept, { ...card, _online: payload.online ?? card.online ?? false }] : kept;
+          return isSpaceDevice(card) ? [...kept, { ...card, online:payload.online ?? card.online === true }] : kept;
         }
-        return previous.map(device => device.unit_id === unitId || device.device_id === unitId || device.parent_id === unitId
-          ? { ...device, _online: payload.online ?? device._online }
-          : device);
+        if (typeof payload.online !== 'boolean') return previous;
+        return previous.map(device => device.unit_id === unitId && device.online !== payload.online
+          ? { ...device, online:payload.online } : device);
       });
       if (isCardUpdate) {
         setUnitData(previous => payload.card

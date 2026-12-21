@@ -57,8 +57,6 @@ def contexts(tmp_path, monkeypatch):
              'interaction_history': {'kind': 'history', 'events': []}}
     for role, module in [('go2', go2), ('lamp', lamp), ('steward', steward)]:
         monkeypatch.setattr(module, 'get_profile', lambda role=role: deepcopy(PROFILES[role]))
-        if module is not steward:
-            monkeypatch.setattr(module, 'agent_names', lambda: {})
         monkeypatch.setattr('cloud.agents.' + role + '.personality.profile.get_profile',
                             lambda role=role: deepcopy(PROFILES[role]))
         remember(role, key='quiet', kind='preference', content='用户喜欢安静陪伴，少主动打扰',

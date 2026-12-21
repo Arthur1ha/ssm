@@ -18,13 +18,13 @@ const {activityMemberView,processSteps,activityProcessRows,activityMessageReceip
   activityDecisionBasis,activityDecisionText,activityDecisionEvidence,projectActivityEvents} = context;
 const sseReplay=process.env.SSM_ACTIVITY_SSE_REPLAY ? JSON.parse(fs.readFileSync(process.env.SSM_ACTIVITY_SSE_REPLAY,'utf8')) : null;
 const now = Date.now()/1000;
-const go2 = {unit_id:'go2',name:'呆呆狗',agent_type:'robot',_online:true,
+const go2 = {unit_id:'go2',name:'呆呆狗',agent_type:'robot',online:true,
   state_machine:{state_field:'body_state',regions:[
     {id:'activity',state_field:'activity_state',states:['active','rest'],views:{active:{label:'活跃'},rest:{label:'休息'}}},
     {id:'life',state_field:'life_state',states:['idle','play'],views:{idle:{label:'空闲'},play:{label:'玩耍'}}},
     {id:'body',state_field:'body_state',states:['standing','moving'],views:{standing:{label:'站立'},moving:{label:'移动中'}}},
   ]}};
-const lamp = {unit_id:'esp32_desk_led',name:'皮皮灯',agent_type:'actuator',tags:['lighting'],_online:true};
+const lamp = {unit_id:'esp32_desk_led',name:'皮皮灯',agent_type:'actuator',tags:['lighting'],online:true};
 const states = {go2:{state:{connected:true,activity_state:'active',life_state:'play',body_state:'standing',
   body_confirmation:'observed',body_telemetry_fresh:true,autonomy_mode:'free_explore',_received_at:now}},
   esp32_desk_led:{state:{ism:'ON',r:0,g:0,b:255,brightness:120,autonomy_mode:'reactive',_received_at:now}}};

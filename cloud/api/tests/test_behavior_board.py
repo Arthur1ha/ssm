@@ -229,7 +229,7 @@ def test_layout_rejects_nonfinite_anchor_coordinates(coordinate, role):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('outcome', ['ok', 'timeout', 'unselected_guard'])
 async def test_triangle_executes_exact_saved_behavior_at_original_physical_gates(
-        client, visual_api, device, entry, monkeypatch, outcome):
+        client, visual_api, device, entry, monkeypatch, outcome, connected_go2):
     from cloud.agents.go2 import graph
     from cloud.go2.router import ChatRequest, go2_chat
     from cloud.go2 import service as go2_service
@@ -242,6 +242,7 @@ async def test_triangle_executes_exact_saved_behavior_at_original_physical_gates
         'session_id': 'saved-editor', 'expires_at': time.time() + 300})
     robot, _ = device
     monkeypatch.setattr(graph, 'go2', robot)
+    monkeypatch.setattr('cloud.go2.router.go2', robot)
     monkeypatch.setattr(go2_service, 'prepare_user_goal',
                         _confirmed_handoff)
     model = ScriptedModel([AIMessage(content='动作组合已完成。')])

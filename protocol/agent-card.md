@@ -13,7 +13,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | `skills` | 必填数组，可为空；每项含 `id/name/description/tags/params_schema/invoke.action` |
 | `tags/services/state_machine/modes/telemetry/widgets/suggestions` | 可选，缺失按空集合处理 |
 
-- Card 不含 `online/state/training_capabilities`。Registry 分别保存卡片、在线状态与物理状态，`/api/devices` 和 SSE 合成读取快照。
+- Card 不含 `online/service_online/state/training_capabilities`。Registry 分别保存卡片、服务状态与物理状态，运行快照和显示名遵循[空间成员视图](topics.md#空间成员视图)。
 - `GET /api/devices/{unit_id}/agent` 返回原始静态 Card；未发现时返回 404。
 - PWA 端点必须是同源 `/api/` 路径。`invoke.transport` 可覆盖单技能传输；服务令牌仅允许发送至经校验的本设备内部端点。
 - Card 只描述能力，身份、权限及实时执行门禁由服务端校验。
@@ -137,7 +137,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 
 ## 配置与执行接口
 
-模型工具 `list_training` 默认返回分页索引，转换索引仅列可教导项；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。未指定 ID 时，即使 `details=true` 也只返回索引。指定确切对象、转换或事件 ID 时，仅返回所选类别及对象，忽略浏览用的 `offset/limit`；`details=true` 返回其完整详情，确切转换 ID 可读取不可教导项的属性。`context_page` 标记内容层级、查询是否限定 ID、分页总数和剩余页，`missing_ids` 按类别报告未找到的请求 ID。ID 查询中其他类别的空列表不表示该类没有对象。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
+普通决策只携带教导概览和已保存配置索引，`list_training` 成功后才向模型提供 `propose_training` 和完整编写说明。模型工具 `list_training` 默认返回分页索引，转换索引仅列可教导项；完整参数以 [ListTraining](../cloud/agents/common/training/tools.py) schema 为准。未指定 ID 时，即使 `details=true` 也只返回索引。指定确切对象、转换或事件 ID 时，仅返回所选类别及对象，忽略浏览用的 `offset/limit`；`details=true` 返回其完整详情，确切转换 ID 可读取不可教导项的属性。`context_page` 标记内容层级、查询是否限定 ID、分页总数和剩余页，`missing_ids` 按类别报告未找到的请求 ID。ID 查询中其他类别的空列表不表示该类没有对象。当前页未列出不表示对象不存在，索引不替代执行器对完整定义、能力指纹及权限的复核。HTTP 读取接口继续返回其当前完整投影。
 
 配置存在性与执行资格分别投影：角色决策上下文与只读查询保留当前存储中未删除的行为和响应策略，不因禁用、能力指纹不符、定义失效或调用来源不符而隐去对象。行为索引包含已声明的 `origins`；已知执行限制以 `executable=false/execution_reasons` 表示，响应策略的定义有效性以 `valid/validation_reasons` 表示，启用状态仍由 `desired_status` 表示。缺少执行限制字段不表示获准执行；索引可用于读取确切定义和解释限制，不能恢复失效配置、绕过确认或替代派发时复核。当前查看对象及未保存草案仅提供指代上下文，本轮用户原话决定是否修改它们或创建独立对象。运行步骤索引保留配置查询当时的设备、空间、目录修订、已找到对象及版本、执行限制、缺失 ID 与分页范围；后续轮次沿用这些查询结论，完整定义按原步骤读取，历史查询不替代执行时复核。
 

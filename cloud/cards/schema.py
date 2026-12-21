@@ -194,5 +194,6 @@ class AgentCard(TypedDict):
 class DeviceSnapshot(AgentCard):
     """静态 Card 与独立 MQTT 在线、状态消息合成的设备视图。"""
 
-    online: bool
+    service_online: bool  # MQTT 服务可达
+    online: bool  # 服务可达且设备声明的连接已确认
     state: dict

@@ -16,7 +16,6 @@ from cloud.agents.common.messages import EXPRESSION_GUIDANCE
 from cloud.agents.common.agent_context import build_agent_context, CONTEXT_GUIDANCE
 from cloud.agents.common.messages import context_message
 from cloud.agents.common.runner import invoke_blocking
-from cloud.personality.names import agent_names
 from cloud.peers.games.base import GAME_CONTEXT_GUIDANCE
 
 class SocialDecision(EmotionModel):
@@ -78,9 +77,8 @@ def build_social_graph(
 
     async def decide(state: SocialState) -> SocialState:
         profile = await invoke_blocking(profile_loader)
-        names = agent_names()
-        targets = [{"unit_id": peer.get("unit_id"), "name": names.get(peer.get("unit_id"), peer.get("name")),
-                    "skills": (peer.get("skills") or [])[:5]} for peer in state["peers"]]
+        targets = [{"unit_id": peer.get("unit_id"), "name": peer.get("name"),
+                    "skills": [skill.get("id") for skill in peer.get("skills") or []]} for peer in state["peers"]]
         prompt = (
             f"你的社交主动性：{profile['traits']['extraversion']}/100。"
             "结合当前活动与可靠发现判断是否要向同伴发一条有价值的短消息；"

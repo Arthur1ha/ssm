@@ -82,12 +82,12 @@ async def test_read_state_tool_returns_cache_metadata_without_raw_payload(monkey
 
 
 def test_steward_prompt_context_and_state_tool_share_filtered_observations(monkeypatch):
-    monkeypatch.setattr(state_view, "get_space_registry", lambda: SimpleNamespace(
+    monkeypatch.setattr("cloud.space.registry._registry", SimpleNamespace(
         get_space=lambda: {"device_ids": ["esp32_desk"]}))
-    monkeypatch.setattr(state_view, "get_space_context", lambda *_a, **_k: {
-        "peers": [], "environment": [{"source": "other", "status": "current",
-            "as_of": NOW, "values": {"value": 123}}], "constraints": [],
-        "activity": None, "recent_discoveries": [], "decision_evidence": ["old"]})
+    monkeypatch.setattr("cloud.space.context.get_activity_store", lambda: SimpleNamespace(
+        current=lambda **k: None))
+    monkeypatch.setattr("cloud.space.context.get_constraint_store", lambda: SimpleNamespace(
+        list_for=lambda *a, **k: []))
     state = cache({"esp32_desk_light": {"state": {"value": 818, "ts": NOW - 1}}})
     registry = SimpleNamespace(get_all_cards=lambda: {})
     context = state_view.steward_space_context(state=state, registry=registry, now=NOW)

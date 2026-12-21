@@ -1,6 +1,7 @@
 """Administrator identity, autonomy, semantic-memory and growth settings."""
 
 import uuid
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Literal
 
@@ -9,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from cloud.personality.store import RevisionConflict
 from cloud.api.auth import require_admin, require_admin_csrf, require_session, session_is_active
-from cloud.personality.names import agent_names
+from cloud.personality.names import agent_names, role_for_unit
 from cloud.personality.preferences import AutonomyPreferences, MotivationLevel
 from cloud.agents.common.memory.models import MemorySubject, MemoryTopic
 from cloud.agents.common.memory.store import (
@@ -50,22 +51,14 @@ class MemoryUpdate(MemoryRevision):
 
 
 def _role(agent_id: str) -> str:
-    roles = {"cloud_orchestrator": "steward", "esp32_desk_led": "lamp", "go2": "go2"}
-    if agent_id not in roles:
+    role = role_for_unit(agent_id)
+    if role is None:
         raise HTTPException(status_code=404, detail="unknown agent")
-    return roles[agent_id]
+    return role
 
 
 def _module(agent_id: str):
-    if agent_id == "cloud_orchestrator":
-        from cloud.agents.steward.personality import profile
-    elif agent_id == "esp32_desk_led":
-        from cloud.agents.lamp.personality import profile
-    elif agent_id == "go2":
-        from cloud.agents.go2.personality import profile
-    else:
-        raise HTTPException(status_code=404, detail="unknown agent")
-    return profile
+    return import_module(f"cloud.agents.{_role(agent_id)}.personality.profile")
 
 
 @router.get("/names")
@@ -83,7 +76,12 @@ def put_personality(agent_id: str, request: PersonalityUpdate,
                     session: dict = Depends(require_admin_csrf)):
     changes = request.model_dump(exclude_unset=True)
     try:
-        return {**_module(agent_id).update_profile(changes, session), "cognition_supported": True}
+        profile = _module(agent_id).update_profile(changes, session)
+        if "name" in changes:
+            from cloud.api.intents import _events
+            _events.broadcast({"type": "agent_name", "unit_id": agent_id,
+                               "name": profile["name"], "revision": profile["revision"]})
+        return {**profile, "cognition_supported": True}
     except RevisionConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

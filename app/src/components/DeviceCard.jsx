@@ -1,7 +1,7 @@
 /* 首页设备入口：名称和当前状态只出现一次，整行可进入设备页。 */
 function HomeDeviceRow({ agent, unitData, connected }) {
   const uid = agent.unit_id;
-  const online = connected && isDeviceOnline(agent, unitData);
+  const online = connected && isDeviceOnline(agent);
   const stateLabel = getStateLabel(agent, unitData);
   const detail = !connected ? '状态待同步'
     : !online ? '离线'

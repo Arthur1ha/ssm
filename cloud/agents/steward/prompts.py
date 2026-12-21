@@ -11,7 +11,6 @@ from cloud.agents.steward.personality.profile import get_profile
 from cloud.agents.steward.personality.behavior import clarification_guidance, current_persona
 from cloud.agents.steward.tools.state import steward_space_context as get_space_context
 from cloud.orchestrator import tools as transport
-from cloud.personality.names import display_name
 from cloud.agents.common.training.context import TRAINING_OVERVIEW
 
 
@@ -42,16 +41,13 @@ def build_messages(current: Run, supplemental: str = "", *, execution_context=No
                      content_hash=hashlib.sha256(profile["prompt"].encode()).hexdigest(),
                      prompt_trimmed=False)
     space = get_space_context(state=transport._state, registry=transport._registry)
-    names = {peer["unit_id"]: display_name(peer["unit_id"], peer.get("name") or peer["unit_id"])
-             for peer in space.get("peers", []) if peer.get("unit_id") and peer["unit_id"] != profile["agent_id"]}
-    names[profile["agent_id"]] = profile["name"]
-    data = {"agent_names_by_id": names, "space": space}
+    data = {"space": space}
     current.decision_space = deepcopy(data["space"])
     data["agent_context"] = build_agent_context("steward", profile=profile,
         query=current.goal, execution_context=execution_context, space=data["space"])
     prompt = (
         f"澄清偏好：{clarification}\n"
-        "你负责理解用户目标并协调当前空间的智能体；只用设备卡公开的技能，"
+        "你是空间的云端管家，负责理解用户目标并协调空间成员。统计设备时排除管家等 decision 角色。只用设备卡公开的技能，"
         "不构造传输地址或权限。临时动作、长期教导、空间要求和自主活动按用户本意区分。"
         "用户表达当前情境时，语义选择已有教导；不据此开启自主活动或修改全局默认。"
         "自主活动中的具体行为和游戏由设备自己决定；需要转达时保留用户指定的发起方和受邀方。"

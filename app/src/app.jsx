@@ -132,8 +132,29 @@ function App({ session, logout, refreshSession }) {
   useEffect(() => {
     const onNamesChanged = () => setAgentNamesRevision(value => value + 1);
     window.addEventListener('agent-names-changed', onNamesChanged);
-    apiClient.request('/api/agents/names').then(setAgentDisplayNames).catch(() => {});
-    return () => window.removeEventListener('agent-names-changed', onNamesChanged);
+    let sequence = 0;
+    const syncNames = async () => {
+      const request = ++sequence;
+      const baseline = new Map(currentAgentNames);
+      try {
+        const names = await apiClient.request('/api/agents/names');
+        if (request === sequence) setAgentDisplayNames(names, undefined, baseline);
+      } catch { /* Keep the last confirmed names until reconnect. */ }
+    };
+    const updateName = ({detail}) => {
+      if (detail?.type === 'agent_name' && detail.unit_id) {
+        setAgentDisplayNames({[detail.unit_id]:detail.name}, detail.revision);
+      }
+    };
+    apiClient.addEventListener('server-event', updateName);
+    apiClient.addEventListener('events-open', syncNames);
+    syncNames();
+    return () => {
+      sequence++;
+      apiClient.removeEventListener('server-event', updateName);
+      apiClient.removeEventListener('events-open', syncNames);
+      window.removeEventListener('agent-names-changed', onNamesChanged);
+    };
   }, []);
 
   const visibleActivityId = displayActivity?.activity_id || activityEvents[0]?.activity_id;
@@ -362,7 +383,7 @@ function App({ session, logout, refreshSession }) {
         </div> : <>
         {/* 卡片、对话和输入栏在首次设备快照就绪后一起显示。 */}
         <ChatPanel onSend={handleSend} onStop={stop} stopping={stopping} canStop={waiting} clarification={clarification} busy={thinking} footerRef={toastAnchorRef}
-          placeholder={loadingAgents ? '正在整理空间成员…' : hasDevices ? '告诉我想让大家做什么…' : '和空间管家说点什么…'}
+          placeholder={loadingAgents ? '正在整理空间成员…' : hasDevices ? '告诉我想让大家做什么…' : `和${getAgentDisplayName('cloud_orchestrator')}说点什么…`}
           suggestions={activityLog.every(e => e.type !== 'user') && !thinking && !currentActivity ? suggestions : []}
           beforeMessages={<>
           {agentsError && (
@@ -399,7 +420,7 @@ function App({ session, logout, refreshSession }) {
         </>}
 
         {session.actor === 'admin' && <SpaceSettingsDialog open={spaceOpen} onClose={() => setSpaceOpen(false)}
-          spaceName={session.space_name} onDevicesChanged={refreshAgents}
+          agents={agents} spaceName={session.space_name} onDevicesChanged={refreshAgents}
           refreshKey={settingsRefreshRevision} notice={toast}
           onSpaceRenamed={() => { refreshSession().catch(() => {}); }} onExit={logout}
           onAddDevice={() => { deviceScanFromSettings.current = true;setSpaceOpen(false);setDeviceScanOpen(true); }}/>}

@@ -53,11 +53,36 @@ def trigger_context_message(event: dict, *, configured: bool) -> HumanMessage:
     return context_message({'trigger_event': event, 'instruction': instruction})
 
 
+def _decision_context(context: dict) -> dict:
+    """Send each live observation once. Keep the run's full evidence for resolution."""
+    space = context.get("space")
+    if not isinstance(space, dict):
+        return context
+    core = dict(context["agent_context"])
+    identity = core.get("identity") or {}
+    peers = space.get("peers") or []
+    own = next((peer for peer in peers if peer.get("unit_id") == identity.get("agent_id")
+                and (peer.get("agent_type") == "decision" or "device_state" in context)), None)
+    if own:
+        core["identity"] = {**identity, "online": own["online"]}
+        space = {**space, "peers": [peer for peer in peers if peer is not own]}
+    # Cognition also serves stand-alone decisions. Here the same space is already
+    # present, so keep the role's knowledge and history without replaying its inputs.
+    if "environment" in core:
+        core["environment"] = {k: v for k, v in core["environment"].items() if k != "observations"}
+    if "interaction_history" in space:
+        for section, key in (("relationships", "interactions"), ("short_term", "interaction_history")):
+            if section in core:
+                core[section] = {k: v for k, v in core[section].items() if k != key}
+    return {**context, "agent_context": core, "space": space}
+
+
 def role_messages(instructions: str, user_input: str, *, context: dict | None = None,
                   supplement: str = "") -> list[AnyMessage]:
     if context and "agent_context" in context:
         from cloud.agents.common.agent_context import CONTEXT_GUIDANCE
         instructions += "\n" + CONTEXT_GUIDANCE
+        context = _decision_context(context)
     messages: list[AnyMessage] = [SystemMessage(content=instructions + "\n" + ROLE_GUIDANCE)]
     if context:
         messages.append(context_message(context))

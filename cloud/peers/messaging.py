@@ -18,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from cloud.mqtt_signing import MqttSignatureError, NonceReplayGuard, sign_message, verify_message
-from cloud.peers.view import list_peers
+from cloud.cards.registry import device_online
+from cloud.space.registry import card_device_id, is_space_agent
 
 _TOPIC = re.compile(r"ssm/agents/([A-Za-z0-9_-]{1,64})/message")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -57,16 +58,22 @@ class AgentMessenger:
     def close(self) -> None:
         self._workers.shutdown(wait=False, cancel_futures=True)
 
-    def _peers(self, sender: str) -> dict[str, dict]:
-        return {item["unit_id"]: item for item in list_peers(
-            self._registry, self._space, initiator_unit_id=sender, now=self._now())}
-
-    def _allowed(self, sender: str, target: str) -> bool:
+    def _allowed(self, sender: str, target: str, receipt: bool = False) -> bool:
         if (not isinstance(sender, str) or not isinstance(target, str)
                 or sender == target or not _ID.fullmatch(sender) or not _ID.fullmatch(target)):
             return False
-        peer = self._peers(sender).get(target)
-        return bool(peer and peer["online"])
+        cards, status_times = self._registry.get_runtime_snapshot()
+        configured = set(self._space.get_space()["device_ids"])
+        for uid in (sender, target):
+            card = cards.get(uid)
+            if not card or not is_space_agent(card, configured):
+                return False
+            device_id = card_device_id(card)
+            # A signed, correlated receipt can outlive the physical connection.
+            if not receipt and (not device_online(card, self._now())
+                                or (uid not in status_times and device_id not in status_times)):
+                return False
+        return True
 
     def _trim(self, now: float) -> None:
         for message_id, seen_at in tuple(self._seen.items()):
@@ -478,7 +485,7 @@ class AgentMessenger:
                 or not isinstance(conversation_id, str) or not _ID.fullmatch(conversation_id)
                 or isinstance(deadline, bool) or not isinstance(deadline, (int, float))
                 or not now < deadline <= now + 900
-                or not self._allowed(target, sender)):
+                or not self._allowed(target, sender, kind != "message")):
             return True
         with self._lock:
             self._trim(now)

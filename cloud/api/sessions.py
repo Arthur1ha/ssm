@@ -21,6 +21,7 @@ from cloud.api.auth import (
 )
 from cloud.api.policy import audit_event
 from cloud.cards.registry import get_registry
+from cloud.personality.names import display_name
 from cloud.space.registry import get_space_registry, group_cards_by_device
 from cloud.space.device_codes import get_device_code_store, SUPPORTED_DEVICES
 
@@ -84,7 +85,8 @@ async def bind_device(req: DeviceBindRequest, session: dict[str, Any] = Depends(
     return {
         "device_id": device_id,
         "result": "added" if added else "already_added",
-        "cards": [{key: card[key] for key in summary_keys if key in card} for card in cards],
+        "cards": [{**{key: card[key] for key in summary_keys if key in card},
+                   "name": display_name(card["unit_id"], card["name"])} for card in cards],
     }
 
 
@@ -174,16 +176,17 @@ async def get_admin_device_candidates(_session: dict[str, Any] = Depends(require
         "esp32_desk": ("桌面智能灯", "ESP32 控制器 · 灯光与传感器"),
         "go2": ("Go2 机器狗", "四足机器人与移动能力"),
     }
-    return [
-        {
-            "device_id": device_id,
-            "name": labels[device_id][0],
-            "description": labels[device_id][1],
-            "online": any(card.get("online", False) for card in groups.get(device_id, [])),
-            "added": device_id in configured,
-        }
-        for device_id in ("esp32_desk", "go2")
-    ]
+    candidates = []
+    for device_id, (name, description) in labels.items():
+        units = groups.get(device_id, [])
+        candidate = {"device_id": device_id, "name": name, "description": description,
+                     "online": any(card.get("online") is True for card in units),
+                     "added": device_id in configured}
+        if len(units) == 1:
+            uid = units[0]["unit_id"]
+            candidate.update(unit_id=uid, name=display_name(uid, name))
+        candidates.append(candidate)
+    return candidates
 
 
 def _admin_invite(response: Response, invite: dict[str, Any]) -> dict[str, Any]:

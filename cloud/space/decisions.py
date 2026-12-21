@@ -22,7 +22,7 @@ _STATE_LABELS = {
     "connected": "设备连接",
     "life_state": "行为状态", "body_state": "身体姿态",
     "autonomy_mode": "自主模式", "control_mode": "控制模式",
-    "ism": "灯光状态", "brightness": "亮度", "battery_soc": "电量",
+    "ism": "状态", "brightness": "亮度", "battery_soc": "电量",
     "r": "红", "g": "绿", "b": "蓝", "count": "闪烁次数", "level": "光线级别",
     "detected": "检测到信号", "presence": "有人", "value": "读数",
 }
@@ -42,11 +42,28 @@ def _fresh(value: Any, now: float, max_age: float) -> bool:
             and value > 0 and 0 <= now - value <= max_age)
 
 
+def state_labels(card: dict, state: dict) -> dict[str, str]:
+    """Bind each observed finite-state value to its declared region and view."""
+    labels = {}
+    for region in (card.get("state_machine") or {}).get("regions", []):
+        key = region.get("state_field")
+        value = state.get(key)
+        if not isinstance(value, str) or value not in region.get("states", ()):
+            continue
+        view = (region.get("views") or {}).get(value) or {}
+        labels[key] = f"{region.get('label') or key}：{view.get('label') or value}"
+    return labels
+
+
 def _state_text(state: dict) -> str:
     parts = []
     for key, label in _STATE_LABELS.items():
         value = state.get(key)
         if value is None:
+            continue
+        declared = (state.get("labels") or {}).get(key)
+        if declared:
+            parts.append(declared)
             continue
         if isinstance(value, bool):
             value = "是" if value else "否"
@@ -93,9 +110,11 @@ def decision_evidence(space: dict, *, now: float | None = None) -> list[dict]:
             continue
         if summary_is_current(state, instant):
             name = str(peer.get("name") or unit_id)
-            online = "在线" if peer.get("online") else "离线"
+            summary = f"{name}离线"
+            if peer.get("online") is True:
+                summary = "；".join(filter(None, (f"{name}在线", _state_text(state))))
             add(f"peer:{unit_id}", "peer_state", unit_id, state["as_of"],
-                f"{name}{online}；{_state_text(state)}", status="current", validity=state.get("validity"))
+                summary, status="current", validity=state.get("validity"))
 
     for entry in space.get("environment") or []:
         source = entry.get("source")

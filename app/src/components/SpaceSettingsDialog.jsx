@@ -1,5 +1,5 @@
 /* One persistent settings workspace. Each section keeps its unsaved draft. */
-function SpaceSettingsDialog({open, onClose, onDevicesChanged, onSpaceRenamed, onAddDevice, onExit, spaceName, refreshKey, notice}) {
+function SpaceSettingsDialog({agents, open, onClose, onDevicesChanged, onSpaceRenamed, onAddDevice, onExit, spaceName, refreshKey, notice}) {
   const {useEffect, useRef, useState} = React;
   const [section, setSection] = useState('general');
   const [mobileDetail, setMobileDetail] = useState(false);
@@ -44,7 +44,7 @@ function SpaceSettingsDialog({open, onClose, onDevicesChanged, onSpaceRenamed, o
     setMobileDetail(false);
     requestAnimationFrame(() => panel.current?.querySelector(`[data-settings-section="${section}"]`)?.focus());
   };
-  const items = [['general','空间信息','home'],['devices','设备','robot'],['people','人员库','user'],['steward','空间管家','sparkles']];
+  const items = [['general','空间信息','home'],['devices','设备','robot'],['people','人员库','user'],['steward',getAgentDisplayName('cloud_orchestrator'),'sparkles']];
   const navButton = ([id,label,icon]) => <button key={id} type="button" data-settings-section={id}
     aria-current={section === id ? 'page' : undefined} aria-controls={['general','devices'].includes(id) ? 'space-settings-assets' : `space-settings-${id}`} onClick={() => select(id)}>
     <Icon name={icon} size={18}/><span>{label}</span>{dirty[id] && <span className="space-settings__draft" aria-label="有未保存的修改"/>}
@@ -85,7 +85,7 @@ function SpaceSettingsDialog({open, onClose, onDevicesChanged, onSpaceRenamed, o
       </nav>
       <div className="space-settings__content">
         <div id="space-settings-assets" data-settings-panel hidden={!['general','devices'].includes(section)}>
-          <AdminSpaceDrawer embedded open={open && ['general','devices'].includes(section)} section={section === 'devices' ? 'devices' : 'general'}
+          <AdminSpaceDrawer agents={agents} embedded open={open && ['general','devices'].includes(section)} section={section === 'devices' ? 'devices' : 'general'}
             refreshKey={refreshKey}
             onDevicesChanged={onDevicesChanged} onSpaceRenamed={onSpaceRenamed} onDirtyChange={generalDirty} onBusyChange={generalBusy}
             onAddDevice={() => {returnToDeviceAdd.current = true;onAddDevice?.();}}/>

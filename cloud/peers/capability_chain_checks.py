@@ -178,11 +178,11 @@ async def test_steward_respects_final_after_accepted_blink(monkeypatch, tmp_path
     lamp = _lamp_card()
     dog = {**_build_go2_card(), "online": True}
     cards = {"esp32_desk_led": lamp, "go2": dog}
-    state = SharedState()
-    state.on_manifest("esp32_desk_led", {"agent_type": "actuator"})
-    state.on_agent_msg("esp32_desk_led", "state", {"ism": "ON", "brightness": 120})
+    registry = SimpleNamespace(get_all_cards=lambda: cards)
+    state = SharedState(registry)
+    lamp["state"] = {"ism": "ON", "brightness": 120, "_received_at": time.time()}
     monkeypatch.setattr(steward.transport, "_state", state)
-    monkeypatch.setattr(steward.transport, "_registry", SimpleNamespace(get_all_cards=lambda: cards))
+    monkeypatch.setattr(steward.transport, "_registry", registry)
     monkeypatch.setattr(card_validation, "get_space_registry", lambda: SimpleNamespace(
         get_space=lambda: {"device_ids": ["esp32_desk", "go2"]}))
     sequence = []

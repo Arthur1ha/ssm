@@ -10,6 +10,7 @@ from fastapi.responses import Response
 
 from cloud.api.auth import require_session
 from cloud.cards.registry import get_registry
+from cloud.personality.names import display_name
 from cloud.space.registry import get_space_cards, get_space_registry
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
@@ -57,7 +58,9 @@ def _card_response(card: dict[str, Any]) -> dict[str, Any]:
         "online", "transport", "services", "state", "state_machine", "skills", "modes", "telemetry",
         "widgets", "suggestions", "tags", "observations",
     )
-    return {key: card.get(key) for key in keys if key in card}
+    result = {key: card[key] for key in keys if key in card}
+    result["name"] = display_name(card["unit_id"], card.get("name") or card["unit_id"])
+    return result
 
 
 def _fixed_cards() -> dict[str, dict[str, Any]]:

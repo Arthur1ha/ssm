@@ -577,6 +577,20 @@ def _cancel_cleanup_task(session_id: str) -> None:
         task.cancel()
 
 
+def broadcast_device_status(unit_id: str) -> bool:
+    """Publish only current configured unit facts, never the MQTT service flag."""
+    configured = set(get_space_registry().get_space()["device_ids"])
+    cards = get_registry().get_all_cards()
+    members = [card for uid, card in cards.items()
+               if card_device_id(card) in configured and unit_id in (uid, card_device_id(card))]
+    if not members and unit_id in configured:
+        members = [{"unit_id": unit_id, "online": False}]
+    for member in members:
+        _events.broadcast({"type": "device", "unit_id": member["unit_id"],
+                           "event_id": "evt_" + uuid.uuid4().hex, "online": member["online"]})
+    return bool(members)
+
+
 def handle_mqtt_message(topic: str, raw: bytes | str) -> bool:
     """Bridge private feedback and current-space device events to SSE."""
     parts = topic.split("/")
@@ -625,11 +639,11 @@ def handle_mqtt_message(topic: str, raw: bytes | str) -> bool:
 
     if len(parts) == 4 and parts[:2] == ["ssm", "agents"]:
         unit_id, message_type = parts[2], parts[3]
+        if message_type == "status":
+            return broadcast_device_status(unit_id)
         configured = set(get_space_registry().get_space()["device_ids"])
-        card = get_registry().get_card(unit_id)
-        if card:
-            from cloud.esp32.presentation import project_card
-            card = project_card(card)
+        registry = get_registry()
+        card = registry.get_card(unit_id)
         device_id = card_device_id(card or {"unit_id": unit_id})
         if device_id not in configured and unit_id not in configured:
             return False
@@ -638,14 +652,15 @@ def handle_mqtt_message(topic: str, raw: bytes | str) -> bool:
             "event_id": "evt_" + uuid.uuid4().hex,
         }
         if message_type in {"card", "manifest"}:
-            event["card"] = card
-            event["online"] = bool(card and card.get("online", True))
-        elif message_type == "status":
-            event["online"] = payload == "online"
+            from cloud.api.devices import _card_response
+            event["card"] = _card_response(card) if card else None
+            event["online"] = bool(card and card.get("online"))
         elif message_type == "state":
-            # Registry applies version-bound runtime normalization before SSE.
-            event["state"] = card.get("state", {}) if card else (
-                payload if isinstance(payload, dict) else {"value": payload})
+            if card:
+                from cloud.esp32.presentation import project_card
+                event.update(state=project_card(card).get("state", {}), online=card["online"])
+            else:
+                event["state"] = payload if isinstance(payload, dict) else {"value": payload}
         elif message_type == "event":
             event["event"] = payload if isinstance(payload, dict) else {"value": payload}
         else:
@@ -794,6 +809,15 @@ def _configured_card(unit_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _require_online_unit(unit_id: str) -> dict:
+    card = _configured_card(unit_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="unit is not available in the current space")
+    if card.get("online") is not True:
+        raise HTTPException(status_code=409, detail="device_offline")
+    return card
+
+
 def _dispatch_mqtt_task(
     unit_id: str, action: str, params: dict[str, Any], session: dict[str, Any],
     *, source: str | None = None, task_id: str | None = None,
@@ -895,8 +919,8 @@ async def execute_lamp_chat(unit_id: str, message: str, session: dict[str, Any],
     if behavior_draft is not None:
         session = {**session, '_behavior_draft': validate_behavior_input(
             behavior_draft, session, unit_id=unit_id, editing=True)}
-    card = _configured_card(unit_id)
-    if unit_id != os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led") or card is None:
+    card = _require_online_unit(unit_id)
+    if unit_id != os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led"):
         raise HTTPException(status_code=404, detail="unit is not available in the current space")
     from cloud.esp32.service import get_agent
 
@@ -1042,12 +1066,13 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         task_id = str(request_id or params.get("task_id") or ("go2_" + uuid.uuid4().hex))
         if len(task_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
             raise HTTPException(status_code=400, detail="invalid task_id")
+        card = _require_online_unit("go2")
         previous = None
         if behavior and behavior.get('resume_graph_run_id'):
             from cloud.agents.common.training.board import saved_continuation
             from types import SimpleNamespace
             try:
-                state = saved_continuation(behavior, _configured_card('go2'), session)
+                state = saved_continuation(behavior, card, session)
                 previous = SimpleNamespace(goal_revision=state['context']['goal_revision'])
             except ValueError as exc:
                 raise HTTPException(409, detail=str(exc)) from exc
@@ -1271,6 +1296,7 @@ async def resume_go2_command_task(task_id: str, req: CommandRequest,
     previous = load_run(task_id, session["session_id"], "go2")
     if previous is None:
         raise HTTPException(status_code=404, detail="run not found")
+    _require_online_unit("go2")
     session = await begin_user_goal(session, task_id, resume_run=previous)
     from cloud.api.activity import user_intervention
     await user_intervention()

@@ -325,7 +325,7 @@ function processResultNotes(event) {
     if (typeof values.detected === 'boolean') add(values.detected ? '传感器检测到信号。' : '传感器未检测到信号。',false,'observation');
   });
   if (Array.isArray(result.agents)) result.agents.slice(0,16).forEach(agent => {
-    add(`${processUserText(agent.name) || getAgentDisplayName(agent.unit_id)}${agent.online ? '在线' : '离线'}。`);
+    add(`${getAgentDisplayName(agent)}${agent.online ? '在线' : '离线'}。`);
   });
   if (event.result_kind === 'training' || event.result_kind === 'training_proposal') {
     const name = processUserText(event.name || result.name);

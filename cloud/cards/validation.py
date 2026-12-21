@@ -365,5 +365,6 @@ def normalize_card(payload: dict) -> dict:
     if "widgets" in card:
         card["widgets"] = accepted
     card.pop("online", None)
+    card.pop("service_online", None)
     card.pop("state", None)
     return card

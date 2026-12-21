@@ -6,14 +6,14 @@ function DevicesScreen({ agents, unitData, connected, recentEvents = [], spaceNa
   if (!agents.length) return null;
   const devices = agents.filter(a => a.agent_type === 'robot' || a.agent_type === 'actuator');
   const sensors = agents.filter(a => a.agent_type !== 'robot' && a.agent_type !== 'actuator');
-  const onlineCount = agents.filter(agent => isDeviceOnline(agent, unitData)).length;
+  const onlineCount = devices.filter(isDeviceOnline).length;
   const visibleSensors = sensorsOpen ? sensors : sensors.slice(0, 3);
   const latestEvent = recentEvents[0];
 
   return <section className="home-space" aria-label={`${spaceName || '当前空间'}概览`}>
     <header className="home-space__heading">
       <h2>空间伙伴</h2>
-      <span>{loading ? '正在同步…' : error || !connected ? '状态待同步' : `${onlineCount}/${agents.length} 位在线`}</span>
+      <span>{loading ? '正在同步…' : error || !connected ? '状态待同步' : `${onlineCount}/${devices.length} 位在线`}</span>
     </header>
 
     {devices.length > 0 && <div className="home-space__devices">
@@ -31,7 +31,7 @@ function DevicesScreen({ agents, unitData, connected, recentEvents = [], spaceNa
       </div>
       <div className={`home-space__readings${sensorsOpen ? ' is-expanded' : ''}`}>
         {visibleSensors.map(agent => {
-          const reading = connected && agent._online ? getSensorReading(agent, unitData) : null;
+          const reading = connected && isDeviceOnline(agent) ? getSensorReading(agent, unitData) : null;
           return <span className="home-space__reading" key={agent.unit_id}>
             <span>{defaultAgentNames[agent.unit_id] ? getAgentDisplayName(agent)
               : agent.name || getAgentMeta(agent).label}</span>

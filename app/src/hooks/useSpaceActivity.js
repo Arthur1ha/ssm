@@ -35,7 +35,7 @@ function useSpaceActivity(agents) {
       }
       setRecentEvents(previous => [{
         id: eventId || `${payload.unit_id}-${Date.now()}`,
-        name: agent.name || getAgentMeta(agent).label,
+        unit_id: agent.unit_id,
         description,
         receivedAt: Date.now(),
       }, ...previous].slice(0, 3));

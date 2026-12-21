@@ -1,10 +1,16 @@
 /* Space identity and device membership share the space settings shell. */
-function AdminSpaceDrawer({ open, onClose, onDevicesChanged, onSpaceRenamed,
+function AdminSpaceDrawer({ agents = [], open, onClose, onDevicesChanged, onSpaceRenamed,
   embedded = false, section = 'general', onDirtyChange, onBusyChange, onAddDevice, refreshKey }) {
   const { useCallback, useEffect, useRef, useState } = React;
   const [space, setSpace] = useState(null);
   const [spaceName, setSpaceName] = useState('');
-  const [deviceCandidates, setDeviceCandidates] = useState([]);
+  const [candidates, setDeviceCandidates] = useState([]);
+  const deviceCandidates = candidates.map(device => {
+    const units = agents.filter(agent => agent.device_id === device.device_id);
+    const unit = units.find(agent => agent.unit_id === device.unit_id) || units[0];
+    return {...device, name:device.unit_id || unit ? getAgentDisplayName(unit || device) : device.name,
+      online:units.length ? units.some(isDeviceOnline) : device.online === true};
+  });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(null);
@@ -135,7 +141,7 @@ function AdminSpaceDrawer({ open, onClose, onDevicesChanged, onSpaceRenamed,
     onClick={loadAssets} disabled={loading || Boolean(busy)} aria-label="刷新设备列表"><Icon name="refresh" size={18}/>{loading ? '刷新中…' : '刷新'}</button>;
   const addDevice = onAddDevice && <button type="button" className="btn btn--accent" data-space-add-device onClick={onAddDevice} disabled={loading || Boolean(busy)}><Icon name="scan" size={16}/>添加设备</button>;
   const members = (space?.device_ids || []).map(id => deviceCandidates.find(device => device.device_id === id)
-    || { device_id: id, name: id, description: '设备信息暂不可用', online: null });
+    || { device_id: id, name: id, description: '设备信息暂不可用', online: false });
   const contents = <div ref={bodyRef} className={embedded ? 'space-settings-section space-settings-assets' : 'space-drawer__body'} aria-busy={loading}>
     {embedded && <div className="space-settings-section__heading">
       <h2 tabIndex={-1}>{section === 'devices' ? '设备' : '空间信息'}{section === 'devices' && space && <span className="space-settings-section__count">{members.length} 台</span>}</h2>
@@ -166,7 +172,7 @@ function AdminSpaceDrawer({ open, onClose, onDevicesChanged, onSpaceRenamed,
           <div className="space-device-option__copy">
             <div className="space-device-option__heading"><strong>{device.name}</strong>
               <span className={`space-device-option__state ${device.online === true ? 'is-online' : ''}`}>
-                <i/>{device.online === true ? '在线' : device.online === false ? '离线' : '状态未知'}
+                <i/>{device.online === true ? '在线' : '离线'}
               </span>
             </div><small>{device.description}</small>
           </div>

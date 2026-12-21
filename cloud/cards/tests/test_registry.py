@@ -273,3 +273,44 @@ def test_多设备并存(registry):
     assert "esp32_desk_led" in cards
     assert "go2" in cards
     assert len(cards) == 2
+
+
+def test_physical_online_requires_current_link_and_post_lwt_heartbeat(registry, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr("cloud.cards.registry.time.time", lambda: clock[0])
+    registry._cards["robot"] = {"unit_id": "robot", "device_id": "robot",
+                                "state_machine": {"connection_field": "link"}}
+    topic = "ssm/agents/robot/state"
+    status = "ssm/agents/robot/status"
+    frame = {"state_schema_version": 2, "epoch": "a", "revision": 2, "link": True, "ts": 1000}
+
+    def online():
+        return registry.get_card("robot")["online"]
+
+    registry.handle_message(status, "online")
+    assert online() is False
+    registry.handle_message(topic, json.dumps(frame))
+    assert online() is True
+    clock[0] += 61
+    assert online() is False
+    frame["ts"] = clock[0]
+    registry.handle_message(topic, json.dumps(frame))
+    assert online() is True
+    registry.handle_message(status, "offline")
+    registry.handle_message(status, "online")
+    assert online() is False
+    registry.handle_message(topic, json.dumps(frame), retained=True)
+    assert online() is False
+    clock[0] += 1
+    frame["ts"] = clock[0]
+    registry.handle_message(topic, json.dumps(frame))
+    assert online() is True
+    registry.handle_message(topic, json.dumps({**frame, "link": False, "epoch": "b"}))
+    registry.handle_message(topic, json.dumps({**frame, "revision": 3}))
+    assert online() is False
+
+
+def test_card_cannot_forge_service_online(registry):
+    registry.handle_message("ssm/agents/go2/card", json.dumps({**GO2_CARD, "service_online": True}))
+    assert "service_online" not in registry.get_static_card("go2")
+    assert registry.get_card("go2")["service_online"] is False

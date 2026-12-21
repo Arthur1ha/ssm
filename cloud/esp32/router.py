@@ -107,10 +107,11 @@ async def esp32_autonomy_set(req: AutonomyRequest, _session: dict = Depends(requ
 @router.post("/{unit_id}/chat")
 async def esp32_chat(unit_id: str, req: ChatRequest, _session: dict = Depends(require_admin_csrf)):
     """设备页对话直达灯智能体：控灯、调教或闲聊。"""
-    from cloud.api.activity import user_intervention
-    await user_intervention()
     _require_led_unit(unit_id)
-    from cloud.api.intents import execute_lamp_chat
+    from cloud.api.intents import execute_lamp_chat, _require_online_unit
+    from cloud.api.activity import user_intervention
+    _require_online_unit(unit_id)
+    await user_intervention()
     return await execute_lamp_chat(unit_id, req.text, _session,
                                    run_id=req.run_id, resume=req.resume, selection=req.selection)
 
@@ -211,7 +212,8 @@ async def resume_lamp_semantic_task(unit_id: str, task_id: str, req: SemanticRes
         raise HTTPException(status_code=503, detail="lamp brain unavailable")
 
     async def resume(original):
-        from cloud.api.intents import _dispatch_mqtt_task
+        from cloud.api.intents import _dispatch_mqtt_task, _require_online_unit
+        _require_online_unit(unit_id)
         session = {"session_id": context.session_id, "actor": context.actor,
                    "expires_at": context.expires_at, "persist": False,
                    "goal_revision": original.goal_revision}

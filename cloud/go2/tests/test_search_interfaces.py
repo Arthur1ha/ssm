@@ -109,6 +109,7 @@ async def test_natural_chat_has_search_budget_and_keeps_explicit_deadline(monkey
         calls.append(body)
         return {'result': 'executing'}
     monkeypatch.setattr(intents, '_internal_request', dispatch)
+    monkeypatch.setattr(intents, '_configured_card', lambda uid: {'unit_id': uid, 'online': True})
     now = time.time()
     session = {'session_id': 'operator', 'actor': 'admin', 'expires_at': now + 600}
     await intents._dispatch_go2('chat', {'message': '去找下室内的白色猫头鹰'}, session)

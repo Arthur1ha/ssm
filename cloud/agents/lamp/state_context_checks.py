@@ -29,7 +29,6 @@ def facts(monkeypatch):
         actuator_snapshot=lambda: {UNIT: {"state": deepcopy(physical)}}))
     monkeypatch.setattr(prompts, "get_profile", lambda: {
         "agent_id": UNIT, "name": "灯", "prompt": "自然说话", "traits": {}})
-    monkeypatch.setattr(prompts, "agent_names", lambda: {})
     monkeypatch.setattr(prompts, "decision_context", lambda *_a, **_k: {})
     monkeypatch.setattr(prompts, "get_space_context", lambda *_a, **_k: space)
     monkeypatch.setattr("cloud.agents.common.runner.emit_agent_event", lambda *_a, **_k: None)
@@ -133,7 +132,7 @@ def test_delegated_lighting_keeps_game_instructions_out_of_simple_commands(facts
 
 def test_lamp_keeps_game_choices_without_loading_execution_manual_while_blocked(facts, monkeypatch):
     agent, _, space = facts
-    space['peers'] = [{'unit_id': 'go2'}]
+    space['peers'] = [{'unit_id': 'go2', 'online': True}]
     space['activity'] = {'activity_id': 'act_delivery'}
     monkeypatch.setattr('cloud.peers.games.base.game_invitation_block_reason',
                         lambda *_: 'go2_remote_control')

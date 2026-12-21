@@ -37,7 +37,7 @@ def social_bus(monkeypatch, tmp_path):
                  "unit_id": DOG, "event_type": "observation", "ts": now,
                  "summary": "地上有一个红色玩偶"}], "interaction_history": {}}
     space["decision_evidence"] = decision_evidence(space)
-    store = SimpleNamespace(current=lambda: activity, record_event=Mock(return_value={"recorded": True}))
+    store = SimpleNamespace(current=lambda: activity, game_allows=lambda *_: True, record_event=Mock(return_value={"recorded": True}))
     monkeypatch.setattr("cloud.space.activity.get_activity_store", lambda: store)
     monkeypatch.setattr(activity_api, 'get_activity_store', lambda: store)
     monkeypatch.setattr(api_main, 'get_activity_store', lambda: store)
@@ -50,7 +50,6 @@ def social_bus(monkeypatch, tmp_path):
     monkeypatch.setattr(free_explore, "go2", SimpleNamespace(is_connected=True))
     monkeypatch.setattr(free_explore, "get_profile", lambda: {"prompt": "我是小狗", "traits": {"extraversion": 75}})
     monkeypatch.setattr(free_explore, "prompt_space_context", lambda: "当前空间活动")
-    monkeypatch.setattr("cloud.agents.go2.workflows.social.agent_names", lambda: {LAMP: "灯", DOG: "小狗"})
     monkeypatch.setattr("cloud.go2.perception.identity.identity_skill.context", lambda: {})
     sent, received = [], []
     mqtt = SimpleNamespace(publish=lambda topic, body, **_kw: sent.append((topic, body)) or SimpleNamespace(rc=0))
@@ -93,8 +92,8 @@ def test_drive_social_invitation_reaches_real_resolver_and_signed_bus(social_bus
         "reason": "我刚看到红色玩偶，想请你给我出道颜色题。",
         "evidence": [item for item in decision_evidence(social_bus.space) if item["ref"] == "evt_toy"],
     }
-    assert "decision_evidence" in social_bus.prompts[1].content
-    assert "evt_toy" in social_bus.prompts[1].content
+    assert "decision_evidence" in social_bus.prompts[-1].content
+    assert "evt_toy" in social_bus.prompts[-1].content
     assert social_bus.drive._social_state.last_sent > 0
     social_bus.bus.handle_message(topic, body)
     social_bus.bus._workers.submit(lambda: None).result()

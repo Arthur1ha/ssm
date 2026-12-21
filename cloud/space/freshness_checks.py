@@ -4,7 +4,6 @@ import json
 
 from cloud.cards.registry import CardRegistry
 from cloud.esp32.state import ESP32State
-from cloud.orchestrator.shared_state import SharedState
 from cloud.peers.view import _state_summary
 from cloud.space.context import _summarize
 from cloud.space.decisions import decision_evidence
@@ -36,10 +35,13 @@ def test_live_state_uses_cloud_receipt_even_when_edge_clock_is_wrong():
     payload = {"unit_id": "esp32_desk_led", "ts": 4930,
                "r": 255, "g": 255, "b": 255, "brightness": 100,
                "_received_at": now - 1000}
-    for state in (ESP32State(), SharedState()):
-        state.on_manifest("esp32_desk_led", {"agent_type": "actuator"})
-        state.on_agent_msg("esp32_desk_led", "state", payload, received_at=now)
-        stored = state.actuator_snapshot()["esp32_desk_led"]
+    state = ESP32State()
+    state.on_manifest("esp32_desk_led", {"agent_type": "actuator"})
+    state.on_agent_msg("esp32_desk_led", "state", payload, received_at=now)
+    registry = CardRegistry()
+    registry._cards["esp32_desk_led"] = {"unit_id": "esp32_desk_led", "device_id": "esp32_desk"}
+    registry.handle_message("ssm/agents/esp32_desk_led/state", json.dumps(payload), received_at=now)
+    for stored in (state.actuator_snapshot()["esp32_desk_led"], registry.get_card("esp32_desk_led")):
         assert stored["state"]["_received_at"] == now
         assert _summarize("esp32_desk_led", stored, now)["status"] == "current"
         assert _summarize("esp32_desk_led", stored, now + 61)["status"] == "stale"

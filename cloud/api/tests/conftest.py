@@ -71,3 +71,19 @@ async def login_admin(client):
     response = await client.post("/api/admin/session")
     assert response.status_code == 200
     return {"X-CSRF-Token": client.cookies.get("ssm_csrf")}
+
+
+@pytest.fixture
+def connected_go2(api_env, monkeypatch):
+    """An admitted robot, independent of the deployment and its retained data."""
+    from cloud.cards.registry import CardRegistry
+    from cloud.go2.card import _build_go2_card
+    import json
+    registry = CardRegistry()
+    monkeypatch.setattr("cloud.cards.registry._registry", registry)
+    api_env[0].update_space(device_ids=["go2"])
+    registry.handle_message("ssm/agents/go2/card", json.dumps(_build_go2_card()))
+    registry.handle_message("ssm/agents/go2/status", "online")
+    registry.handle_message("ssm/agents/go2/state", '{"connected":true}')
+    assert registry.get_card("go2")["online"]
+    return registry

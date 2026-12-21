@@ -79,7 +79,7 @@ function AgentWorkspaceEditor({agentId, active, onDirtyChange, onBusyChange}) {
       const value=await apiClient.request(`/api/agents/${encodeURIComponent(agentId)}/personality`);
       if(!mounted.current)return;
       setProfile(value);setDraft(agentProfileDraft(value));
-      setAgentDisplayNames({[agentId]:value.name});
+      setAgentDisplayNames({[agentId]:value.name}, value.revision);
     }catch(error){if(mounted.current)setFeedback({tone:'error',text:apiErrorText(error,'智能体配置暂时无法读取，请重试')});}
     finally{pendingLoad.current=false;if(mounted.current)setLoading(false);}
   },[agentId]);
@@ -111,7 +111,7 @@ function AgentWorkspaceEditor({agentId, active, onDirtyChange, onBusyChange}) {
     try{
       const value=await apiClient.request(`/api/agents/${encodeURIComponent(agentId)}/personality`,{method:'PUT',body});
       if(!mounted.current)return;
-      setProfile(value);setDraft(agentProfileDraft(value));setAgentDisplayNames({[agentId]:value.name});
+      setProfile(value);setDraft(agentProfileDraft(value));setAgentDisplayNames({[agentId]:value.name}, value.revision);
       setFeedback({tone:'ok',text:'已保存'});
     }catch(error){if(mounted.current)setFeedback({tone:'error',conflict:error?.status===409,
       text:error?.status===409?'配置已在其他窗口更新，当前输入已保留。请保留需要的内容后重新加载。'

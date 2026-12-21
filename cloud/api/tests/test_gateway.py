@@ -191,7 +191,7 @@ async def test_velocity_stop_before_opening_cannot_admit_a_late_goal(client, mon
 
 
 @pytest.mark.asyncio
-async def test_go2_chat_task_id_is_forwarded_and_query_uses_session(client, monkeypatch):
+async def test_go2_chat_task_id_is_forwarded_and_query_uses_session(client, monkeypatch, connected_go2):
     csrf = await login_admin(client)
     calls = []
 
@@ -260,7 +260,9 @@ async def test_visitor_go2_asset_command_is_rejected_before_dispatch(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_esp32_command_has_server_session_for_edge_correlation(client, api_env):
+async def test_esp32_command_has_server_session_for_edge_correlation(client, api_env, monkeypatch):
+    from cloud.cards.registry import CardRegistry
+    monkeypatch.setattr("cloud.cards.registry._registry", CardRegistry())
     api_env[0].update_space(device_ids=["esp32_desk"])
     _store, mqtt = api_env
     get_registry().handle_message(

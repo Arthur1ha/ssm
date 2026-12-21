@@ -35,7 +35,8 @@ def state_validity(state: dict, now: float, *, online: bool | None = None,
         return {"status": "current", "as_of": observed, "validity": "until_changed"}
     invalid_connection = (online is False or state.get("_connection_confirmed") is False
                           or online is True and not connection_confirmed)
-    stale = now - observed > OBSERVATION_MAX_AGE_S or lighting and invalid_connection
+    stale = (now - observed > OBSERVATION_MAX_AGE_S or lighting and invalid_connection
+             or state.get("_connection_confirmed") is False)
     return {"status": "stale" if stale else "current", "as_of": observed}
 
 

@@ -40,8 +40,7 @@ function activityPhysicalLabel(card, state = {}) {
 
 function activityMemberView(card, state, membership, connected, now) {
   const age = activityStateAge(state, now);
-  const online = card ? (card._online ?? card.online) : null;
-  const disconnected = online === false || state.connected === false || state.connection_state === 'offline';
+  const disconnected = !isDeviceOnline(card);
   // A lamp retains its reported setting until another state arrives. Its edge
   // publishes changes, not a continuous physical-state heartbeat like Go2.
   const knownLamp = agentKind(card || {}) === 'led' && Boolean(state.ism);

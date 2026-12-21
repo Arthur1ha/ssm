@@ -34,16 +34,16 @@ def live_lamp_color(source: str) -> dict | None:
     from cloud.space.context import get_space_context
 
     context = get_space_context("go2", state=_esp32_state)
-    for entry in context["environment"]:
-        if entry.get("source") != source or entry.get("status") != "current":
+    for peer in context["peers"]:
+        values = peer.get("state_summary") or {}
+        if peer["unit_id"] != source or not peer["online"] or values.get("status") != "current":
             continue
-        values = entry.get("values") or {}
         rgb = tuple(values.get(key) for key in ("r", "g", "b"))
         if (all(type(value) is int and 0 <= value <= 255 for value in rgb)
                 and type(values.get("brightness")) is int
                 and values["brightness"] > 0):
             return {"rgb": rgb, "brightness": values["brightness"],
-                    "as_of": entry["as_of"], "source": source}
+                    "as_of": values["as_of"], "source": source}
     return None
 
 

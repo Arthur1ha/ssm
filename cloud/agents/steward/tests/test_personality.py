@@ -39,12 +39,15 @@ def test_steward_chat_uses_card_and_optional_peer_names(tmp_path, monkeypatch):
     dog.write_text(json.dumps({"agent_id": "go2", "name": "小黑", "prompt": "private-peer"}))
     space = {"peers": [{"unit_id": "esp32_desk_led", "name": "桌灯", "skills": [{"id": "light"}]},
                        {"unit_id": "go2", "name": "Go2"}], "environment": [{"unit_id": "sensor"}]}
+    for peer in space["peers"]:
+        peer["name"] = names.display_name(peer["unit_id"], peer["name"])
     monkeypatch.setattr(prompts, "get_space_context", lambda **kwargs: space)
     current = GraphRun("test", "session", "你是谁", time.time() + 10, agent_id="cloud_orchestrator")
     messages = prompts.build_messages(current)
     data = json.loads(messages[1].content.split("\n", 1)[1])
     assert data["space"] == space
-    assert data["agent_names_by_id"]["go2"] == "小黑"
-    assert data["agent_names_by_id"]["esp32_desk_led"] == "桌灯"
+    assert "agent_names_by_id" not in data
+    assert {peer["unit_id"]: peer["name"] for peer in data["space"]["peers"]} == {
+        "go2": "小黑", "esp32_desk_led": "桌灯"}
     assert "private-peer" not in str(messages)
     assert "graph.decisions" not in messages[0].content

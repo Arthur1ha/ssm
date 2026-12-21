@@ -369,8 +369,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const stateHealth = eventsHealthy && streamReady ? 'live' : 'reconnecting';
   const connectionField = sm?.connection_field || '';
   const current = runtimeState[primaryRegion?.state_field] || '';
-  const connected = connectionField ? runtimeState[connectionField] === true : !!(card?._online ?? card?.online);
-  const offline = !(card?._online ?? card?.online) || (connectionField && !connected);
+  const offline = !isDeviceOnline(device);
+  const connected = connectionField ? runtimeState[connectionField] === true : !offline;
   const runtimeLive = !offline && stateHealth === 'live';
   const nativeMovement=regions.flatMap(region=>(region.transitions || []).map(transition=>({region,transition})))
     .find(({transition})=>transition.velocity_control);
@@ -409,8 +409,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     });
   }, [unitId, card, runtimeState, eventsHealthy, stateHealth]);
   const hasUserMsg = messages.some(m => m.type === 'user');
-  const statusLabel = runtimeState.connection_state === 'connecting' ? '连接中'
-    : offline ? '未连接' : stateHealth === 'reconnecting' ? '状态同步中' : '在线';
+  const statusLabel = !eventsHealthy ? '状态同步中' : offline ? '离线' : '在线';
   const safetyTransitions = regions.flatMap(region => (region.transitions || [])
     .filter(t => t.safety && t.action && t.src === runtimeState[region.state_field]));
   const safetyAction = safetyTransitions[0] || (connected
@@ -426,7 +425,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     const immediate=t?.safety || regions.some(region=>stateActionStopsMotion(region,t));
     const stopped=continuousVelocity.stop('user_command');
     if(!immediate)await stopped;
-    if (offline) { setExecution('设备未连接，暂不能执行动作'); return; }
+    if (!immediate && offline) { setExecution('设备未连接，暂不能执行动作'); return; }
     if (!immediate && stateHealth === 'reconnecting') {
       setExecution('状态连接正在恢复，等待最新状态'); return;
     }
@@ -603,7 +602,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
 
   /* ── 发送对话 ── */
   const handleSend = async (text, options = {}) => {
-    if (!text || stoppingRef.current || agentSettingsOpen || agentBusy) return;
+    if (offline || !text || stoppingRef.current || agentSettingsOpen || agentBusy) return;
     if (options.resume===true && !pendingRunId) {
       setMessages(previous=>[...previous,{type:'system',text:'这条追问已结束，请作为新要求发送'}]);
       return;
@@ -782,11 +781,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           }}>{getAgentDisplayName(card || unitId)}</div>
         </div>
         <div className="device-header__status page-header__status" title={statusLabel}>
-          <i className={runtimeLive ? '' : 'is-offline'}/>
+          <i className={eventsHealthy && !offline ? '' : 'is-offline'}/>
           <span>{statusLabel}</span>
         </div>
         {!isGo2 && safetyAction && <button type="button" className="device-header__stop btn btn--danger"
-          disabled={offline || !connected} onClick={() => dispatchTransition(safetyAction)}>{safetyAction.label}</button>}
+          onClick={() => dispatchTransition(safetyAction)}>{safetyAction.label}</button>}
         <DeviceModeControls modes={modes} values={effectiveModeVals} onChange={switchMode}
           disabled={offline || stateHealth!=='live' || controlBusy} canEdit={actor==='admin'}/>
         {agentEditable && <button type="button" className="device-header__agent-avatar" data-device-agent-settings

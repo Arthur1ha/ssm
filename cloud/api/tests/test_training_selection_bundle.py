@@ -10,7 +10,7 @@ from cloud.api.tests.test_training_authoring_flow import authoring_flow, propose
 
 
 @pytest.fixture
-def selection_api(authoring_flow, monkeypatch):
+def selection_api(authoring_flow, monkeypatch, connected_go2):
     env = authoring_flow
     env.forwarded = []
     async def begin(session, *_args, **_kwargs):

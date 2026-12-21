@@ -11,7 +11,8 @@ from cloud.peers.view import list_peers
 from cloud.space.constraints import ConstraintStore, get_constraint_store
 from cloud.space.activity import (get_activity_store, activity_game_context,
                                   activity_decision_context, shared_context_events)
-from cloud.space.freshness import state_validity
+from cloud.space.freshness import state_observed_at, state_validity
+from cloud.space.registry import card_device_id, get_space_registry
 
 _VALUES = ("connection_state", "life_state", "body_state",
            "body_confirmation", "control_mode", "autonomy_mode", "epoch", "revision",
@@ -36,6 +37,39 @@ def _summarize(unit_id: str, entry: Any, now: float, *, card: dict | None = None
     return {"source": unit_id, **validity, "values": values}
 
 
+def cached_observations(state, *, cards: dict, device_ids: set[str], now: float,
+                        include_members: bool = True) -> list[dict]:
+    """Use the registry's accepted state for members. Never rank a raw copy above it."""
+    selected = {}
+    for bucket in ("sensor", "actuator"):
+        snapshot = getattr(state, bucket + "_snapshot", lambda: {})()
+        if not isinstance(snapshot, dict):
+            continue
+        for uid, entry in snapshot.items():
+            if not isinstance(uid, str) or not isinstance(entry, dict):
+                continue
+            card = cards.get(uid)
+            if card is not None:
+                if not include_members or "state" in card or card_device_id(card) not in device_ids:
+                    continue
+            else:
+                parent_id, _, suffix = uid.rpartition("_")
+                if uid not in device_ids and not (suffix and parent_id in device_ids):
+                    continue
+            raw = entry.get("state")
+            observed = state_observed_at(raw, now) if isinstance(raw, dict) else None
+            rank = (observed or -1, bucket == "actuator")
+            if uid not in selected or rank > selected[uid][0]:
+                selected[uid] = (rank, entry)
+    entries = {uid: row[1] for uid, row in selected.items()}
+    if include_members:
+        for uid, card in cards.items():
+            if card_device_id(card) in device_ids and card.get("state"):
+                entries[uid] = card
+    return [_summarize(uid, entries[uid], now, card=cards.get(uid))
+            for uid in sorted(entries)[:_MAX_UNITS]]
+
+
 def get_space_context(
     unit_id: str, *, state: Any,
     registry: CardRegistry | None = None,
@@ -51,20 +85,16 @@ def get_space_context(
     instant = time.time() if now is None else now
     peer_cards = registry or get_registry()
     requirements = constraints or get_constraint_store()
-    peers = (list_peers(peer_cards, initiator_unit_id=unit_id,
-                        include_self=include_self, now=instant)
-             if callable(getattr(peer_cards, "get_runtime_snapshot", None)) else [])
-    environment: list[dict[str, Any]] = []
-    snapshots = []
-    for method_name in ("sensor_snapshot", "actuator_snapshot"):
-        method = getattr(state, method_name, None)
-        snapshots.append(method() if callable(method) else {})
-    for snapshot in snapshots:
-        for source, entry in sorted(snapshot.items()):
-            if len(environment) >= _MAX_UNITS:
-                break
-            card = peer_cards.get_card(source) if callable(getattr(peer_cards, "get_card", None)) else None
-            environment.append(_summarize(source, entry, instant, card=card))
+    runtime = (peer_cards.get_runtime_snapshot()
+               if callable(getattr(peer_cards, "get_runtime_snapshot", None)) else ({}, {}))
+    peers = list_peers(peer_cards, initiator_unit_id=unit_id, include_self=include_self,
+                       now=instant, runtime_snapshot=runtime)
+    for peer in peers:
+        # Full invocation schemas are available from the explicit discovery tools.
+        peer["skills"] = [{key: skill[key] for key in ("id", "name", "tags") if key in skill}
+                          for skill in peer["skills"]]
+    environment = cached_observations(state, cards=runtime[0],
+        device_ids=set(get_space_registry().get_space()["device_ids"]), now=instant, include_members=False)
     activity_store = get_activity_store()
     current = activity_store.current(space_id="main")
     activity = None

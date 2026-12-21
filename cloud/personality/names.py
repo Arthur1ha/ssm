@@ -11,6 +11,13 @@ from cloud.go2.paths import DATA_DIR as GO2_DIR
 logger = logging.getLogger(__name__)
 
 STEWARD_DIR = Path(os.getenv("ORCHESTRATOR_DATA_DIR", Path(__file__).resolve().parents[1] / "orchestrator" / "data"))
+_ROLES = {"cloud_orchestrator": "steward", "esp32_desk_led": "lamp", "go2": "go2"}
+
+
+def role_for_unit(unit_id: str) -> str | None:
+    return _ROLES.get(unit_id)
+
+
 PROFILES = {
     "cloud_orchestrator": (STEWARD_DIR / "personality" / "profile.json", "空间管家"),
     "esp32_desk_led": (LAMP_DIR / "personality" / "profile.json", "皮皮灯"),

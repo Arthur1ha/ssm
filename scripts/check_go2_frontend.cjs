@@ -188,7 +188,7 @@ async function checkInteractions() {
     ['run-old','原回复','p-old','p-next','run-new'],'Confirmation cards must remain bound to their exact source runs');
   const sm={primary_region:'body',connection_field:'connected',regions:[
     {id:'body',label:'身体',state_field:'body_state',states:['standing','sitting'],transitions:[],views:{}}]};
-  const card={unit_id:'go2',device_id:'go2',name:'Go2',_online:true,
+  const card={unit_id:'go2',device_id:'go2',name:'Go2',online:true,
     transport:{state_stream:'/api/go2/connection/stream'},state_machine:sm,widgets:[],modes:[],skills:[]};
   const initial={epoch:'a',revision:2,connected:true,body_state:'standing'};
   const find=(tree,type)=>!tree || typeof tree!=='object' ? null : Array.isArray(tree)
@@ -204,6 +204,12 @@ async function checkInteractions() {
   sources[0].onmessage({data:JSON.stringify(initial)});tree=render();
   assert.equal(overview(tree).props.stale,false);assert.equal(board(tree).props.liveState.body_state,'standing');
   const transition={action:'Sit',trigger:'Sit',dst:'sitting'};
+  const disconnected=render({...card,online:false});
+  assert.equal(find(disconnected,ChatPanel).props.disabled,true);
+  await find(disconnected,ChatPanel).props.onSend('你在吗');
+  await overview(disconnected).props.onTransition(transition);
+  assert.equal(calls.filter(call=>call.kind==='command').length,0,'Cached telemetry cannot re-enable an offline device');
+  tree=render();
   await Promise.all([overview(tree).props.onTransition(transition),overview(tree).props.onTransition(transition)]);
   assert.equal(calls.filter(call=>call.kind==='command').length,1,'Duplicate immediate controls dispatched twice');
   ui.commandBus.command=async()=>{throw Error('simulated request failure');};
@@ -275,7 +281,7 @@ async function checkInteractions() {
   assert.equal(overview(tree).props.stale,true,'A retired epoch restored stale transport health');
   sources[0].onmessage({data:JSON.stringify({...initial,epoch:'b',revision:2,body_state:null})});
   assert.equal(overview(render()).props.stale,false);
-  const lamp={unit_id:'lamp',name:'灯',_online:true,transport:{},state_machine:{primary_region:'device',regions:[
+  const lamp={unit_id:'lamp',name:'灯',online:true,transport:{},state_machine:{primary_region:'device',regions:[
     {id:'device',label:'照明',states:['OFF','ON'],state_field:'ism',transitions:[],views:{}}]},widgets:[],modes:[],skills:[]};
   assert.equal(board(render(lamp,{ism:'ON',ts:1})).props.liveState.ism,'ON','Old Go2 stream contaminated the lamp');
   sources[0].onmessage({data:JSON.stringify({...initial,epoch:'late',revision:1})});

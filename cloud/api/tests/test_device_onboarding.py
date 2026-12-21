@@ -118,3 +118,25 @@ async def test_remove_device_rejects_anonymous_and_visitor(client, app, api_env)
             "X-CSRF-Token": visitor.cookies.get("ssm_csrf"),
         })).status_code == 403
     assert space.get_space()["device_ids"] == ["go2"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_requires_confirmed_robot_connection(client, monkeypatch):
+    await login_admin(client)
+    cards = CardRegistry()
+    monkeypatch.setattr("cloud.cards.registry._registry", cards)
+    cards._cards["go2"] = {"unit_id": "go2", "device_id": "go2",
+                          "state_machine": {"connection_field": "connected"}}
+    cards.handle_message("ssm/agents/go2/status", "online")
+
+    async def candidate_online():
+        rows = (await client.get("/api/admin/device-candidates")).json()
+        return next(row["online"] for row in rows if row["device_id"] == "go2")
+
+    assert await candidate_online() is False
+    cards.handle_message("ssm/agents/go2/state", '{"connected":false}')
+    assert await candidate_online() is False
+    cards.handle_message("ssm/agents/go2/state", '{"connected":true}')
+    assert await candidate_online() is True
+    cards.handle_message("ssm/agents/go2/status", "offline")
+    assert await candidate_online() is False

@@ -590,7 +590,6 @@ async def test_measured_move_reply_uses_persona_and_keeps_actual_distance(entry,
     from cloud.agents.go2.prompts import persona_reply_prompt
     monkeypatch.setattr(go2_graph, 'persona_reply_prompt', persona_reply_prompt)
     monkeypatch.setattr('cloud.agents.go2.prompts.reply_persona', lambda profile: 'Go2 persona')
-    monkeypatch.setattr('cloud.agents.go2.prompts.agent_names', lambda: {'go2': '测试狗'})
     message = '向前移动约0.98米，目标1米。已达到本次目标并确认停稳。'
     async def execute(*args, **kwargs):
         return {'result': 'ok', 'distance_m': .98, 'requested_distance_m': 1.,
