@@ -102,7 +102,7 @@ async def test_peer_application_uses_original_source_and_rejects_reinterpretatio
     incoming = message(sender=source, target=role)
     policy = responses.list_policies(role)[0]
     occurrence = {**peer_message_event(incoming), 'goal_revision': 0}
-    context = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
+    context = ExecutionContext('peer_' + incoming['conversation_id'], 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 90),
         trigger_event=occurrence, response_policy_id=policy['policy_id'],
         response_policy_revision=policy['revision'])
@@ -179,7 +179,7 @@ async def test_existing_go2_inbox_passes_original_occurrence_to_role_once(isolat
     from cloud.go2.mode import free_explore
     drive = free_explore.Drive()
     drive.owner_session_id = 'existing-owner'
-    drive._context = ExecutionContext('existing-owner', 'visitor', False, origin_kind='agent_autonomous',
+    drive._context = ExecutionContext('existing-owner', 'agent', False, origin_kind='agent_autonomous',
                                       expires_at=int(time.time() + 120))
     monkeypatch.setattr(free_explore, 'go2', SimpleNamespace(is_connected=True))
     monkeypatch.setattr(drive, '_advance_task', AsyncMock(return_value={}))
@@ -217,7 +217,7 @@ def test_original_role_select_branch_passes_policy_context_to_workflow_once(
     policy = responses.list_policies(role)[0]
     incoming = message(sender=DOG if role == LAMP else LAMP, target=role)
     occurrence = peer_message_event(incoming)
-    context = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
+    context = ExecutionContext('peer_' + incoming['conversation_id'], 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 90), trigger_event=occurrence)
     calls = []
     module = lamp_graph if role == LAMP else dog_graph

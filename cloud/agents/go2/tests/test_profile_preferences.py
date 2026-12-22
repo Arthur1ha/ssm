@@ -33,7 +33,7 @@ def test_all_chat_builders_use_same_configured_identity(contexts, monkeypatch, r
     profile = configured(role)
     monkeypatch.setattr(module, "get_profile", lambda: deepcopy(profile))
     run = GraphRun("pref-chat", "same-session", "请简短打招呼", time.time() + 30)
-    trusted = ExecutionContext("same-session", "visitor", False)
+    trusted = ExecutionContext("same-session", "admin", False)
     if role == "go2":
         messages = module.build_messages(run, execution_context=trusted)
     elif role == "lamp":
@@ -45,7 +45,7 @@ def test_all_chat_builders_use_same_configured_identity(contexts, monkeypatch, r
     assert messages[-1].content == run.goal
     assert "identity.motivations" in messages[0].content
     assert "不抑制明确请求" in messages[0].content
-    assert trusted.actor == "visitor" and trusted.persist is False
+    assert trusted.actor == "admin" and trusted.persist is False
 
 
 async def test_original_activity_graph_reads_updated_preferences_and_preserves_interrupt_gate(contexts):
@@ -66,7 +66,7 @@ async def test_original_activity_graph_reads_updated_preferences_and_preserves_i
     state = {"connected": True, "pending_event": {"kind": "activity_started", "activity_id": "act"},
              "activity_request": {"activity_id": "act", "content": "自由活动"},
              "space_summary": json.dumps(space)}
-    trusted = ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")
+    trusted = ExecutionContext("activity", "agent", False, origin_kind="agent_autonomous")
     with use_context(trusted):
         first = await graph.ainvoke(state, {"configurable": {"thread_id": "pref-first"}})
         profile["motivations"]["cooperation"] = "low"
@@ -81,7 +81,7 @@ async def test_original_activity_graph_reads_updated_preferences_and_preserves_i
     assert seen[1]["autonomy_preferences"]["sharing"] == "proactive"
     assert first["next_action"] == second["next_action"] == "wait"
     assert blocked["next_action"] == "none" and blocked["task_stage"] == "blocked"
-    assert trusted.actor == "visitor" and trusted.persist is False
+    assert trusted.actor == "agent" and trusted.persist is False
 
 
 def test_reactive_lamp_keeps_lighting_gate_with_preferences(contexts, monkeypatch):

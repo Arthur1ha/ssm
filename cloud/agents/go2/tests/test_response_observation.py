@@ -32,7 +32,7 @@ def visual(monkeypatch, tmp_path):
                             (_ for _ in ()).throw(ValueError('newer_user_goal')))
     monkeypatch.setattr(observation, 'get_goal_registry', lambda: goals)
     monkeypatch.setattr('cloud.space.user_goals.get_goal_registry', lambda: goals)
-    context = ExecutionContext('observer-session', 'visitor', False,
+    context = ExecutionContext('observer-session', 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(now + 60), goal_revision=1,
         trigger_mode_epoch=7, training_graph_run_id='original-graph',
         training_ref='greeting', training_revision=3)

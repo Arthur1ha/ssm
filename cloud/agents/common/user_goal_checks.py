@@ -62,7 +62,7 @@ def test_signed_intent_rejects_missing_or_invalid_goal_revision(revision):
     from cloud.orchestrator.trusted_context import parse_trusted_intent, TrustedContextError
     secret = "goal-revision-contract-signing-secret"
     payload = {"text": "开灯", "context": {
-        "session_id": "session", "actor": "visitor", "persist": False,
+        "session_id": "session", "actor": "admin", "persist": False,
         "space_id": "main", "issued_at": 900, "expires_at": 1100}}
     if revision != "missing":
         payload["goal_revision"] = revision
@@ -82,7 +82,7 @@ def test_trusted_http_dispatch_keeps_goal_and_rejects_stale_calls(goals, monkeyp
     response.json.return_value = {"result": "ok"}
     post = MagicMock(return_value=response)
     monkeypatch.setattr(tools.requests, "post", post)
-    body = {"session_id": "session", "actor": "visitor", "persist": False,
+    body = {"session_id": "session", "actor": "admin", "persist": False,
             "space_id": "main", "message": "hello", "goal_revision": revision}
     assert tools.do_http_dispatch("/api/go2/chat", body, 1)["result"] == "ok"
     assert post.call_args.kwargs["headers"]["X-SSM-Goal-Revision"] == str(revision)

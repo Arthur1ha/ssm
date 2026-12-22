@@ -28,7 +28,7 @@ def hunt(monkeypatch):
 
     drive, saver, events = free_explore.Drive(), MemorySaver(), []
     drive.owner_session_id, drive._generation = "act_A", 1
-    drive._context = ExecutionContext("act_A", "visitor", False, origin_kind="agent_autonomous")
+    drive._context = ExecutionContext("act_A", "agent", False, origin_kind="agent_autonomous")
     drive._active_goal = {"event_id": "message_A", "activity_id": "act_A",
                           "generation": 1, "owner_session_id": "act_A"}
     current = ["act_A"]
@@ -58,7 +58,7 @@ def hunt(monkeypatch):
         current[0] = "act_A" if same_owner else "act_B"
         drive._generation += 1
         drive.owner_session_id = current[0]
-        drive._context = ExecutionContext(current[0], "visitor", False, origin_kind="agent_autonomous")
+        drive._context = ExecutionContext(current[0], "agent", False, origin_kind="agent_autonomous")
         drive._active_goal = ({"event_id": "message_B", "activity_id": current[0],
             "generation": drive._generation, "owner_session_id": current[0]} if new_goal else None)
         drive._last_tool_result = None

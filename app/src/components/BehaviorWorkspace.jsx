@@ -1538,7 +1538,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     const gateTransition=velocityActive?region?.transitions?.find(transition=>transition.action===native.stop_action)
       || selected.controlTransition:selected.controlTransition;
     const reason=typeof stateActionReason==='function' && region?stateActionReason(card.state_machine,region,gateTransition,liveState || {},
-      {offline:!!controlContext.offline,stale:!!controlContext.stale,busy:busy || submitting,actor:controlContext.actor || (canEdit?'admin':'visitor')}):'';
+      {offline:!!controlContext.offline,stale:!!controlContext.stale,busy:busy || submitting}):'';
     const parameterIssues=B.parameterIssues(spec?.params_schema || {},params,spec?.selector_params || {});
     let velocityIssue='';
     if(native)try{continuousVelocityParams(native,params);}catch(error){velocityIssue=error.message;}

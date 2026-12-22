@@ -32,7 +32,7 @@ async def test_delivery_search_uses_bound_target_before_checkpoint_and_dispatch(
     execute = AsyncMock(return_value={"result": "ok", "target": cargo,
         "outcome": "nearby", "found": True, "stop": {"result": "ok"}})
     monkeypatch.setattr(go2_graph, "execute_tool", execute)
-    context = ExecutionContext("peer_delivery_bound", "visitor", False,
+    context = ExecutionContext("peer_delivery_bound", "agent", False,
                                origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     result = await run_device_task("go2", "寻找本单货物。", context=context,
         run_id="bound-cargo", deadline=time.time() + 50,
@@ -122,7 +122,7 @@ async def test_subtask_retries_in_original_graph_then_reports_trusted_completion
     monkeypatch.setattr(go2_graph, "execute_tool", execute)
     def completion(_name, _params, result):
         return {**result, "final": result.get("found") is True}
-    context = ExecutionContext("peer_game_retry", "visitor", False,
+    context = ExecutionContext("peer_game_retry", "agent", False,
                                origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     result = await run_device_task("go2", "核对指定目标。", context=context,
         run_id="retry-in-original-brain", deadline=time.time() + 50,
@@ -199,7 +199,7 @@ async def test_closing_only_allows_final_submission_and_reuses_existing_line(mon
         assert terminal_scope_available() and not game_scope_available()
         return {"speech": "这局结束，我先歇会儿。", "emotion": "neutral"}
     monkeypatch.setattr(role_graph, "decide", final_decision)
-    context = ExecutionContext("act_final", "visitor", False,
+    context = ExecutionContext("act_final", "agent", False,
                                origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     replies = await role_graph.final_responses(SimpleNamespace(game_id="push_delivery", metadata=lambda: {}),
         activity_id="act_final", invitation_id="game_final", context=context,

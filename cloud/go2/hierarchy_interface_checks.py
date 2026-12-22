@@ -127,19 +127,16 @@ async def test_life_gateway_keeps_identity_and_normalizes_both_forms(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_life_gateway_keeps_admin_exploration_boundary_and_strict_params(monkeypatch):
+async def test_life_gateway_keeps_strict_params(monkeypatch):
     from cloud.api import intents
     dispatch = AsyncMock()
     monkeypatch.setattr(intents, "_internal_request", dispatch)
-    visitor = {"actor": "visitor", "session_id": "visitor"}
-    with pytest.raises(HTTPException) as error:
-        await intents._dispatch_go2("LIFE", {"action": "start_explore"}, visitor)
-    assert error.value.status_code == 403
+    session = {"actor": "admin", "session_id": "user"}
     for action, params in [("wake", {"force": True}), ("LIFE", {"action": "invalid"}),
                            ("LIFE", {"action": "wake", "force": True}), ("LIFE", {"action": []}),
                            ("LIFE", {"action": {}})]:
         with pytest.raises(HTTPException):
-            await intents._dispatch_go2(action, params, visitor)
+            await intents._dispatch_go2(action, params, session)
     dispatch.assert_not_called()
 
 
@@ -182,7 +179,7 @@ async def test_busy_rest_gateway_does_not_cancel_activity_before_service_validat
     monkeypatch.setattr(intents, "_dispatch_go2", dispatch)
     monkeypatch.setattr(activity, "user_intervention", intervention)
     monkeypatch.setattr(gateway, "cancel_pending", cancel)
-    session = {"actor": "visitor", "session_id": "visitor"}
+    session = {"actor": "admin", "session_id": "agent"}
     result = await intents.create_command("go2", intents.CommandRequest(
         action="request_rest"), Response(), session)
     assert result["result"]["result"] == "blocked"

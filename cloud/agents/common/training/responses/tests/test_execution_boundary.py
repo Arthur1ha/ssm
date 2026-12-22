@@ -23,7 +23,7 @@ def execution_env(policy_env, monkeypatch, tmp_path):
     env.record = env.records[0]
     env.action = next(edge['action'] for edge in env.catalog['transitions']
                       if edge['id'] == env.record['definition']['steps'][0]['transition_ids'][0])
-    env.context = ExecutionContext('response-execution', 'visitor', False,
+    env.context = ExecutionContext('response-execution', 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 120),
         goal_revision=1, training_ref=env.record['teaching_id'], training_revision=1,
         training_step_index=0, trigger_event=env.event,

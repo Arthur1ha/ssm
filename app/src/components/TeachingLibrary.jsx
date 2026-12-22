@@ -1,13 +1,10 @@
 /* A horizontal gesture only reveals deletion; the original API still owns removal. */
-function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,deleteProps={},children,relations,...rowProps}) {
+function TeachingLibrarySwipeRow({busy=false,label,kind,onRemove,deleteProps={},children,relations,...rowProps}) {
   const [open,setOpen]=React.useState(false),[offset,setOffset]=React.useState(null);
   const gesture=React.useRef(null),suppressUntil=React.useRef(0),root=React.useRef(null);
   const width=64;
   const reset=()=>{gesture.current=null;setOffset(null);};
   const close=()=>{setOpen(false);reset();};
-  React.useEffect(()=>{
-    if(!canEdit)close();
-  },[canEdit]);
   React.useEffect(()=>{
     if(!open)return;
     const dismiss=event=>{if(!root.current?.contains(event.target))close();};
@@ -25,9 +22,9 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
     if(event.currentTarget.hasPointerCapture?.(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
   };
   return <div {...rowProps} ref={root} className={'teaching-library__row'+(open?' is-open':'')} aria-busy={busy}>
-    <div className="teaching-library__swipe" style={{touchAction:canEdit?'pan-y':undefined}}
+    <div className="teaching-library__swipe" style={{touchAction:'pan-y'}}
       onPointerDown={event=>{
-        if(!canEdit || busy || !event.isPrimary || event.button!==0 || event.target.closest('.teaching-library__delete'))return;
+        if(busy || !event.isPrimary || event.button!==0 || event.target.closest('.teaching-library__delete'))return;
         suppressUntil.current=0;
         gesture.current={pointerId:event.pointerId,x:event.clientX,y:event.clientY,start:open?-width:0,drag:false};
       }}
@@ -44,9 +41,9 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
       onPointerUp={finish} onPointerCancel={reset}
       onLostPointerCapture={event=>{if(event.target===event.currentTarget)reset();}}
       onDragStart={event=>event.preventDefault()}
-      onWheel={event=>{if(canEdit && !busy && Math.abs(event.deltaX)>Math.abs(event.deltaY) && Math.abs(event.deltaX)>3)setOpen(event.deltaX>0);}}
+      onWheel={event=>{if(!busy && Math.abs(event.deltaX)>Math.abs(event.deltaY) && Math.abs(event.deltaX)>3)setOpen(event.deltaX>0);}}
       onKeyDown={event=>{
-        if(!canEdit || busy)return;
+        if(busy)return;
         if(event.key==='ArrowLeft' || event.key==='Delete'){event.preventDefault();setOpen(true);}
         if(event.key==='ArrowRight' || event.key==='Escape'){
           event.preventDefault();event.stopPropagation();close();
@@ -61,9 +58,9 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
       <div className="teaching-library__swipe-front" style={{transform:'translateX('+(offset ?? (open?-width:0))+'px)',transition:offset===null?undefined:'none'}}>
         {children}
       </div>
-      {canEdit && <button {...deleteProps} type="button" className="teaching-library__delete"
+      <button {...deleteProps} type="button" className="teaching-library__delete"
         aria-label={'删除'+(kind==='board'?'编排':'行为')+'：'+label} aria-hidden={!(open || offset<0)} tabIndex={open?0:-1}
-        disabled={busy} onClick={onRemove}>删除</button>}
+        disabled={busy} onClick={onRemove}>删除</button>
     </div>
     {relations}
   </div>;
@@ -71,7 +68,7 @@ function TeachingLibrarySwipeRow({canEdit=false,busy=false,label,kind,onRemove,d
 window.TeachingLibrarySwipeRow=TeachingLibrarySwipeRow;
 
 /* The rail exposes device definitions, complete workboards and shared behaviors. */
-function TeachingLibrary({training,policies,workboards,canEdit=false,target,responseSelection,activeView='behavior',draftName,boardDraftName,onNavigate,onRemove,onRemoveDraft}) {
+function TeachingLibrary({training,policies,workboards,target,responseSelection,activeView='behavior',draftName,boardDraftName,onNavigate,onRemove,onRemoveDraft}) {
   const [expanded,setExpanded]=React.useState(true);
   const [removing,setRemoving]=React.useState(null);
   const [removeError,setRemoveError]=React.useState('');
@@ -90,7 +87,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
     return board?{kind:'board',id:board.board_id,policyId:id}:{kind:'board',policyId:id,projection:true};
   };
   const removeEntry=async(entry,navigation)=>{
-    if(!canEdit || pending.current)return;
+    if(pending.current)return;
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft';
     pending.current=true;setRemoving(key);setRemoveError('');
     try{
@@ -129,12 +126,12 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
   const renderEntry=(entry,navigation,{selected=false,draft=false}={})=>{
     const key=entry.teaching_id || navigation.behaviorId || navigation.id || 'draft',label=entry.name || '新的行为';
     return <TeachingLibrarySwipeRow key={key} data-teaching-library-row={key} label={label} kind="behavior"
-      canEdit={canEdit} busy={!!removing} deleteProps={{'data-teaching-delete':key}}
+      busy={!!removing} deleteProps={{'data-teaching-delete':key}}
       onRemove={()=>{setRemoveError('');setRemoveTarget({entry,navigation});}}>
       <button type="button" className={'teaching-library__entry'+(selected?' is-selected':'')}
         data-teaching-library-item={draft?undefined:key} data-teaching-library-draft={draft?'true':undefined}
         aria-label={'打开行为：'+label} aria-pressed={selected} title={label} disabled={removing===key}
-        aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
+        aria-keyshortcuts={'ArrowLeft Delete'}
         onClick={()=>navigate(draft?{...navigation,resume:true}:navigation)}><span>{label}</span>
         {entry.desired_status==='disabled' && <small>已停用</small>}</button>
     </TeachingLibrarySwipeRow>;
@@ -148,7 +145,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
         onClick={()=>navigate(behaviorNavigation(record.teaching_id))}>{record.name}</button>)}
     </div>:null;
     return <TeachingLibrarySwipeRow key={key} data-workboard-library-row={key} label={board.name} kind="board"
-      canEdit={canEdit} busy={!!removing} deleteProps={{'data-workboard-delete':key}} relations={relations}
+      busy={!!removing} deleteProps={{'data-workboard-delete':key}} relations={relations}
       onRemove={()=>{
         if(draft){setRemoveError('');setRemoveTarget({entry:{name:board.name},navigation:{kind:'board',draft:true}});}
         else navigate({...navigation,action:'delete'});
@@ -156,7 +153,7 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
       <button type="button" data-workboard-library-item={key} data-workboard-policy-projection={projection?navigation.policyId:undefined}
         data-workboard-library-draft={draft?'true':undefined}
         className={'teaching-library__entry'+(selected?' is-selected':'')}
-        aria-label={'打开编排：'+board.name} aria-pressed={selected} aria-keyshortcuts={canEdit?'ArrowLeft Delete':undefined}
+        aria-label={'打开编排：'+board.name} aria-pressed={selected} aria-keyshortcuts={'ArrowLeft Delete'}
         onClick={()=>navigate(navigation)}><span>{board.name}</span></button>
     </TeachingLibrarySwipeRow>;
   };
@@ -179,8 +176,8 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
             responseActive && !!responseSelection?.projection && responseSelection.policy_id===policy.policy_id,true))}
           {boardDraft && renderBoard({name:boardDraftName || '新的编排',policy_ids:[]},{kind:'board',resume:true},true,false,true)}
           {workboards?.error && <p className="teaching-library__error" role="alert">{workboards.error}</p>}
-          {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建编排"
-            onClick={()=>navigate({kind:'board',fresh:true})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建编排</button>}
+          <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建编排"
+            onClick={()=>navigate({kind:'board',fresh:true})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建编排</button>
         </section>
         <section className="teaching-library__group" aria-label="行为库">
         <span className="teaching-library__group-label">行为库 <span>{records.length}</span></span>
@@ -195,13 +192,13 @@ function TeachingLibrary({training,policies,workboards,canEdit=false,target,resp
           {kind:'proposal',id:proposal.proposal_id,behaviorId:proposal.teaching_id},
           {selected:!responseActive && target?.behavior_id===proposal.teaching_id}))}
         {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:!responseActive,draft:true})}
-        {canEdit && <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
-          onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建行为</button>}
+        <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
+          onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建行为</button>
         </section>
       </div>
       {removeError && !removeTarget && <p className="teaching-library__error" role="alert">{removeError}</p>}
     </div>
-    {canEdit && removeTarget && <ConfirmationDialog title={`删除“${removeTarget.entry.name || '新的行为'}”？`} label={removeTarget.navigation.kind==='board'?'删除编排':'删除行为'}
+    {removeTarget && <ConfirmationDialog title={`删除“${removeTarget.entry.name || '新的行为'}”？`} label={removeTarget.navigation.kind==='board'?'删除编排':'删除行为'}
       danger confirmLabel="删除" pendingLabel="正在删除…" busy={!!removing} error={removeError}
       onCancel={()=>{setRemoveTarget(null);setRemoveError('');}} onConfirm={()=>removeEntry(removeTarget.entry,removeTarget.navigation)}/>}
   </nav>;

@@ -72,7 +72,7 @@ def test_life_guard_change_updates_runtime_and_card(monkeypatch):
     life = next(region for region in machine["regions"] if region["id"] == "life")
     transition = next(edge for edge in life["transitions"] if edge["trigger"] == spec.action)
     assert "已退出遥控" in transition["trigger_condition"]
-    assert transition["required_actor"] == spec.required_actor
+    assert "required_actor" not in transition
     assert get_card_skill("go2_life")["params_schema"] == state.life_tool_schema()
 
 

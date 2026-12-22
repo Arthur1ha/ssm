@@ -233,7 +233,7 @@ async def test_autonomous_root_policy_authorizes_exact_child_chain(graph_env):
     env.prepared['record'] = env.record
     policy, = policies
     occurrence = env.event(event_id='root-start', values={'detected': False})
-    automatic = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
+    automatic = replace(env.context, origin_kind='agent_autonomous', actor='agent',
         response_policy_id=policy['policy_id'], response_policy_revision=1,
         response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': policy['policy_id'],
@@ -306,7 +306,7 @@ async def test_parent_start_event_matches_child_entry_once_without_reusing_later
     env.prepared['record'] = env.record
     configured, = policies
     occurrence = env.event(event_id='start-and-enter')
-    context = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
+    context = replace(env.context, origin_kind='agent_autonomous', actor='agent',
         response_policy_id=configured['policy_id'], response_policy_revision=1,
         response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': configured['policy_id'],

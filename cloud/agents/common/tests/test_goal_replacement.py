@@ -121,7 +121,7 @@ def test_lamp_fresh_goal_passes_superseded_wait_gate(isolated, monkeypatch):
     monkeypatch.setattr('cloud.api.intents.publish_agent_event', lambda *a, **k: None)
     monkeypatch.setattr('cloud.agents.lamp.memory.episode.add_dialogue', lambda *a, **k: True)
     agent = SimpleNamespace(mark_user_command=lambda *_: None, _llm=Model('收到新要求'))
-    context = ExecutionContext('session', 'visitor', False, expires_at=time.time() + 60,
+    context = ExecutionContext('session', 'admin', False, expires_at=time.time() + 60,
                                goal_revision=revision)
     result = graph.run_lamp_loop(agent, '新的要求', 'esp32_desk_led', context,
         lambda *a, **k: pytest.fail('no dispatch'), run_id='new', parent_run_id='parent')

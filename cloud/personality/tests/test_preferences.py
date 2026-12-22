@@ -68,7 +68,7 @@ def test_invalid_preferences_never_commit(store, change):
 
 def test_preferences_require_administrator_persistence(store):
     original = store.get_profile()
-    for actor, persist in [("visitor", True), ("admin", False)]:
+    for actor, persist in [("agent", True), ("admin", False)]:
         with pytest.raises(PermissionError):
             store.update_profile({"revision": original["revision"],
                 "motivations": {"discovery": "high"}}, {"actor": actor, "persist": persist})

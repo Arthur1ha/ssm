@@ -36,7 +36,7 @@ def observer(monkeypatch):
             return SimpleNamespace(content="桌上有一盏亮蓝色的圆球灯。")
 
     monkeypatch.setattr(tools, "get_vision_llm", Model)
-    context = ExecutionContext("game", "visitor", False, origin_kind="agent_autonomous",
+    context = ExecutionContext("game", "agent", False, origin_kind="agent_autonomous",
                                expires_at=int(time.time()) + 60)
     return boundary, context, images
 

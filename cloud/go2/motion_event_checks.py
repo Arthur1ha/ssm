@@ -52,7 +52,7 @@ async def test_motion_uses_original_graph_and_exact_predicate(motion):
     await drain(adapter)
     assert len(calls) == 1, [(worker.last_result, worker.last_trigger) for worker in adapter._motion_listeners]
     context = calls[0][2]
-    assert context.goal_revision == 7 and context.actor == 'visitor'
+    assert context.goal_revision == 7 and context.actor == 'agent'
     assert context.trigger_observation_id == 'vision.hand_gesture'
     adapter.on_motion_frame(sample(2, fired=False))
     await drain(adapter)

@@ -35,7 +35,7 @@ async def test_slow_visual_demand_does_not_delay_direct_action(device, monkeypat
     try:
         assert await asyncio.to_thread(entered.wait, 2)
         result = await asyncio.wait_for(router.go2_command(
-            router.CommandRequest(cmd='Sit'), ExecutionContext('direct-user', 'visitor', False)), .5)
+            router.CommandRequest(cmd='Sit'), ExecutionContext('direct-user', 'admin', True)), .5)
         assert result['result'] == 'accepted'
         device[0].send_command.assert_awaited_once_with('Sit', {}, dispatch_only=True)
         assert not callback.done()

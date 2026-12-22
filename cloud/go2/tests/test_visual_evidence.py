@@ -172,7 +172,7 @@ async def test_unique_executor_rejects_inconsistent_confirmation_before_motion(m
     from cloud.go2.control import ControlLease
     from cloud.space.execution import ExecutionContext, use_context
 
-    context = ExecutionContext('confirm-test', 'visitor', False, expires_at=int(time.time() + 60))
+    context = ExecutionContext('confirm-test', 'admin', True, expires_at=int(time.time() + 60))
     monkeypatch.setattr(executor, 'control_lease', ControlLease())
     monkeypatch.setattr(executor, 'go2', SimpleNamespace(is_connected=True, body_state='standing'))
     monkeypatch.setattr(executor.visual_target, 'load_calibration', lambda **_: {})
@@ -200,7 +200,7 @@ async def test_unique_executor_success_requires_fresh_post_navigation_recheck(mo
     from cloud.go2.control import ControlLease
     from cloud.space.execution import ExecutionContext, use_context
 
-    context = ExecutionContext('arrival-test', 'visitor', False, expires_at=int(time.time() + 60))
+    context = ExecutionContext('arrival-test', 'admin', True, expires_at=int(time.time() + 60))
     monkeypatch.setattr(executor, 'control_lease', ControlLease())
     monkeypatch.setattr(executor, 'go2', SimpleNamespace(is_connected=True, body_state='standing'))
     monkeypatch.setattr(executor.visual_target, 'load_calibration', lambda **_: {})
@@ -238,7 +238,7 @@ async def test_authorization_expiry_cancels_pending_visual_inference(monkeypatch
     from cloud.go2.control import ControlLease
     from cloud.space.execution import ExecutionContext
 
-    context = ExecutionContext('expiry-test', 'visitor', False, expires_at=time.time() + .05)
+    context = ExecutionContext('expiry-test', 'admin', True, expires_at=time.time() + .05)
     lease = ControlLease()
     lease.acquire(context)
     monkeypatch.setattr(executor, 'control_lease', lease)

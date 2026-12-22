@@ -53,8 +53,7 @@ class DeleteWorkboard(StrictModel):
     capability_hash: CapabilityHash
 
 
-def _catalog(unit_id, session, capability_hash=None, *, admin=False):
-    training._session(session, admin=admin)
+def _catalog(unit_id, session, capability_hash=None):
     catalog = catalog_for(training._target(unit_id, session['space_id']))
     if capability_hash is not None and capability_hash != catalog['hash']:
         raise training.TrainingError('capability_changed', 409)
@@ -83,6 +82,7 @@ def _other_policy_references(data, board_id):
 
 
 def snapshot(unit_id, session):
+    training._session(session)
     _catalog(unit_id, session)
     with store.partition_lock(unit_id, space_id=session['space_id']) as data:
         return {'unit_id': unit_id, 'space_id': session['space_id'],
@@ -219,7 +219,7 @@ def stage_save(request, data, catalog, *, identities=None):
 def save(request, session):
     training._session(session, admin=True)
     args = SaveWorkboard.model_validate(request).model_dump()
-    catalog = _catalog(args['unit_id'], session, args['capability_hash'], admin=True)
+    catalog = _catalog(args['unit_id'], session, args['capability_hash'])
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
         working, receipt = stage_save(args, data, catalog)
         data.clear()
@@ -232,7 +232,7 @@ def remove(board_id, request, session):
     training._session(session, admin=True)
     _IDENTIFIER.validate_python(board_id)
     args = DeleteWorkboard.model_validate(request).model_dump()
-    catalog = _catalog(args['unit_id'], session, args['capability_hash'], admin=True)
+    catalog = _catalog(args['unit_id'], session, args['capability_hash'])
     with store.partition_lock(args['unit_id'], space_id=session['space_id'], write=True) as data:
         if board_id not in data['workboards']:
             raise training.TrainingError('workboard_not_found', 404)

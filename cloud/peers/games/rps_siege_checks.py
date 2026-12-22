@@ -122,7 +122,7 @@ async def game_harness(monkeypatch):
         stop_and_confirm=AsyncMock(return_value={"result": "ok"}),
     )
     drive = SimpleNamespace(
-        _context=ExecutionContext("peer_test_rps", "visitor", False,
+        _context=ExecutionContext("peer_test_rps", "agent", False,
                                   origin_kind="agent_autonomous", expires_at=int(time.time()+60)),
         _activity_id=lambda: "act_test_rps", user_interrupt=False,
         _active_goal={"task_id": "peer_test_rps"},

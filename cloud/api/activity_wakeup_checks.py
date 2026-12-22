@@ -17,7 +17,7 @@ async def test_lamp_wakes_only_after_joined_membership_is_committed(
     store = ActivityStore(tmp_path / "activity.json")
     revision = store.note_user_intervention("evt_test")
     snapshots = []
-    notify = Mock(side_effect=lambda _id: snapshots.append(store.current()))
+    notify = Mock(side_effect=lambda activity_id: snapshots.append(store.get(activity_id)))
     lamp = SimpleNamespace(_sense=lambda: {"light_available": True},
                            on_activity_started=notify)
     monkeypatch.setattr(activity, "get_activity_store", lambda: store)

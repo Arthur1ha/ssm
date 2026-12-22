@@ -95,7 +95,7 @@ def _invoke_skill(context: dict, arguments: dict, step_id: str, deadline: float)
         from cloud.esp32.physical_tasks import record_result
         from cloud.space.execution import ExecutionContext
         execution = ExecutionContext(
-            context["session_id"], context.get("actor", "visitor"), bool(context.get("persist")),
+            context["session_id"], context.get("actor", "agent"), bool(context.get("persist")),
             context.get("space_id", "main"), context.get("origin_kind", "user_delegated"),
             context.get("expires_at") or 0,
             requester=context.get("requester"),

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
 import threading
 import time
 from pathlib import Path
@@ -21,7 +20,6 @@ _DEFAULT_SPACE = {
     "id": DEFAULT_SPACE_ID,
     "name": "SSM 体验空间",
     "device_ids": [],
-    "invite": {"enabled": True, "share_id": "", "version": 0, "updated_at": 0},
     "updated_at": 0,
 }
 
@@ -96,14 +94,11 @@ class SpaceRegistry:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if not self._path.exists():
             data = dict(_DEFAULT_SPACE)
-            data["invite"] = dict(_DEFAULT_SPACE["invite"])
             data["updated_at"] = int(time.time())
-            data["invite"]["share_id"] = secrets.token_urlsafe(24)
             self._atomic_save(data)
 
     def _normalize(self, raw: Any) -> dict[str, Any]:
         data = raw if isinstance(raw, dict) else {}
-        invite = data.get("invite") if isinstance(data.get("invite"), dict) else {}
         device_ids = data.get("device_ids", _DEFAULT_SPACE["device_ids"])
         if not isinstance(device_ids, list):
             device_ids = _DEFAULT_SPACE["device_ids"]
@@ -112,12 +107,6 @@ class SpaceRegistry:
             "id": DEFAULT_SPACE_ID,
             "name": str(data.get("name") or _DEFAULT_SPACE["name"]),
             "device_ids": _unique_strings(device_ids),
-            "invite": {
-                "enabled": True,
-                "share_id": str(invite.get("share_id") or ""),
-                "version": max(0, int(invite.get("version") or 0)),
-                "updated_at": int(invite.get("updated_at") or 0),
-            },
             "updated_at": int(data.get("updated_at") or 0),
         }
 
@@ -127,22 +116,7 @@ class SpaceRegistry:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             raw = {}
-        data = self._normalize(raw)
-        old_invite = raw.get("invite", {}) if isinstance(raw, dict) else {}
-        old_hash = old_invite.get("token_hash") if isinstance(old_invite, dict) else None
-        has_legacy_field = isinstance(old_invite, dict) and "token_hash" in old_invite
-        was_disabled = not bool(old_invite.get("enabled", False)) if isinstance(old_invite, dict) else True
-        if not data["invite"]["share_id"] or has_legacy_field or was_disabled:
-            if not data["invite"]["share_id"]:
-                data["invite"]["share_id"] = secrets.token_urlsafe(24)
-            # Reopen legacy disabled spaces without reviving an old signed
-            # visitor session; the immutable share ID remains unchanged.
-            if old_hash or was_disabled:
-                data["invite"]["version"] += 1
-            data["invite"]["updated_at"] = int(time.time())
-            data["updated_at"] = data["invite"]["updated_at"]
-            self._atomic_save(data)
-        return data
+        return self._normalize(raw)
 
     def _atomic_save(self, data: dict[str, Any]) -> None:
         tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
@@ -156,10 +130,7 @@ class SpaceRegistry:
 
     def get_space(self) -> dict[str, Any]:
         with self._lock:
-            data = self._load_unlocked()
-            data["invite"] = dict(data["invite"])
-            data["device_ids"] = list(data["device_ids"])
-            return data
+            return self._load_unlocked()
 
     def update_space(
         self, *, name: str | None = None, device_ids: list[str] | None = None,
@@ -197,11 +168,6 @@ class SpaceRegistry:
             data["updated_at"] = int(time.time())
             self._atomic_save(data)
             return True
-
-    def get_invite(self) -> dict[str, Any]:
-        """Return the immutable share ID created with the space."""
-        with self._lock:
-            return dict(self._load_unlocked()["invite"])
 
     def remove_device(self, device_id: str) -> bool:
         """Remove just one member, preserving other concurrent space edits."""

@@ -503,7 +503,7 @@ def prepare_event_resume(intent: dict, incoming: ExecutionContext) -> tuple[dict
     state = intent['state']
     saved = dict(state['context'])
     if saved.get('origin_kind') == 'agent_autonomous':
-        saved.update(actor='visitor', persist=False, expires_at=incoming.expires_at)
+        saved.update(actor='agent', persist=False, expires_at=incoming.expires_at)
     context = ExecutionContext(**saved)
     prepared = deepcopy(state['prepared'])
     prepared.setdefault('steps', prepared['record']['definition'].get('steps', []))

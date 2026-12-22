@@ -594,7 +594,7 @@ async def observe_target(target: str, *, after_frame_id=None,
                 raise
             pose_reason = exc.reason
     # Preserve exactly the submitted frame even if model latency or a later
-    # pose-stability gate rejects its result. Visitor images remain unpersisted.
+    # pose-stability gate rejects its result. Only authorized calls may save frames to disk.
     image_path = save_diagnostic_frame(jpeg, frame) if current_context().persist else None
     if target:
         observation = await detect_visible_target(jpeg, target, frame)

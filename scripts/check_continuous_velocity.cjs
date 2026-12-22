@@ -151,7 +151,6 @@ const zero=write=>write.action==='velocity'&&!active(write);
       {busy:true,stale:true,offline:false,actor:'admin'}),'',
       'Stopping stays enabled through missing body feedback, stale state and a pending command.');
     assert(pageContext.stateActionReason(machine,region,stopTransition,state,{offline:true}));
-    assert(pageContext.stateActionReason(machine,region,{...stopTransition,required_actor:'admin'},state,{actor:'visitor'}));
   }
   // Editing a native control must not leave a non-trainable transition ID in
   // the next chat's teaching selection; retain normal trainable selections.

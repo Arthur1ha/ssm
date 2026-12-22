@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends
 from pydantic import Field, StrictStr
 
-from cloud.api.auth import require_admin_csrf
+from cloud.api.auth import require_csrf
 from cloud.api.response_policies import _invoke
 from cloud.agents.common.models import async_model_clients
 from cloud.agents.common.runner import invoke_blocking
@@ -117,7 +117,7 @@ async def _select(card, policy, candidates, event, space, state):
 
 
 @router.post('/api/response-policies/preview')
-async def preview_response(request: PreviewRequest, session: dict = Depends(require_admin_csrf)):
+async def preview_response(request: PreviewRequest, session: dict = Depends(require_csrf)):
     card, policy, response, event, space, facts = await invoke_blocking(
         _invoke, _prepare, request.model_dump(), session)
     decision = response.get('decision')

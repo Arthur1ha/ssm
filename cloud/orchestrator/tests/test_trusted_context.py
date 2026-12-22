@@ -17,7 +17,7 @@ def _payload(*, topic="ssm/intent/ses_a", signing_token=SERVICE_TOKEN, **changes
         "goal_revision": 1,
         "context": {
             "session_id": "ses_a",
-            "actor": "visitor",
+            "actor": "admin",
             "persist": False,
             "space_id": "main",
             "issued_at": 900,
@@ -29,9 +29,9 @@ def _payload(*, topic="ssm/intent/ses_a", signing_token=SERVICE_TOKEN, **changes
 
 
 def test_accepts_server_context_and_ignores_spoofed_top_level_fields():
-    payload = _payload(actor="admin", persist=True, space_id="other")
+    payload = _payload(actor="agent", persist=True, space_id="other")
     result = parse_trusted_intent(payload, "ses_a", token=SERVICE_TOKEN, now=1000)
-    assert result["actor"] == "visitor"
+    assert result["actor"] == "admin"
     assert result["persist"] is False
     assert result["space_id"] == "main"
     assert result["user_msg"] == "开灯"
@@ -56,7 +56,7 @@ def test_rejects_when_service_token_is_not_configured():
         parse_trusted_intent(_payload(), "ses_a", token="", now=1000)
 
 
-def test_rejects_topic_session_mismatch_visitor_persistence_and_expiry():
+def test_rejects_topic_session_mismatch_restricted_persistence_and_expiry():
     with pytest.raises(TrustedContextError, match="mismatch"):
         parse_trusted_intent(
             _payload(topic="ssm/intent/ses_b"),
@@ -66,9 +66,9 @@ def test_rejects_topic_session_mismatch_visitor_persistence_and_expiry():
         )
 
     context = _payload()["context"]
-    visitor_write = _payload(context={**context, "persist": True})
-    with pytest.raises(TrustedContextError, match="cannot persist"):
-        parse_trusted_intent(visitor_write, "ses_a", token=SERVICE_TOKEN, now=1000)
+    restricted_write = _payload(context={**context, "actor": "agent", "persist": True})
+    with pytest.raises(TrustedContextError, match="invalid actor"):
+        parse_trusted_intent(restricted_write, "ses_a", token=SERVICE_TOKEN, now=1000)
 
     expired = _payload()
     expired = _payload(context={**expired["context"], "expires_at": 999})

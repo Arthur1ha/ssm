@@ -43,7 +43,7 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(executor, '_audit', lambda _name, _context, result, *args: result)
     mqtt = MagicMock()
     monkeypatch.setattr(card, '_mqtt_client', mqtt)
-    context = ExecutionContext('life-integration', 'visitor', False,
+    context = ExecutionContext('life-integration', 'agent', False,
                                expires_at=int(time.time()) + 60)
     return SimpleNamespace(robot=robot, router=router, tools=tools, executor=executor,
                            card=card, mqtt=mqtt, context=context, physical=physical, lease=lease)
@@ -136,7 +136,7 @@ async def test_stop_explore_does_not_rewrite_unrelated_life_state(runtime, life)
 @pytest.mark.asyncio
 async def test_rejected_admin_rest_does_not_preempt_current_motion_lease(runtime):
     r = runtime
-    current = ExecutionContext('current-owner', 'visitor', False)
+    current = ExecutionContext('current-owner', 'agent', False)
     r.lease.acquire(current)
     r.robot.runtime.begin_life('play', current.session_id, 'active-interaction')
     admin = ExecutionContext('admin-request', 'admin', True)

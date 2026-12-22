@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from cloud.personality.store import RevisionConflict
-from cloud.api.auth import require_admin, require_admin_csrf, require_session, session_is_active
+from cloud.api.auth import require_csrf, require_session, session_is_active
 from cloud.personality.names import agent_names, role_for_unit
 from cloud.personality.preferences import AutonomyPreferences, MotivationLevel
 from cloud.agents.common.memory.models import MemorySubject, MemoryTopic
@@ -67,13 +67,13 @@ def get_agent_names(_session: dict = Depends(require_session)):
 
 
 @router.get("/{agent_id}/personality")
-def get_personality(agent_id: str, _session: dict = Depends(require_admin)):
+def get_personality(agent_id: str, _session: dict = Depends(require_session)):
     return {**_module(agent_id).get_profile(), "cognition_supported": True}
 
 
 @router.put("/{agent_id}/personality")
 def put_personality(agent_id: str, request: PersonalityUpdate,
-                    session: dict = Depends(require_admin_csrf)):
+                    session: dict = Depends(require_csrf)):
     changes = request.model_dump(exclude_unset=True)
     try:
         profile = _module(agent_id).update_profile(changes, session)
@@ -89,7 +89,7 @@ def put_personality(agent_id: str, request: PersonalityUpdate,
 
 
 @router.get("/{agent_id}/memory")
-def get_agent_memory(agent_id: str, session: dict = Depends(require_admin)):
+def get_agent_memory(agent_id: str, session: dict = Depends(require_session)):
     return management_context(_role(agent_id), space_id=session["space_id"])
 
 
@@ -122,19 +122,19 @@ def _edit_memory(agent_id: str, key: str, request: MemoryRevision, session: dict
 
 @router.post("/{agent_id}/memory")
 def create_agent_memory(agent_id: str, request: MemoryUpdate,
-                        session: dict = Depends(require_admin_csrf)):
+                        session: dict = Depends(require_csrf)):
     return _edit_memory(agent_id, "fact_" + uuid.uuid4().hex, request, session)
 
 
 @router.put("/{agent_id}/memory/{key}")
 def update_agent_memory(agent_id: str, key: str, request: MemoryUpdate,
-                        session: dict = Depends(require_admin_csrf)):
+                        session: dict = Depends(require_csrf)):
     return _edit_memory(agent_id, key, request, session)
 
 
 @router.delete("/{agent_id}/memory/{key}")
 def delete_agent_memory(agent_id: str, key: str, request: MemoryRevision,
-                        session: dict = Depends(require_admin_csrf)):
+                        session: dict = Depends(require_csrf)):
     return _edit_memory(agent_id, key, request, session)
 
 
@@ -164,7 +164,7 @@ def _cognition_history(role: str, session: dict) -> dict:
 
 
 @router.get("/{agent_id}/cognition")
-def get_agent_cognition(agent_id: str, session: dict = Depends(require_admin)):
+def get_agent_cognition(agent_id: str, session: dict = Depends(require_session)):
     from cloud.agents.common.cognition import management_cognition
 
     role = _role(agent_id)
@@ -173,7 +173,7 @@ def get_agent_cognition(agent_id: str, session: dict = Depends(require_admin)):
 
 
 @router.get("/{agent_id}/growth")
-def get_agent_growth(agent_id: str, _session: dict = Depends(require_admin)):
+def get_agent_growth(agent_id: str, _session: dict = Depends(require_session)):
     module = _module(agent_id)
     if agent_id != "go2":
         return {"supported": False, "records": [], "last_evolved": None}

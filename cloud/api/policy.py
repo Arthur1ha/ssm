@@ -17,7 +17,7 @@ _audit_lock = threading.Lock()
 
 # These names can only be reached through explicit administrator endpoints.
 PERSISTENT_ACTIONS = {
-    "CREATE_RULE", "UPDATE_RULE", "DELETE_RULE", "TAG_LOCATION", "SET_HOME",
+    "TAG_LOCATION", "SET_HOME",
     "SET_PERSONALITY", "WRITE_MEMORY", "REMEMBER_PERSON", "ADD_FACE",
     "DELETE_PERSON", "SET_AUTONOMY", "CONNECT", "DISCONNECT",
 }

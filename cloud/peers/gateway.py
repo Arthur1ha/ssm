@@ -136,7 +136,7 @@ def _trusted_origin(context: ExecutionContext, claimed: str) -> tuple[str, str]:
         return "agent_autonomous", "agent"
     if claimed != "user_delegated" or context.origin_kind != "user_delegated":
         raise PermissionError("origin context mismatch")
-    if context.actor not in {"admin", "visitor"} or context.expires_at <= time.time():
+    if context.actor != "admin" or context.expires_at <= time.time():
         raise PermissionError("user session is expired or unverified")
     return "user_delegated", context.actor
 
@@ -511,7 +511,7 @@ def _go2_http(path: str, method: str, context: ExecutionContext, origin: str,
         "Content-Type": "application/json",
         "X-SSM-Service-Token": token,
         "X-SSM-Session-Id": context.session_id if origin == "user_delegated" else request_id,
-        "X-SSM-Actor": context.actor if origin == "user_delegated" else "visitor",
+        "X-SSM-Actor": context.actor if origin == "user_delegated" else "agent",
         "X-SSM-Persist": "false",
         "X-SSM-Space-Id": "main",
         "X-SSM-Origin-Kind": origin,

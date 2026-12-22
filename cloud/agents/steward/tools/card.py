@@ -30,9 +30,9 @@ def validate_public_skill(card: dict, skill: dict, params: dict, context: dict) 
         device_id = card_device_id(card)
         if device_id not in set(get_space_registry().get_space()["device_ids"]):
             raise PermissionError("target_outside_space")
-    actor = context.get("actor", "visitor")
+    actor = context.get("actor", "agent")
     origin = context.get("origin_kind") or "user_delegated"
-    if actor not in {"admin", "visitor", "agent"} or origin not in {
+    if actor not in {"admin", "agent"} or origin not in {
         "user_delegated", "agent_autonomous",
     }:
         raise PermissionError("invalid_execution_context")

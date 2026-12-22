@@ -306,7 +306,7 @@ async def test_peer_application_binds_original_occurrence_and_fixed_parameters(c
     occurrence = {'id': 'peer.message', 'event_id': 'original-message',
                   'source_unit_id': 'other_lamp', 'ts': now - 10, 'deadline': now + 50,
                   'goal_revision': 0, 'values': {}}
-    context = ExecutionContext('peer_original', 'visitor', False, 'main', 'agent_autonomous',
+    context = ExecutionContext('peer_original', 'agent', False, 'main', 'agent_autonomous',
                                int(now + 60), trigger_event=occurrence,
                                response_policy_id=policy['policy_id'], response_policy_revision=1)
     arguments = {'unit_id': 'lamp', 'teaching_id': 'teaching', 'revision': 1, 'overrides': {}}
@@ -344,7 +344,7 @@ async def test_ordered_repeated_steps_emit_cumulative_confirmed_effects(contract
         'source_unit_id': 'other_lamp', 'ts': now, 'deadline': now + 60,
         'values': {'action': 'BLINK', 'params': blue}, 'goal_revision': 0,
         'causal_chain': [{'unit_id': 'other_lamp', 'action': 'BLINK', 'params': blue}]}
-    context = ExecutionContext('event-chain', 'visitor', False, 'main', 'agent_autonomous',
+    context = ExecutionContext('event-chain', 'agent', False, 'main', 'agent_autonomous',
                                int(now + 90), trigger_event=occurrence,
                                response_policy_id=policy['policy_id'], response_policy_revision=1)
     prepared = {'unit_id': 'lamp', 'training_ref': 'repeated', 'training_revision': 1,
@@ -407,7 +407,7 @@ async def test_ledger_recovery_keeps_original_effect_parameters_before_receipt_c
     event = {'id': 'device.action_started', 'event_id': 'original-source', 'source_unit_id': 'other_lamp',
              'ts': now, 'deadline': now + 60, 'goal_revision': 0, 'values': {
                  'action': 'BLINK', 'params': {'r': 0, 'g': 0, 'b': 255, 'count': 0}}}
-    context = ExecutionContext('event-recovery', 'visitor', False, 'main', 'agent_autonomous',
+    context = ExecutionContext('event-recovery', 'agent', False, 'main', 'agent_autonomous',
                                int(now + 90), trigger_event=event,
                                response_policy_id=policy['policy_id'], response_policy_revision=1)
     prepared = {'unit_id': 'lamp', 'training_ref': 'crash-window', 'training_revision': 1,

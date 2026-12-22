@@ -65,7 +65,7 @@ def test_stored_experiences_are_shared_but_short_term_requires_supplied_session(
     events = tmp_path / "episodes"
     _write_event(events, today, 10, "OBSERVATION", "窗边出现了一盆花")
     result = recall_memory(
-        "今天发生什么", session_id="visitor-a",
+        "今天发生什么", session_id="agent-a",
         session_history=[{"role": "user", "content": "访客 A 说去门口"}],
         episode_store=EpisodeMemory(events), current_state="当前电量 80%",
         today=today,
@@ -73,7 +73,7 @@ def test_stored_experiences_are_shared_but_short_term_requires_supplied_session(
     assert "访客 A" in result.text
     assert "窗边出现了一盆花" in result.text
     assert "当前电量" in result.text
-    assert all(part.source in ("current_state", "episode", "session:visitor-a") for part in result.fragments)
+    assert all(part.source in ("current_state", "episode", "session:agent-a") for part in result.fragments)
     other = recall_memory(
         "今天发生什么", session_id="other-session",
         episode_store=EpisodeMemory(events), current_state="当前电量 80%", today=today,

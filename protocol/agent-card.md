@@ -29,7 +29,7 @@ Card 声明智能体的静态身份、能力与界面绑定，通过 MQTT retain
 | 转换 `src/dst/trigger/label` | 必填；两端须属于本区域；供教导引用的转换须有稳定 `id` |
 | 转换 `action/params` | 要派发的动作及参数；无 `action` 为自动反馈边，不派发命令 |
 | 区域 `available_actions_field/blocked_actions_field` | 绑定实时可用动作列表及阻止原因；转换 `availability_key` 缺省取 `action` |
-| `required_actor/available_only/safety` | 权限提示、仅可用时显示、独立安全入口；均不替代服务端权限校验 |
+| `available_only/safety` | 仅可用时显示、独立安全入口；均不替代服务端权限校验 |
 | `execution_field/last_execution_field` | 绑定当前请求与最近终态；接单不表示物理完成 |
 | `freshness_field/connection_field` | 绑定反馈有效性及设备连接；无效时限制对应普通操作 |
 | 转换 `completion` | 真实完成依据；`unavailable` 不可作为自动串联步骤 |

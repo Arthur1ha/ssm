@@ -315,7 +315,7 @@ def test_stop_cancels_navigation_and_sends_zero(monkeypatch):
     from cloud.go2.control import ControlLease
     from cloud.space.execution import ExecutionContext
     lease = ControlLease()
-    lease.acquire(ExecutionContext("owner", "visitor", False, expires_at=int(time.time()) + 60))
+    lease.acquire(ExecutionContext("owner", "agent", False, expires_at=int(time.time()) + 60))
     monkeypatch.setattr(motion_module, "control_lease", lease)
     commands = []
     robot = _synthetic_robot(commands)

@@ -148,4 +148,4 @@ def test_stale_version_and_nonadmin_cannot_edit_parameters(editing):
         edit(editing, old, steps=[{'step_index': 0, 'params': {'count': 4}}])
     with pytest.raises(service.TrainingError, match='administrator_required'):
         service.update_parameters(old['teaching_id'], {'expected_revision': 2,
-            'capability_hash': old['capability_hash']}, {**editing.session, 'actor': 'visitor'})
+            'capability_hash': old['capability_hash']}, {**editing.session, 'actor': 'agent'})

@@ -110,7 +110,7 @@ def test_singleton_is_episode_memory_instance():
     assert isinstance(episode_memory, EpisodeMemory)
 
 
-@pytest.mark.parametrize("actor,persist", [("visitor", False), ("admin", True)])
+@pytest.mark.parametrize("actor,persist", [("agent", False), ("admin", True)])
 def test_user_experiences_persist_without_changing_execution_context(mem, actor, persist):
     context = ExecutionContext("user-session", actor, persist)
     with use_context(context):
@@ -122,7 +122,7 @@ def test_user_experiences_persist_without_changing_execution_context(mem, actor,
 
 
 def test_autonomous_text_is_not_recorded_as_user_experience(mem):
-    context = ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")
+    context = ExecutionContext("activity", "agent", False, origin_kind="agent_autonomous")
     with use_context(context):
         assert not mem.add(EventType.USER_COMMAND, "同伴消息")
     assert not mem.add_dialogue("run-auto", "同伴消息", "收到了", context)

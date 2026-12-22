@@ -93,7 +93,6 @@ def test_registry_keeps_static_card_separate_from_runtime_and_returns_detached_d
     lambda machine: machine.update(primary_region=[]),
     lambda machine: machine.update(execution_field=""),
     lambda machine: machine["regions"][0].update(available_actions_field=[]),
-    lambda machine: machine["regions"][0]["transitions"][0].update(required_actor="root"),
     lambda machine: machine["regions"][0]["transitions"][0].update(action="", availability_key="not-a-command"),
 ])
 def test_invalid_shared_presentation_metadata_rejects_card(mutation):

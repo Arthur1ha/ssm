@@ -214,7 +214,7 @@ def test_trigger_overlap_handles_nested_parameters_and_color_categories():
 def test_configuration_write_requires_admin_session_and_current_capability(policy_env):
     env = policy_env
     with pytest.raises(training.TrainingError, match='administrator_required'):
-        service.save(env.payload, {**env.session, 'actor': 'visitor'})
+        service.save(env.payload, {**env.session, 'actor': 'agent'})
     with pytest.raises(training.TrainingError, match='session_expired'):
         service.save(env.payload, {**env.session, 'expires_at': 0})
     with pytest.raises(ResponsePolicyError, match='capability_changed'):

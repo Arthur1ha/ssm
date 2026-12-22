@@ -91,7 +91,7 @@ def test_durable_preference_and_identity_survive_new_session_and_unrelated_goal(
     snapshots = []
     for session, goal, actor, persist in [
             ('owner', '刚才说过什么', 'admin', True),
-            ('later', '今天周几', 'visitor', False)]:
+            ('later', '今天周几', 'admin', False)]:
         trusted = ExecutionContext(session, actor, persist)
         run = GraphRun('run-' + session, session, goal, time.time() + 30)
         if role == 'go2':
@@ -117,7 +117,7 @@ async def test_response_choice_receives_same_long_term_identity_as_chat(contexts
     from cloud.agents.go2.workflows import free_explore
     from cloud.agents.lamp.workflows import reactive
 
-    trusted = ExecutionContext('activity', 'visitor', False, origin_kind='agent_autonomous')
+    trusted = ExecutionContext('activity', 'agent', False, origin_kind='agent_autonomous')
     chat_run = GraphRun('chat', 'chat-session', '你好', time.time() + 30)
     chat = (go2.build_messages(chat_run, execution_context=trusted) if role == 'go2' else
             lamp.decision_messages(chat_run, agent=agent, unit_id='esp32_desk_led', execution_context=trusted))
@@ -158,7 +158,7 @@ async def test_activity_arbitration_receives_durable_preference_without_changing
 
     graph = build_motivation_graph(profile_loader=lambda: deepcopy(PROFILES['go2']),
                                     model=Model(), checkpointer=InMemorySaver())
-    trusted = ExecutionContext('activity', 'visitor', False, origin_kind='agent_autonomous')
+    trusted = ExecutionContext('activity', 'agent', False, origin_kind='agent_autonomous')
     with use_context(trusted):
         result = await graph.ainvoke({'connected': True, 'pending_event': {
             'kind': 'activity_started', 'activity_id': 'act-1'},
@@ -167,7 +167,7 @@ async def test_activity_arbitration_receives_durable_preference_without_changing
     assert result['next_action'] == 'wait'
     assert seen[0]['identity'] == PROFILES['go2']
     assert seen[0]['long_term']['entries'][0]['key'] == 'quiet'
-    assert trusted.actor == 'visitor' and trusted.persist is False
+    assert trusted.actor == 'agent' and trusted.persist is False
 
 
 def test_reactive_lamp_uses_its_same_identity_and_preferences(contexts):

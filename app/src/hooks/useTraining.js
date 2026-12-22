@@ -391,7 +391,7 @@ function trainingTimeline(rows, proposals) {
   }
   return result;
 }
-function useTraining(unitId, {sessionId, canEdit = true} = {}) {
+function useTraining(unitId, {sessionId} = {}) {
   const {useState, useEffect, useCallback, useRef} = React;
   const [snapshot, setSnapshot] = useState(null);
   const [allRecords, setAllRecords] = useState([]);
@@ -440,7 +440,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     } catch (e) { if (current(token) && sequence === allRequest.current) setReadErrors(previous => ({...previous,all:apiErrorText(e, '编排与行为读取失败，请重试')})); }
   }, [unitId, sessionId]);
   const loadHistory = useCallback(async () => {
-    if (!canEdit) return;
     const sequence = ++historyRequest.current;
     const token = generation.current;
     try {
@@ -449,9 +448,8 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
         setProposals(data.proposals || []); setReadErrors(previous => ({...previous,history:''}));
       }
     } catch (e) { if (current(token) && sequence === historyRequest.current) setReadErrors(previous => ({...previous,history:apiErrorText(e, '对话中的编排建议暂时无法读取，请重试')})); }
-  }, [unitId, sessionId, canEdit]);
+  }, [unitId, sessionId]);
   const getProposal = useCallback(async id => {
-    if (!canEdit) return;
     const sequence = (proposalRequests.current.get(id) || 0) + 1;
     proposalRequests.current.set(id, sequence);
     const token = generation.current;
@@ -465,7 +463,7 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     } catch (e) {
       if (current(token)) setProposalErrors(previous => ({...previous,[id]:apiErrorText(e, '这次修改暂时无法读取，请稍后重试')}));
     }
-  }, [unitId, sessionId, canEdit]);
+  }, [unitId, sessionId]);
   useEffect(() => {
     setSnapshot(null); setAllRecords([]); setCatalogs({}); setProposals([]); setError(''); setReadErrors({}); setProposalErrors({});
     snapshotValue.current = null;
@@ -563,7 +561,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     }
   };
   const remove = async record => {
-    if (!canEdit) throw new Error('需要管理员操作');
     invalidateReads();
     const token = generation.current;
     try {
@@ -593,7 +590,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     }
   };
   const saveParameters = async (record, patch) => {
-    if (!canEdit) throw new Error('需要管理员操作');
     const token=generation.current;
     invalidateReads();
     let saved;
@@ -620,7 +616,6 @@ function useTraining(unitId, {sessionId, canEdit = true} = {}) {
     return saved;
   };
   const saveDraft = async draft => {
-    if (!canEdit) throw new Error('需要管理员操作');
     if(draft?.workspace_kind==='base')throw new Error('基础状态机由设备声明，请在独立行为中保存编排。');
     const catalog = snapshotValue.current?.catalog;
     if (!catalog?.hash) throw new Error('设备能力尚未读取，请稍后重试');

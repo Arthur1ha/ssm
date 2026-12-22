@@ -1,5 +1,5 @@
 /* fsmWidgets — 按 card.widgets 声明组合当前状态的富控件。 */
-function ConnectionWidget({ widget, unitId, actor, liveState, stateField, connectionField, onlineConnection }) {
+function ConnectionWidget({ widget, unitId, liveState, stateField, connectionField, onlineConnection }) {
   const { useEffect, useState, useCallback, useRef } = React;
   const statusEndpoint = widget.status_endpoint || widget.endpoint;
   const [status, setStatus] = useState({ connected: false, connection_state: '', error: '' });
@@ -100,9 +100,9 @@ function ConnectionWidget({ widget, unitId, actor, liveState, stateField, connec
         <div className="feedback-button"><button
           className={`btn${connected ? '' : ' btn--accent'}`}
           onClick={connected ? disconnect : connect}
-          disabled={connecting || (connected && actor !== 'admin')}
+          disabled={connecting}
         >
-          {connecting ? '连接中...' : (connected ? (actor === 'admin' ? '断开' : '已连接') : '连接')}
+          {connecting ? '连接中...' : (connected ? '断开' : '连接')}
         </button>
         {status.error && <small className="action-feedback action-feedback--error" role="alert" title={status.error}>{status.error}</small>}
         </div>
@@ -111,7 +111,7 @@ function ConnectionWidget({ widget, unitId, actor, liveState, stateField, connec
   );
 }
 
-function fsmWidget(unitId, state, widgets, report = () => {}, actor = 'visitor', liveState = null, stateField = '', connectionField = '', onlineConnection = false) {
+function fsmWidget(unitId, state, widgets, report = () => {}, liveState = null, stateField = '', connectionField = '', onlineConnection = false) {
   if (!widgets || !widgets.length) return null;
 
   const VideoCanvas = window.VideoCanvas;
@@ -124,7 +124,7 @@ function fsmWidget(unitId, state, widgets, report = () => {}, actor = 'visitor',
 
   const nodes = active.map((w, idx) => {
     if (w.type === 'connection') {
-      return <ConnectionWidget key={'conn' + idx} widget={w} unitId={unitId} actor={actor} liveState={liveState} stateField={stateField} connectionField={connectionField} onlineConnection={onlineConnection}/>;
+      return <ConnectionWidget key={'conn' + idx} widget={w} unitId={unitId} liveState={liveState} stateField={stateField} connectionField={connectionField} onlineConnection={onlineConnection}/>;
     }
     if (w.type === 'video' && VideoCanvas && MediaWidget && w.endpoint?.startsWith('/api/')) {
       return (

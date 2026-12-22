@@ -30,7 +30,7 @@ def test_disjoint_object_clusters_are_ambiguous():
 def setup_approach(monkeypatch, *, nav_status='succeeded', final_shift=0):
     monkeypatch.setattr(approach, 'go2', SimpleNamespace(is_connected=True,
                         body_state='standing', _connected_serial='robot'))
-    context = ExecutionContext('visitor', 'visitor', False, expires_at=int(time.time()+120))
+    context = ExecutionContext('user', 'admin', True, expires_at=int(time.time()+120))
     monkeypatch.setattr(approach, 'current_context', lambda: context)
     monkeypatch.setattr(approach, 'control_lease', SimpleNamespace(acquire=lambda _: None, heartbeat=lambda _: None))
     monkeypatch.setattr(vision, 'load_calibration', lambda **_: {})
@@ -63,7 +63,7 @@ async def test_confirmation_navigation_and_post_stop_recheck(monkeypatch):
     assert calls[1]['after_frame_id'] == 1
     assert calls[2]['after_frame_id'] == 2
     assert calls[2]['after_received_at'] <= time.monotonic()
-    assert navigate.call_args.kwargs['owner_session_id'] == 'visitor'
+    assert navigate.call_args.kwargs['owner_session_id'] == 'user'
     assert navigate.call_args.kwargs['bounds'] == (-1, -1, 3, 1)
 
 
@@ -98,7 +98,7 @@ async def test_same_frame_cannot_confirm_target(monkeypatch):
 @pytest.mark.asyncio
 async def test_expired_original_credentials_never_move(monkeypatch):
     _, navigate = setup_approach(monkeypatch)
-    monkeypatch.setattr(approach, 'current_context', lambda: ExecutionContext('visitor', 'visitor', False, expires_at=1))
+    monkeypatch.setattr(approach, 'current_context', lambda: ExecutionContext('user', 'admin', True, expires_at=1))
     result = await approach.navigate_to_visible_target('owl')
     assert result['reason'] == 'authorization_expired'
     navigate.assert_not_awaited()

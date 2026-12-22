@@ -1,5 +1,5 @@
 /* The graph owns start events; response settings only pause or resume them. */
-function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,selection,canEdit=false,active=true,
+function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,selection,active=true,
   onSaveBehavior,onExecuteBehavior,onBehaviorSelection,onBehaviorDraftChange,onDirtyChange,onNameChange,onBoardSaved,onBoardRemoved,
   liveState={},runFacts=[],executionBusy=false,controlContext={}}) {
   const {useState,useEffect,useMemo,useRef}=React,B=BehaviorDraft,C=Statechart;
@@ -164,7 +164,7 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
   return <section className="response-workspace response-workspace--canvas statechart-workspace" aria-label="状态机画布" data-workboard-id={board?.board_id || (selection.projection?'policy:'+selection.policy_id:'draft')}>
     {!board || !rootRecord || initialized.current!==scope?<div className="response-workspace__loading">{error || '正在读取状态图…'}</div>:<>
       <BehaviorWorkspace key={editorKey} instanceId={`workboard-${unitId}`} active={active} card={card} catalog={catalog}
-        record={childMode?child:rootRecord} workboardRoot={!childMode} canEdit={canEdit && (childMode || !readOnlyProjection)} busy={workboards.busy || training.busy || executionBusy}
+        record={childMode?child:rootRecord} workboardRoot={!childMode} canEdit={(childMode || !readOnlyProjection)} busy={workboards.busy || training.busy || executionBusy}
         behaviorRecords={sharedRecords} liveState={liveState} runFacts={runFacts} controlContext={controlContext}
         onOpenBehavior={focusChild} onSave={childMode?saveChild:saveRoot} onExecute={childMode || board.behavior_id && !rootDirty?onExecuteBehavior:undefined}
         onSelection={value=>{if(active && editorOwner.current===editorKey)onBehaviorSelection?.(value);}}
@@ -175,16 +175,16 @@ function WorkboardWorkspace({unitId,sessionId,card,training,policies,workboards,
             <div className="workspace-heading-title">
               {childMode && <nav className="workspace-heading-path" aria-label="行为层级路径"><button type="button" title={board.name} onClick={()=>goBack(-1)}>{board.name}</button><span>/</span></nav>}
               <WorkspaceTitle key={childMode?'child':'board'} name={childMode?workspaceName:board.name}
-                label={childMode?'行为名称':'编排名称'} disabled={!canEdit || !childMode && readOnlyProjection || workboards.busy || training.busy || executionBusy}
+                label={childMode?'行为名称':'编排名称'} disabled={!childMode && readOnlyProjection || workboards.busy || training.busy || executionBusy}
                 onRename={childMode?renameBehavior:name=>setBoard(previous=>({...previous,name}))}/>{stateCount}
             </div>
             <div className="workspace-heading-actions">
               {!childMode && authoredEntries.length>0 && <>
                 <span className="workspace-entry-status" data-automatic-status={automaticPending?'pending':pausedEntryCount?'paused':'enabled'}>{automaticStatus}</span>
-                {canEdit && <button type="button" className="btn workspace-entry-toggle" disabled={workboards.busy || training.busy || executionBusy || stale || !!activeProjectionIssues.length}
-                  title={`${automaticStatus}；保存编排后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'启用编排':'暂停编排'}</button>}
+                <button type="button" className="btn workspace-entry-toggle" disabled={workboards.busy || training.busy || executionBusy || stale || !!activeProjectionIssues.length}
+                  title={`${automaticStatus}；保存编排后生效；不停止已在执行的流程`} onClick={toggleAutomaticEntries}>{pausedEntryCount?'启用编排':'暂停编排'}</button>
               </>}
-              {childMode?saveBehavior:canEdit && dirty && <button type="button" className="btn workboard-save" aria-label="保存编排" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!activeProjectionIssues.length || newBoard && !rootDraft?.definition?.graph?.nodes.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || (newBoard && !rootDraft?.definition?.graph?.nodes.length?'请先编排完整流程，再保存。':'')} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
+              {childMode?saveBehavior:dirty && <button type="button" className="btn workboard-save" aria-label="保存编排" disabled={workboards.busy || training.busy || stale || !board.name.trim() || !!activeProjectionIssues.length || newBoard && !rootDraft?.definition?.graph?.nodes.length || !!rootDraft?.definition?.graph?.nodes.length && !rootDraft.complete} title={rootIssues[0] || (newBoard && !rootDraft?.definition?.graph?.nodes.length?'请先编排完整流程，再保存。':'')} onClick={()=>void saveRoot().catch(()=>{})}>保存</button>}
             </div></>,
           layout:({graphBounds})=>childMode?statechartParentLayout(parent,childPath[0].callId,graphBounds):{bounds:graphBounds,focusBounds:graphBounds},
           scene:childMode?context=><StatechartParentScene layout={context.layout} card={card} catalog={catalog} records={records}

@@ -116,9 +116,7 @@ def _validate_region(sm: dict) -> None:
         for field in ("availability_key", "completion", "trigger_condition", "event_label", "guard_label"):
             if field in transition:
                 _required_string(transition[field], f"transition.{field}")
-        if "required_actor" in transition and transition["required_actor"] not in ("admin", "visitor"):
-            raise ValueError("transition.required_actor must be admin or visitor")
-        if not transition.get("action") and any(field in transition for field in ("required_actor", "availability_key", "available_only", "dispatch_only")):
+        if not transition.get("action") and any(field in transition for field in ("availability_key", "available_only", "dispatch_only")):
             raise ValueError("automatic transitions cannot declare action controls")
         if 'velocity_control' in transition:
             _validate_velocity_control(transition, sm['transitions'])

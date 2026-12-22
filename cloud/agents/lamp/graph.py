@@ -87,7 +87,7 @@ def run_lamp_loop(agent, text: str, unit_id: str, context: ExecutionContext,
     """Run one lamp Graph thread against observed ESP32 and peer results."""
     if (context.space_id != "main"
             or context.origin_kind not in {"user_delegated", "agent_autonomous"}
-            or context.actor not in {"admin", "visitor", "agent"}
+            or context.actor not in {"admin", "agent"}
             or (context.origin_kind == "agent_autonomous" and context.persist)
             or context.expires_at <= time.time()):
         return {"result": "rejected", "error": "invalid_context", "reply": ""}

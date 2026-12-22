@@ -1,8 +1,7 @@
-"""Space sessions, invitations, and administration endpoints."""
+"""Space sessions and administration endpoints."""
 
 from __future__ import annotations
 
-import hmac
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -13,8 +12,6 @@ from cloud.api.auth import (
     clear_session_cookies,
     new_session,
     public_session,
-    require_admin,
-    require_admin_csrf,
     require_csrf,
     require_session,
     set_session_cookies,
@@ -26,11 +23,6 @@ from cloud.space.registry import get_space_registry, group_cards_by_device
 from cloud.space.device_codes import get_device_code_store, SUPPORTED_DEVICES
 
 router = APIRouter(tags=["sessions"])
-
-
-class VisitorSessionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    token: str = Field(..., min_length=16, max_length=512)
 
 
 class DeviceBindRequest(BaseModel):
@@ -47,7 +39,7 @@ class SpacePatchRequest(BaseModel):
 @router.post("/api/admin/session")
 async def create_admin_session(request: Request, response: Response):
     check_rate_limit(request, "admin-session")
-    session = new_session("admin")
+    session = new_session()
     set_session_cookies(response, session)
     from cloud.api.intents import schedule_session_cleanup
     schedule_session_cleanup(session)
@@ -56,14 +48,14 @@ async def create_admin_session(request: Request, response: Response):
 
 
 @router.get("/api/admin/device-codes/{device_id}")
-async def get_device_code(device_id: str, _session: dict[str, Any] = Depends(require_admin)):
+async def get_device_code(device_id: str, _session: dict[str, Any] = Depends(require_session)):
     if device_id not in SUPPORTED_DEVICES:
         raise HTTPException(status_code=404, detail="unsupported device")
     return get_device_code_store().get(device_id)
 
 
 @router.post("/api/admin/device-codes/{device_id}/rotate")
-async def rotate_device_code(device_id: str, session: dict[str, Any] = Depends(require_admin_csrf)):
+async def rotate_device_code(device_id: str, session: dict[str, Any] = Depends(require_csrf)):
     if device_id not in SUPPORTED_DEVICES:
         raise HTTPException(status_code=404, detail="unsupported device")
     result = get_device_code_store().get(device_id, rotate=True)
@@ -72,7 +64,7 @@ async def rotate_device_code(device_id: str, session: dict[str, Any] = Depends(r
 
 
 @router.post("/api/admin/devices/bind")
-async def bind_device(req: DeviceBindRequest, session: dict[str, Any] = Depends(require_admin_csrf)):
+async def bind_device(req: DeviceBindRequest, session: dict[str, Any] = Depends(require_csrf)):
     device_id = get_device_code_store().validate(req.code)
     if device_id is None:
         raise HTTPException(status_code=400, detail="invalid device code")
@@ -91,30 +83,13 @@ async def bind_device(req: DeviceBindRequest, session: dict[str, Any] = Depends(
 
 
 @router.delete("/api/admin/devices/{device_id}")
-async def remove_device(device_id: str, session: dict[str, Any] = Depends(require_admin_csrf)):
+async def remove_device(device_id: str, session: dict[str, Any] = Depends(require_csrf)):
     if device_id not in SUPPORTED_DEVICES:
         raise HTTPException(status_code=404, detail="unsupported device")
     removed = get_space_registry().remove_device(device_id)
     audit_event("device_removed", session, device_id=device_id,
                 result="removed" if removed else "already_removed")
     return {"device_id": device_id, "result": "removed" if removed else "already_removed"}
-
-
-@router.post("/api/visitor/session")
-async def create_visitor_session(req: VisitorSessionRequest, request: Request, response: Response):
-    check_rate_limit(request, "visitor-session")
-    invite = get_space_registry().get_space()["invite"]
-    valid = bool(invite["enabled"] and invite["share_id"])
-    valid = valid and hmac.compare_digest(req.token, invite["share_id"])
-    if not valid:
-        audit_event("visitor_exchange_rejected")
-        raise HTTPException(status_code=401, detail="invalid or disabled invitation")
-    session = new_session("visitor", invite_version=int(invite["version"]))
-    set_session_cookies(response, session)
-    from cloud.api.intents import schedule_session_cleanup
-    schedule_session_cleanup(session)
-    audit_event("visitor_session_created", session, invite_version=invite["version"])
-    return public_session(session)
 
 
 @router.get("/api/me")
@@ -135,25 +110,15 @@ async def delete_session(
     return {"ok": True}
 
 
-def _public_space() -> dict[str, Any]:
-    data = get_space_registry().get_space()
-    data["invite"] = {
-        "enabled": data["invite"]["enabled"],
-        "version": data["invite"]["version"],
-        "updated_at": data["invite"]["updated_at"],
-    }
-    return data
-
-
 @router.get("/api/admin/space")
-async def get_admin_space(_session: dict[str, Any] = Depends(require_admin)):
-    return _public_space()
+async def get_admin_space(_session: dict[str, Any] = Depends(require_session)):
+    return get_space_registry().get_space()
 
 
 @router.patch("/api/admin/space")
 async def patch_admin_space(
     req: SpacePatchRequest,
-    session: dict[str, Any] = Depends(require_admin_csrf),
+    session: dict[str, Any] = Depends(require_csrf),
 ):
     if req.name is None and req.device_ids is None:
         raise HTTPException(status_code=400, detail="no changes supplied")
@@ -164,11 +129,11 @@ async def patch_admin_space(
     audit_event("space_updated", session, changed=[
         key for key, value in (("name", req.name), ("device_ids", req.device_ids)) if value is not None
     ])
-    return _public_space()
+    return get_space_registry().get_space()
 
 
 @router.get("/api/admin/device-candidates")
-async def get_admin_device_candidates(_session: dict[str, Any] = Depends(require_admin)):
+async def get_admin_device_candidates(_session: dict[str, Any] = Depends(require_session)):
     """Show device groups currently available for onboarding."""
     configured = set(get_space_registry().get_space()["device_ids"])
     groups = group_cards_by_device(get_registry().get_all_cards())
@@ -187,13 +152,3 @@ async def get_admin_device_candidates(_session: dict[str, Any] = Depends(require
             candidate.update(unit_id=uid, name=display_name(uid, name))
         candidates.append(candidate)
     return candidates
-
-
-def _admin_invite(response: Response, invite: dict[str, Any]) -> dict[str, Any]:
-    response.headers["Cache-Control"] = "no-store"
-    return {key: invite[key] for key in ("enabled", "version", "updated_at", "share_id")}
-
-
-@router.get("/api/admin/invite")
-async def get_admin_invite(response: Response, _session: dict[str, Any] = Depends(require_admin)):
-    return _admin_invite(response, get_space_registry().get_invite())

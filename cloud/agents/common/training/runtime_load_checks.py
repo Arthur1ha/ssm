@@ -41,7 +41,7 @@ def runtime(monkeypatch, tmp_path):
 
     monkeypatch.setattr(service, '_send_loaded_ack', acknowledge)
     return SimpleNamespace(card=card, fixture=fixture, current=current,
-                           context=ExecutionContext('test-load', 'visitor', False))
+                           context=ExecutionContext('test-load', 'admin', False))
 
 
 def test_revoked_old_capabilities_do_not_block_current_person_rule(runtime):

@@ -267,7 +267,7 @@ async def test_browser_routes_require_cookie_csrf_and_ownership(viewers, monkeyp
     app.include_router(router.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://video-test') as client:
         assert (await client.get('/api/go2/video/config')).status_code == 401
-        user = auth.new_session('admin')
+        user = auth.new_session()
         client.cookies.set(auth.SESSION_COOKIE, auth.encode_session(user))
         client.cookies.set(auth.CSRF_COOKIE, user['csrf'])
         assert (await client.get('/api/go2/video/config')).json()['enabled'] is True
@@ -276,7 +276,7 @@ async def test_browser_routes_require_cookie_csrf_and_ownership(viewers, monkeyp
                                      headers={auth.CSRF_HEADER: user['csrf']})
         assert response.status_code == 200
         viewer_id = response.json()['viewer_id']
-        other = auth.new_session('admin')
+        other = auth.new_session()
         client.cookies.set(auth.SESSION_COOKIE, auth.encode_session(other))
         client.cookies.set(auth.CSRF_COOKIE, other['csrf'])
         assert (await client.delete(f'/api/go2/video/viewers/{viewer_id}',

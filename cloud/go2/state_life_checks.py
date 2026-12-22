@@ -199,7 +199,7 @@ def graph_runtime(tmp_path, monkeypatch, model):
     monkeypatch.setattr('cloud.agents.go2.personality.profile.get_profile', lambda: {'prompt': 'Go2', 'revision': 1})
     monkeypatch.setattr('cloud.agents.common.runner.emit_agent_event', lambda *_a, **_k: None)
     monkeypatch.setattr('cloud.api.intents.publish_agent_event', lambda *_a, **_k: {})
-    context = ExecutionContext('graph-life', 'visitor', False, expires_at=int(time.time()) + 60)
+    context = ExecutionContext('graph-life', 'agent', False, expires_at=int(time.time()) + 60)
     return robot, graph, context
 
 
@@ -301,7 +301,7 @@ async def test_explore_handoff_waits_old_navigation_cleanup_and_fresh_stop(monke
     monkeypatch.setattr(router, 'drive', drive)
     monkeypatch.setattr(router, 'control_lease', ControlLease())
     monkeypatch.setattr(nav_module, 'navigator', navigator)
-    context = ExecutionContext(owner, 'visitor', False)
+    context = ExecutionContext(owner, 'agent', False)
     handoff = asyncio.create_task(router.prepare_user_interaction(context))
     await cleanup.wait()
     assert not handoff.done()
@@ -328,7 +328,7 @@ async def test_other_session_cannot_handoff_exploration(monkeypatch):
     monkeypatch.setattr(router, 'go2', robot)
     monkeypatch.setattr(router, 'drive', drive)
     with pytest.raises(ValueError, match='another_session'):
-        await router.prepare_user_interaction(ExecutionContext('intruder', 'visitor', False))
+        await router.prepare_user_interaction(ExecutionContext('intruder', 'agent', False))
     drive.stop.assert_not_called()
     assert robot.runtime.data['life_task_id'] == 'explore-old'
 
@@ -526,7 +526,7 @@ async def test_paused_strategy_does_not_take_remote_control_or_new_lease(monkeyp
     robot._move_control_active = True
     assert drive.resume_after_user() is False
     robot._move_control_active = False
-    lease.acquire(ExecutionContext('new-user', 'visitor', False))
+    lease.acquire(ExecutionContext('new-user', 'agent', False))
     assert drive.resume_after_user() is False
     start.assert_not_called()
     lease.release('new-user')
@@ -559,7 +559,7 @@ async def test_new_goal_revokes_paused_exploration_even_without_an_active_drive(
     monkeypatch.setattr(service, '_prepared_goal_revision', 0)
     monkeypatch.setattr(service, '_goal_current', lambda _context: True)
     monkeypatch.setattr(nav_module, 'navigator', SimpleNamespace(owner_session_id=None, _task=None))
-    context = ExecutionContext('new-owner', 'visitor', False, goal_revision=77)
+    context = ExecutionContext('new-owner', 'agent', False, goal_revision=77)
     result = await service.prepare_user_goal(context)
     assert result == {'result': 'ok', 'physical_stop': 'not_required'}
     assert robot.runtime.data['life_state'] == 'idle'

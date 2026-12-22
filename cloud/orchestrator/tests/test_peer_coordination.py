@@ -33,7 +33,7 @@ def _signed_peer(*, origin_kind="user_delegated", **updates):
         "params": {"message": "请先开灯再打招呼"},
         "origin_kind": origin_kind,
         "origin_session_id": "user_a" if origin_kind == "user_delegated" else None,
-        "actor": "visitor" if origin_kind == "user_delegated" else "agent",
+        "actor": "admin" if origin_kind == "user_delegated" else "agent",
         "persist": False, "space_id": "main", "issued_at": 1000,
         "expires_at": 1060,
     }
@@ -46,14 +46,14 @@ def test_peer_request_requires_signed_bound_context_and_fresh_nonce():
     signed = _signed_peer()
     trusted = parse_trusted_peer_request(signed, "req_a", token=TOKEN,
                                          now=1000, replay_guard=guard)
-    assert trusted["actor"] == "visitor"
+    assert trusted["actor"] == "admin"
     assert trusted["persist"] is False
     with pytest.raises(TrustedContextError, match="replayed"):
         parse_trusted_peer_request(signed, "req_a", token=TOKEN,
                                    now=1000, replay_guard=guard)
     with pytest.raises(TrustedContextError):
         parse_trusted_peer_request(signed, "req_b", token=TOKEN, now=1000)
-    signed["actor"] = "admin"
+    signed["actor"] = "agent"
     with pytest.raises(TrustedContextError, match="signature"):
         parse_trusted_peer_request(signed, "req_a", token=TOKEN, now=1000)
 

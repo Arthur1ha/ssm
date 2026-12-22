@@ -8,9 +8,9 @@ from cloud.go2.tools.executor import execute_tool
 from cloud.space.execution import ExecutionContext
 
 
-def test_visitor_cannot_see_admin_or_persistent_tools():
-    visitor = ExecutionContext("visitor-session", "visitor", False)
-    names = set(tool_schemas(visitor))
+def test_restricted_cannot_see_admin_or_persistent_tools():
+    restricted = ExecutionContext("restricted-session", "agent", False)
+    names = set(tool_schemas(restricted))
     assert "go2_list_people" not in names
     assert "go2_add_rule" not in names
     assert "go2_tag_location" not in names
@@ -30,8 +30,8 @@ def test_admin_sees_full_registry_and_native_schemas():
 
 @pytest.mark.asyncio
 async def test_executor_denies_unlisted_admin_tool_even_if_called_directly():
-    visitor = ExecutionContext("visitor-session", "visitor", False)
-    result = await execute_tool("go2_list_people", {}, context=visitor)
+    restricted = ExecutionContext("restricted-session", "agent", False)
+    result = await execute_tool("go2_list_people", {}, context=restricted)
     assert result == {"result": "rejected", "error": "admin_only_tool_denied"}
 
 

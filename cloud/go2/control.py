@@ -13,7 +13,7 @@ from cloud.space.execution import ExecutionContext
 
 class LeaseConflict(RuntimeError):
     def __init__(self, owner_session_id: str, expires_at: float) -> None:
-        super().__init__("Go2 is currently controlled by another visitor")
+        super().__init__("Go2 is currently controlled by another session")
         self.owner_session_id = owner_session_id
         self.expires_at = expires_at
 
@@ -39,7 +39,7 @@ class ControlLease:
 
     @property
     def ttl_s(self) -> float:
-        raw = self._ttl_override if self._ttl_override is not None else os.getenv("GO2_VISITOR_LEASE_TTL_S", "30")
+        raw = self._ttl_override if self._ttl_override is not None else os.getenv("GO2_CONTROL_LEASE_TTL_S", "30")
         try:
             return max(1.0, float(raw))
         except (TypeError, ValueError):

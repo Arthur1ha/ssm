@@ -89,7 +89,7 @@ def _request(*, request_id="peer_test", context=None):
     return gateway.request_peer_skill(
         initiator_unit_id="go2", target_unit_id="esp32_desk_led",
         skill_id="set_light_steady", params={},
-        context=context or ExecutionContext("ses_test", "visitor", False,
+        context=context or ExecutionContext("ses_test", "admin", False,
                                             expires_at=int(time.time()) + 60),
         origin_kind="user_delegated", request_id=request_id, timeout=0.01,
     )
@@ -109,7 +109,7 @@ def test_lamp_result_and_request_id_dedup(monkeypatch):
         topic, payload, _ = mqtt.published[0]
         assert topic == "ssm/task/esp32_desk_led/peer_test"
         assert payload["task_id"] == payload["request_id"] == "peer_test"
-        assert payload["actor"] == "visitor" and payload["persist"] is False
+        assert payload["actor"] == "admin" and payload["persist"] is False
         assert state.waited == ["peer_test"]
     finally:
         gateway.shutdown()
@@ -225,7 +225,7 @@ def test_lamp_to_go2_uses_existing_http_skill_task(monkeypatch):
         result = gateway.request_peer_skill(
             initiator_unit_id="esp32_desk_led", target_unit_id="go2",
             skill_id="go2_sport", params={"cmd": "Hello"},
-            context=ExecutionContext("ses_lamp", "visitor", False,
+            context=ExecutionContext("ses_lamp", "admin", False,
                                      expires_at=int(time.time()) + 60),
             origin_kind="user_delegated", request_id="peer_hello",
         )
@@ -257,7 +257,7 @@ def test_lamp_cannot_dispatch_to_disconnected_go2(monkeypatch):
         result = gateway.request_peer_skill(
             initiator_unit_id="esp32_desk_led", target_unit_id="go2",
             skill_id="go2_sport", params={"cmd": "Hello"},
-            context=ExecutionContext("ses_lamp", "visitor", False,
+            context=ExecutionContext("ses_lamp", "admin", False,
                                      expires_at=int(time.time()) + 60),
             origin_kind="user_delegated", request_id="peer_disconnected",
         )
@@ -289,7 +289,7 @@ def test_go2_http_uses_trusted_headers_without_leaking_token_into_body(monkeypat
             return _Response()
 
     monkeypatch.setattr(gateway.urllib.request, "build_opener", lambda *_args: _Opener())
-    context = ExecutionContext("ses_lamp", "visitor", False,
+    context = ExecutionContext("ses_lamp", "admin", False,
                                expires_at=int(time.time()) + 60)
     result = gateway._go2_http("/api/go2/chat", "POST", context,
                                "user_delegated", "peer_http", 2.0,
@@ -319,7 +319,7 @@ def test_go2_http_refuses_redirect_with_service_headers(monkeypatch):
         return _Opener()
 
     monkeypatch.setattr(gateway.urllib.request, "build_opener", check_opener)
-    context = ExecutionContext("ses_lamp", "visitor", False,
+    context = ExecutionContext("ses_lamp", "admin", False,
                                expires_at=int(time.time()) + 60)
     result = gateway._go2_http("/api/go2/chat", "POST", context,
                                "user_delegated", "peer_redirect", 2.0,

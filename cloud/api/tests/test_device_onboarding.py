@@ -59,18 +59,13 @@ async def test_device_code_persists_rotates_and_bind_is_idempotent(client, api_e
 
 
 @pytest.mark.asyncio
-async def test_device_binding_rejects_visitor_code_and_visitor_session(client, app):
+async def test_device_binding_rejects_non_device_code_and_anonymous_requests(client, app):
     csrf = await login_admin(client)
     code = (await client.get("/api/admin/device-codes/go2")).json()["code"]
-    assert (await client.post("/api/admin/devices/bind", json={"code": "ssm-invite:v1:abc"}, headers=csrf)).status_code == 400
+    assert (await client.post("/api/admin/devices/bind", json={"code": "https://example.org/"}, headers=csrf)).status_code == 400
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as anon:
         assert (await anon.get("/api/admin/device-codes/go2")).status_code == 401
         assert (await anon.post("/api/admin/devices/bind", json={"code": code})).status_code == 401
-        invite = (await client.get("/api/admin/invite")).json()
-        assert (await anon.post("/api/visitor/session", json={"token": invite["share_id"]})).status_code == 200
-        assert (await anon.post("/api/admin/devices/bind", json={"code": code}, headers={
-            "X-CSRF-Token": anon.cookies.get("ssm_csrf"),
-        })).status_code == 403
 
 
 def test_existing_space_members_survive_registry_restart(tmp_path):
@@ -92,13 +87,11 @@ async def test_remove_device_preserves_other_members_settings_and_label(client, 
     csrf = await login_admin(client)
     space.update_space(name="Keep settings", device_ids=["esp32_desk", "go2"])
     label = get_device_code_store().get("esp32_desk")
-    invite = space.get_invite()
     assert (await client.delete("/api/admin/devices/esp32_desk")).status_code == 403
     response = await client.delete("/api/admin/devices/esp32_desk", headers=csrf)
     assert response.json() == {"device_id": "esp32_desk", "result": "removed"}
     assert space.get_space()["device_ids"] == ["go2"]
     assert space.get_space()["name"] == "Keep settings"
-    assert space.get_invite() == invite
     assert get_device_code_store().get("esp32_desk") == label
     assert not mqtt.messages  # Membership changes never send physical commands.
     assert (await client.delete("/api/admin/devices/esp32_desk", headers=csrf)).json()["result"] == "already_removed"
@@ -106,17 +99,10 @@ async def test_remove_device_preserves_other_members_settings_and_label(client, 
 
 
 @pytest.mark.asyncio
-async def test_remove_device_rejects_anonymous_and_visitor(client, app, api_env):
+async def test_remove_device_rejects_anonymous(client, api_env):
     space, _ = api_env
     space.add_device("go2")
-    csrf = await login_admin(client)
-    invite = (await client.get("/api/admin/invite")).json()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as visitor:
-        assert (await visitor.delete("/api/admin/devices/go2")).status_code == 401
-        await visitor.post("/api/visitor/session", json={"token": invite["share_id"]})
-        assert (await visitor.delete("/api/admin/devices/go2", headers={
-            "X-CSRF-Token": visitor.cookies.get("ssm_csrf"),
-        })).status_code == 403
+    assert (await client.delete("/api/admin/devices/go2")).status_code == 401
     assert space.get_space()["device_ids"] == ["go2"]
 
 

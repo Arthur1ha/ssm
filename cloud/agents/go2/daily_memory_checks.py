@@ -17,10 +17,10 @@ from cloud.space.execution import ExecutionContext, use_context
 def test_completed_user_dialogues_share_history_and_are_idempotent(tmp_path):
     store = EpisodeMemory(tmp_path / "episodes")
     admin = ExecutionContext("owner", "admin", True)
-    visitor = ExecutionContext("guest", "visitor", False)
+    restricted = ExecutionContext("guest", "admin", False)
     assert store.add_dialogue("run-1", "昨天聊过的颜色", "我记得那盏灯", admin)
     assert not store.add_dialogue("run-1", "昨天聊过的颜色", "我记得那盏灯", admin)
-    assert store.add_dialogue("run-2", "窗边的花", "下次还记得", visitor)
+    assert store.add_dialogue("run-2", "窗边的花", "下次还记得", restricted)
     rows = read_day(date.today().isoformat(), store.episodes_dir)
     assert len(rows) == 2
     assert rows[0]["event_type"] == EventType.DIALOGUE.value

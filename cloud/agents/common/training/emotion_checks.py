@@ -46,17 +46,16 @@ def test_saved_behavior_never_changes_an_unselected_action(teaching):
     request = {'transition_id': edge['id'], 'origin': 'user_delegated', 'params': params}
     result = policy.evaluate([saved], request, {'state_fresh': True, 'state': {'ism': 'OFF'}}, now=time.time())
     assert result['params'] == params and result['teaching_refs'] == []
-    execution = ExecutionContext('session', 'visitor', False, expires_at=time.time() + 60)
+    execution = ExecutionContext('session', 'admin', False, expires_at=time.time() + 60)
     result = service.evaluate_execution(teaching.card, {'ism': 'OFF'}, 'SET_STEADY', params,
                                        execution, [saved], lambda *_a: (True, None))
     assert result['allowed'] and result['params'] == params and result['training_refs'] == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('actor', ['agent', 'visitor'])
-async def test_autonomous_behavior_read_uses_current_local_records_without_user_impersonation(teaching, actor):
+async def test_autonomous_behavior_read_uses_current_local_records_without_user_impersonation(teaching):
     saved = teaching.save()
-    execution = ExecutionContext('autonomy', actor, False, origin_kind='agent_autonomous',
+    execution = ExecutionContext('autonomy', 'agent', False, origin_kind='agent_autonomous',
         response_policy_id='response-test', response_policy_revision=1)
     async def forbidden(*_a, **_k):
         pytest.fail('autonomy must not impersonate a user API request')

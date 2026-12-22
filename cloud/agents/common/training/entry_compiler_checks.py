@@ -167,7 +167,7 @@ async def test_compiled_entry_starts_once_then_waits_for_new_internal_event(grap
     selected = prepare_response(occurrence, [policy], [saved], env.catalog,
                                 {'state': env.state, 'state_fresh': True})
     assert len(selected['candidates']) == 1
-    context = replace(env.context, origin_kind='agent_autonomous', response_policy_id=policy['policy_id'],
+    context = replace(env.context, actor='agent', origin_kind='agent_autonomous', response_policy_id=policy['policy_id'],
         response_policy_revision=policy['revision'], response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'record': saved, 'training_ref': saved['teaching_id'],
         'training_revision': saved['revision'], 'trigger_event': occurrence,

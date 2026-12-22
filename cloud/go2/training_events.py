@@ -70,7 +70,7 @@ class _ObservationTeachingListener:
         self._waiting_goal_revision = 0
         self._frame_goal_revision = 0
         self._context = ExecutionContext(
-            'go2-teachings', 'visitor', False, origin_kind='agent_autonomous')
+            'go2-teachings', 'agent', False, origin_kind='agent_autonomous')
         self.last_result: dict | None = None
         self.last_trigger: dict | None = None
 
@@ -101,7 +101,7 @@ class _ObservationTeachingListener:
         self.interrupt()
         owner = owner_session_id if owner_session_id != 'system' else 'go2-teachings'
         self._context = ExecutionContext(
-            owner, 'visitor', False, origin_kind='agent_autonomous',
+            owner, 'agent', False, origin_kind='agent_autonomous',
             trigger_observation_id=self._observation_id)
 
     def interrupt(self) -> None:

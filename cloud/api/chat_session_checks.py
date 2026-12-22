@@ -11,7 +11,7 @@ from cloud.agents.common.context import thread_id_for
 @pytest.fixture
 def login(monkeypatch):
     monkeypatch.setattr(intents, 'schedule_session_cleanup', lambda session: None)
-    return auth.new_session('admin')
+    return auth.new_session()
 
 
 async def context(login, chat_id=None, *, events=False):
@@ -53,7 +53,7 @@ async def test_reconnect_uses_same_scope_and_no_previous_page_replay(login):
 
 async def test_nonce_cannot_address_another_login(login):
     first = await context(login, 'a' * 32)
-    other = await context(auth.new_session('admin'), 'a' * 32)
+    other = await context(auth.new_session(), 'a' * 32)
     assert first['session_id'] != other['session_id']
 
 

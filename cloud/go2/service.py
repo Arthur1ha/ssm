@@ -330,7 +330,7 @@ async def set_activity_mode(mode: str, activity_id: str) -> dict:
     if mode == "manual":
         if _activity_mode_owner != activity_id:
             return {"ok": False, "mode": get_autonomy_mode(), "reason": "not_activity_owned"}
-        context = ExecutionContext(activity_id, 'visitor', False, origin_kind='agent_autonomous')
+        context = ExecutionContext(activity_id, 'agent', False, origin_kind='agent_autonomous')
         stopped = await _settle_owned_motion(context, owner=activity_id)
         if _activity_mode_owner == activity_id:
             _activity_mode_owner = None
@@ -351,7 +351,7 @@ async def set_activity_mode(mode: str, activity_id: str) -> dict:
         return {"ok": False, "mode": get_autonomy_mode(), "reason": "stop_unconfirmed"}
     if _activity_mode_owner == activity_id and get_autonomy_mode() == mode:
         return {"ok": True, "mode": mode, "owner": activity_id}
-    activity_context = ExecutionContext(activity_id, "visitor", False,
+    activity_context = ExecutionContext(activity_id, "agent", False,
                                         "main", "agent_autonomous", 0)
     from cloud.space.activity import get_activity_store
     activity = get_activity_store().current()
@@ -378,7 +378,7 @@ async def set_activity_mode(mode: str, activity_id: str) -> dict:
 # request. It must inherit a non-persistent context. Explicit admin-triggered
 # recognition still uses that request's trusted context and may be remembered.
 _IDENTITY_VISION_CONTEXT = ExecutionContext(
-    "go2-identity-vision", "visitor", False,
+    "go2-identity-vision", "agent", False, origin_kind="agent_autonomous",
 )
 
 

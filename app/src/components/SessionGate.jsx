@@ -1,44 +1,26 @@
 function normalizeSession(data) {
   const raw = data?.session || data;
-  const actor = raw?.actor || raw?.role;
-  if (!raw || !['admin', 'visitor'].includes(actor)) return null;
+  if (!raw?.session_id) return null;
   return {
     ...raw,
-    actor,
     expires_at: Number(raw.expires_at || 0),
     space_name: raw.space_name || data?.space_name || '当前空间',
   };
 }
 
-function consumeInviteTokenFromUrl() {
-  const fragment = new URLSearchParams(window.location.hash.replace(/^#\??/, ''));
-  const token = fragment.get('invite') || fragment.get('token') || '';
-  const url = new URL(window.location.href);
-  // Query credentials are never accepted. Remove them defensively so a bad
-  // link cannot leave a token-shaped secret in navigation/referrer history.
-  url.searchParams.delete('invite');
-  url.searchParams.delete('token');
-  if (/^#\??(?:invite|token)=/.test(url.hash)) url.hash = '';
-  history.replaceState(null, '', url.pathname + url.search + url.hash);
-  return token;
-}
-
 function SessionGate({ children }) {
-  const { useCallback, useEffect, useState, useRef } = React;
+  const { useCallback, useEffect, useState } = React;
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [sessionNotice, setSessionNotice] = useState('');
   const [bootError, setBootError] = useState('');
   const [bootAttempt, setBootAttempt] = useState(0);
-  const inviteTokenRef = useRef(null);
 
   const applySession = useCallback(data => {
     const next = normalizeSession(data);
     if (!next) throw new Error('服务端没有返回有效会话');
     apiClient.setCsrfToken(data?.csrf_token || data?.session?.csrf_token || next.csrf_token || '');
     setSession(next);
-    setError('');
     setSessionNotice('');
     apiClient.openEvents();
     return next;
@@ -54,7 +36,6 @@ function SessionGate({ children }) {
     apiClient.setCsrfToken('');
     history.replaceState(null, '', window.location.pathname + window.location.search);
     setSession(null);
-    setError('');
     setSessionNotice(notice);
   }, []);
 
@@ -63,10 +44,6 @@ function SessionGate({ children }) {
     const boot = async () => {
       setLoading(true);
       setBootError('');
-      // Consume and scrub the fragment before the first network round trip.
-      // A query-string token is deliberately ignored.
-      if (inviteTokenRef.current === null) inviteTokenRef.current = consumeInviteTokenFromUrl();
-      const inviteToken = inviteTokenRef.current;
       try {
         const data = await apiClient.request('/api/me', { suppressUnauthorized: true });
         if (active) applySession(data);
@@ -76,24 +53,7 @@ function SessionGate({ children }) {
           if (active) setBootError('暂时连不上空间，请检查网络后重试');
           return;
         }
-        if (!inviteToken) {
-          if (active) setSession(null);
-          return;
-        }
-        try {
-          const data = await apiClient.request('/api/visitor/session', {
-            method: 'POST', body: { token: inviteToken }, suppressUnauthorized: true,
-          });
-          if (!active) return;
-          applySession(data);
-        } catch (exchangeError) {
-          if (!active) return;
-          if (!exchangeError.status || exchangeError.status >= 500) {
-            setBootError('暂时连不上空间，请稍后重试');
-          } else {
-            setError(exchangeError.status === 401 ? '邀请无效或已停用，请向空间主人获取新的分享链接。' : apiErrorText(exchangeError, '邀请无效或已过期'));
-          }
-        }
+        if (active) setSession(null);
       } finally {
         if (active) setLoading(false);
       }
@@ -118,19 +78,9 @@ function SessionGate({ children }) {
     return () => clearTimeout(timer);
   }, [session?.expires_at, leaveSession]);
 
-  const adminLogin = async () => {
+  const login = async () => {
     const data = await apiClient.request('/api/admin/session', {
       method: 'POST', suppressUnauthorized: true,
-    });
-    applySession(data);
-    try { await loadMe(); } catch (_) {}
-  };
-
-  const visitorJoin = async inviteValue => {
-    const token = extractInviteToken(inviteValue);
-    if (!token) throw new Error('请粘贴访客邀请链接或二维码中的邀请码');
-    const data = await apiClient.request('/api/visitor/session', {
-      method: 'POST', body: { token }, suppressUnauthorized: true,
     });
     applySession(data);
   };
@@ -144,22 +94,10 @@ function SessionGate({ children }) {
 
   if (loading) return <SessionLoading/>;
   if (bootError) return <SessionLoading error={bootError} onRetry={() => setBootAttempt(value => value + 1)}/>;
-  if (!session) return <SessionEntry error={error} sessionNotice={sessionNotice} onAdminLogin={adminLogin} onVisitorJoin={visitorJoin}/>;
+  if (!session) return <SessionEntry sessionNotice={sessionNotice} onEnter={login}/>;
   return children({
     session, logout, refreshSession: loadMe,
   });
-}
-
-function extractInviteToken(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  try {
-    const url = new URL(raw, window.location.origin);
-    const fragment = new URLSearchParams(url.hash.replace(/^#\??/, ''));
-    return fragment.get('invite') || fragment.get('token') || (raw.includes('://') ? '' : raw);
-  } catch (_) {
-    return raw;
-  }
 }
 
 function SessionLoading({ error, onRetry }) {
@@ -167,7 +105,7 @@ function SessionLoading({ error, onRetry }) {
     <main className="session-entry" aria-busy={!error}>
       <div className="session-entry__mark">SSM</div>
       {!error && <div className="session-entry__pulse"/>}
-      <p role={error ? 'alert' : 'status'}>{error || '正在确认通行权限…'}</p>
+      <p role={error ? 'alert' : 'status'}>{error || '正在加载空间…'}</p>
       {error && <button type="button" className="btn btn--accent" onClick={onRetry}>重新连接</button>}
     </main>
   );
@@ -187,175 +125,56 @@ function EntryNotice({ title, children, isError = false }) {
   );
 }
 
-function SessionEntry({ error, sessionNotice, onAdminLogin, onVisitorJoin }) {
-  const [showJoin, setShowJoin] = React.useState(false);
-  const [showOtherWays, setShowOtherWays] = React.useState(false);
-  const [showPaste, setShowPaste] = React.useState(false);
-  const [inviteValue, setInviteValue] = React.useState('');
+function SessionEntry({ sessionNotice, onEnter }) {
   const [busy, setBusy] = React.useState(false);
-  const [message, setMessage] = React.useState(error || '');
-  const showResume = Boolean(sessionNotice) && !showOtherWays;
-
-  React.useEffect(() => setMessage(error || ''), [error]);
+  const [message, setMessage] = React.useState('');
 
   const enterSpace = async () => {
     if (busy) return;
     setBusy(true);
     setMessage('');
-    try { await onAdminLogin(); }
+    try { await onEnter(); }
     catch (loginError) { setMessage(apiErrorText(loginError, '暂时无法进入空间，请重试')); }
     finally { setBusy(false); }
   };
 
-  const join = async event => {
-    event.preventDefault();
-    if (!inviteValue.trim() || busy) return;
-    setBusy(true);
-    setMessage('');
-    try { await onVisitorJoin(inviteValue); }
-    catch (joinError) { setMessage(joinError.status === 401 ? '邀请无效或已停用，请向空间主人获取新的分享链接。' : apiErrorText(joinError, '邀请无效或已过期')); }
-    finally { setBusy(false); }
-  };
-
-  const joinFromScan = async value => {
-    if (busy) return;
-    const token = extractInviteToken(value);
-    let validOrigin = true;
-    if (value.includes('://')) {
-      try { validOrigin = new URL(value).origin === window.location.origin; }
-      catch (_) { validOrigin = false; }
-    }
-    if (!token || !validOrigin) {
-      setMessage('这不是当前空间的分享二维码，请重新扫码');
-      return;
-    }
-    setBusy(true);
-    setMessage('');
-    try { await onVisitorJoin(value); }
-    catch (joinError) { setMessage(joinError.status === 401 ? '邀请无效或已停用，请向空间主人获取新的分享链接。' : apiErrorText(joinError, '邀请无效或已过期')); }
-    finally { setBusy(false); }
-  };
-
-  const backToChoices = () => {
-    setShowJoin(false);
-    setShowPaste(false);
-    setMessage('');
-  };
-
   return (
     <main className="session-entry">
-      <section className={`session-entry__panel${showResume && !showJoin ? ' session-entry__panel--resume' : ''}`}>
-        <div className="session-entry__brand">
-          <span>SSM</span>
-        </div>
-
-        {!showJoin && (message ? (
-          <EntryNotice title="暂时无法进入" isError>{message}</EntryNotice>
-        ) : showResume && (
-          <p className="session-entry__notice" role="status">{sessionNotice}</p>
-        ))}
-
-        {showJoin ? (
-          <section className="entry-subflow">
-            <div className="entry-subflow__heading"><span className="entry-flow-mark entry-flow-mark--join"><Icon name="scan" size={16}/></span><h2>扫码加入</h2></div>
-            <p>扫描空间分享二维码即可加入。</p>
-            {message && <EntryNotice title="未能加入空间" isError>{message}</EntryNotice>}
-            {!showPaste && <QrScanner onScan={joinFromScan} hint="将空间二维码放入框内，识别后自动加入"/>}
-            <button type="button" className="entry-subflow__paste" onClick={() => setShowPaste(value => !value)}>
-              {showPaste ? '收起链接输入' : '粘贴分享链接或邀请码'}
-            </button>
-            {showPaste && <form className="session-entry__form" {...ssmInputAttributes.form} onSubmit={join}>
-              <label htmlFor="invite-link">空间分享链接或邀请码</label>
-              <input id="invite-link" type="text" {...ssmInputAttributes.url}
-                value={inviteValue} onChange={event => setInviteValue(event.target.value)}
-                placeholder="粘贴分享链接或邀请码"/>
-              <button type="submit" className="btn btn--accent" disabled={busy || !inviteValue.trim()}>
-                {busy ? '正在验证…' : '进入体验空间'}
-              </button>
-            </form>}
-            <button type="button" className="btn entry-subflow__back" onClick={backToChoices}>返回</button>
-          </section>
-        ) : showResume ? (
-          <div className="session-entry__resume">
-            <button type="button" className="btn btn--accent" onClick={enterSpace} disabled={busy}>
-              {busy ? '正在进入…' : '重新进入空间'}
-            </button>
-            <button type="button" className="session-entry__other" onClick={() => { setShowOtherWays(true); setMessage(''); }} disabled={busy}>
-              其他进入方式
-            </button>
-          </div>
-        ) : (
-          <div className="session-entry__choices">
-            <button className="entry-choice entry-choice--create" onClick={enterSpace} disabled={busy}>
-              <span className="entry-choice__icon"><Icon name="settings" size={20}/></span>
-              <span className="entry-choice__copy"><strong>{busy ? '正在进入…' : '创建空间'}</strong></span>
-              <Icon name="arrow" size={17}/>
-            </button>
-            <button className="entry-choice entry-choice--join" onClick={() => { setShowJoin(true); setMessage(''); }}>
-              <span className="entry-choice__icon"><Icon name="scan" size={20}/></span>
-              <span className="entry-choice__copy"><strong>扫码加入</strong></span>
-              <Icon name="arrow" size={17}/>
-            </button>
-          </div>
-        )}
+      <section className="session-entry__panel">
+        <div className="session-entry__brand"><span>SSM</span></div>
+        {message ? <EntryNotice title="暂时无法进入" isError>{message}</EntryNotice>
+          : sessionNotice && <p className="session-entry__notice" role="status">{sessionNotice}</p>}
+        <button type="button" className="btn btn--accent" onClick={enterSpace} disabled={busy}>
+          {busy ? '正在进入…' : sessionNotice ? '重新进入空间' : '进入空间'}
+        </button>
       </section>
     </main>
   );
 }
 
-function SessionBadge({ session }) {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (session.actor !== 'visitor') return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [session.actor]);
-  if (session.actor === 'admin') {
-    return <span className="session-badge session-badge--admin"><i/> 空间管理者</span>;
-  }
-  const left = Math.max(0, Math.ceil(session.expires_at - now / 1000));
-  const minutes = Math.floor(left / 60);
-  const seconds = left % 60;
-  return (
-    <span className="session-badge session-badge--visitor" title="空间参与会话剩余时间">
-      <i/> 参与 · {minutes}:{String(seconds).padStart(2, '0')}
-    </span>
-  );
-}
-
-function AdminInviteDrawer({ open, onClose, embedded = false }) {
+function SpaceShare({ open }) {
   const { useEffect, useRef, useState } = React;
-  const [invite, setInvite] = useState(null);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
   const qrRef = useRef(null);
-  const inviteUrl = invite?.share_id
-    ? `${window.location.origin}${window.location.pathname}#invite=${encodeURIComponent(invite.share_id)}` : '';
-
-  const load = async () => {
-    setLoadFailed(false); setMessage('');
-    try { setInvite(await apiClient.request('/api/admin/invite')); }
-    catch (error) { setLoadFailed(true); setMessage(apiErrorText(error)); }
-  };
-  useEffect(() => { if (open) load(); }, [open]);
+  const shareUrl = window.location.origin + window.location.pathname;
   useEffect(() => {
-    if (!open || !inviteUrl || !qrRef.current) return;
+    if (!open || !qrRef.current) return;
     let active = true;
     qrRef.current.innerHTML = '';
     loadQrLibrary('generate').then(QRCode => {
       if (!active || !qrRef.current) return;
-      renderQrCode(qrRef.current, QRCode, inviteUrl);
+      renderQrCode(qrRef.current, QRCode, shareUrl);
     }).catch(() => {
-      if (active) setMessage('二维码加载失败，请复制邀请链接');
+      if (active) setMessage('二维码加载失败，请复制空间网址');
     });
     return () => { active = false; };
-  }, [open, inviteUrl]);
+  }, [open, shareUrl]);
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setCopied(true); setMessage('邀请链接已复制');
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true); setMessage('空间网址已复制');
     } catch { setCopied(false); setMessage('无法自动复制，请长按链接'); }
   };
   useEffect(() => {
@@ -364,39 +183,19 @@ function AdminInviteDrawer({ open, onClose, embedded = false }) {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const content = <div className="invite-drawer__body">
-          {inviteUrl ? (
-            <div className="invite-pass">
-              <div className="invite-pass__qr" ref={qrRef}/>
-              <div className="invite-pass__link">
-                <code>{inviteUrl}</code>
-                <button className="icon-button" onClick={copy} aria-label="复制邀请链接" title="复制邀请链接">
-                  <Icon name={copied ? 'check' : 'copy'} size={18}/>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="invite-empty"><Icon name="scan" size={26}/>
-              {loadFailed ? <button className="btn" onClick={load}>重新加载</button> : <p>正在加载空间二维码…</p>}
-            </div>
-          )}
-          {message && <small className="action-feedback" role="status">{message}</small>}
-        </div>;
-  if (embedded) return content;
-  return (
-    <>
-      <div className={`drawer-mask ${open ? 'is-open' : ''}`} onClick={onClose}/>
-      <aside className={`management-dialog invite-drawer ${open ? 'is-open' : ''}`} aria-hidden={!open}
-        inert={open ? undefined : ''} style={{ visibility: open ? 'visible' : 'hidden' }}
-        role="dialog" aria-modal="true" aria-labelledby="invite-drawer-title">
-        <header><h2 id="invite-drawer-title">分享空间</h2>
-          <button className="icon-button" onClick={onClose} aria-label="关闭分享空间"><Icon name="x" size={16}/></button></header>
-        {content}
-      </aside>
-    </>
-  );
+  return <div className="space-share">
+    <div className="invite-pass">
+      <div className="invite-pass__qr" ref={qrRef}/>
+      <div className="invite-pass__link">
+        <code>{shareUrl}</code>
+        <button className="icon-button" onClick={copy} aria-label="复制空间网址" title="复制空间网址">
+          <Icon name={copied ? 'check' : 'copy'} size={18}/>
+        </button>
+      </div>
+    </div>
+    {message && <small className="action-feedback" role="status">{message}</small>}
+  </div>;
 }
 
 window.SessionGate = SessionGate;
-window.SessionBadge = SessionBadge;
-window.AdminInviteDrawer = AdminInviteDrawer;
+window.SpaceShare = SpaceShare;

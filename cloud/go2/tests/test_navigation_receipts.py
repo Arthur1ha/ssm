@@ -37,7 +37,7 @@ async def test_tool_timeout_preserves_original_navigation_id_and_unknown_stop(tm
     from cloud.space.execution import ExecutionContext
 
     monkeypatch.setenv('SSM_EFFECT_LEDGER_DIR', str(tmp_path / 'effects'))
-    context = ExecutionContext('timeout-test', 'visitor', False,
+    context = ExecutionContext('timeout-test', 'admin', True,
         expires_at=int(time.time() + 60), origin_kind='agent_autonomous')
     spec = replace(executor.get_tool_spec('go2_navigate'), timeout_s=.01)
     monkeypatch.setattr(executor, 'get_tool_spec', lambda _: spec)

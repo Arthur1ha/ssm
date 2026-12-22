@@ -103,7 +103,7 @@ async def test_observed_go2_action_reaches_only_confirmed_loaded_lamp_rule(peer_
 
     assert candidates() == []  # A pending proposal is not a saved rule.
     with pytest.raises(service.TrainingError, match="administrator_required"):
-        service.confirm(proposal["proposal_id"], 0, {**session, "actor": "visitor"})
+        service.confirm(proposal["proposal_id"], 0, {**session, "actor": "agent"})
     receipt = service.confirm(proposal["proposal_id"], 0, session)
     saved, = receipt['behaviors']
     assert saved["loaded_revision"] is None

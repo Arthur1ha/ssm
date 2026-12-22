@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from cloud.esp32 import service as _esp32_agent
-from cloud.api.auth import require_admin, require_admin_csrf, require_session
+from cloud.api.auth import require_csrf, require_session
 from cloud.space.execution import ExecutionContext, require_service_context
 from cloud.agents.common.training.models import ApplyTraining
 
@@ -89,7 +89,7 @@ async def esp32_autonomy_get(_session: dict = Depends(require_session)):
 
 
 @router.put("/autonomy")
-async def esp32_autonomy_set(req: AutonomyRequest, _session: dict = Depends(require_admin_csrf)):
+async def esp32_autonomy_set(req: AutonomyRequest, _session: dict = Depends(require_csrf)):
     """Configure spontaneous lighting without taking over saved responses."""
     agent = _esp32_agent.get_agent()
     if agent is None:
@@ -105,7 +105,7 @@ async def esp32_autonomy_set(req: AutonomyRequest, _session: dict = Depends(requ
 
 
 @router.post("/{unit_id}/chat")
-async def esp32_chat(unit_id: str, req: ChatRequest, _session: dict = Depends(require_admin_csrf)):
+async def esp32_chat(unit_id: str, req: ChatRequest, _session: dict = Depends(require_csrf)):
     """设备页对话直达灯智能体：控灯、调教或闲聊。"""
     _require_led_unit(unit_id)
     from cloud.api.intents import execute_lamp_chat, _require_online_unit
@@ -117,7 +117,7 @@ async def esp32_chat(unit_id: str, req: ChatRequest, _session: dict = Depends(re
 
 
 @router.get("/{unit_id}/memory")
-async def esp32_memory(unit_id: str, _session: dict = Depends(require_admin)):
+async def esp32_memory(unit_id: str, _session: dict = Depends(require_session)):
     """返回灯智能体的成长资产：调教记录 + 历史规律摘要。"""
     _require_led_unit(unit_id)
     from cloud.agents.lamp.memory.episode import recent

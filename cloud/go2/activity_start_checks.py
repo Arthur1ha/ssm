@@ -121,11 +121,16 @@ async def test_start_queues_activity_goal_without_initial_patrol(drive_harness, 
 
 
 async def test_direct_free_explore_still_starts_its_existing_exploration(drive_harness, monkeypatch):
+    from cloud.space.execution import ExecutionContext
     _module, drive, _event = drive_harness
     monkeypatch.setattr(drive, "_run_loop", AsyncMock())
-    drive.start("explicit_exploration")
+    owner = ExecutionContext("explicit_exploration", "admin", True,
+                             expires_at=int(time.time()) + 60, goal_revision=7, direct_control=True)
+    drive.start(owner.session_id, context=owner)
     await drive._task
     assert drive._initial_exploration is True and not drive._events
+    assert drive._context == ExecutionContext(owner.session_id, "agent", False,
+        origin_kind="agent_autonomous", expires_at=owner.expires_at, goal_revision=7)
 
 
 async def test_goal_selected_exploration_uses_existing_adapter(drive_harness, monkeypatch):

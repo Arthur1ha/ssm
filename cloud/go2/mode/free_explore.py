@@ -1150,7 +1150,7 @@ class Drive:
         from cloud.agents.go2.graph import run_go2_loop
         from cloud.peers.inbound import _peer_input
         from cloud.peers.turns import peer_turn
-        context = replace(self._context, actor="visitor", persist=False,
+        context = replace(self._context, actor="agent", persist=False,
                           origin_kind="agent_autonomous",
                           expires_at=int(min(event["deadline"], time.time() + 90)))
         from cloud.peers.turns import peer_message_event
@@ -1377,7 +1377,12 @@ class Drive:
         self._reply_gate.reset()
         self._observation_gate.reset()
         self.owner_session_id  = owner_session_id
-        self._context = replace(context or SYSTEM_CONTEXT, origin_kind="agent_autonomous")
+        # The user owns the exploration, but its future decisions are autonomous.
+        owner = context or SYSTEM_CONTEXT
+        self._context = ExecutionContext(
+            owner_session_id, "agent", False, owner.space_id, "agent_autonomous",
+            owner.expires_at, goal_revision=owner.goal_revision,
+        )
         self.user_interrupt = False
         self._pending_question_id = None
         if activity_request and activity_request.get("activity_id") == owner_session_id:

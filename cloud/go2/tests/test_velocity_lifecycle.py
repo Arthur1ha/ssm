@@ -127,11 +127,11 @@ async def test_stop_deduplication_does_not_hide_a_new_goals_stop_request(motion_
     from cloud.space.execution import ExecutionContext, use_context
     robot, _, packets = motion_robot
     robot.runtime.body(None, confirmation='unknown')
-    with use_context(ExecutionContext('user', 'visitor', False, goal_revision=10)):
+    with use_context(ExecutionContext('user', 'admin', True, goal_revision=10)):
         robot.move_velocity(0, 0, 0)
         robot.move_velocity(0, 0, 0)
         assert api_ids(packets) == [1003]
-    with use_context(ExecutionContext('user', 'visitor', False, goal_revision=11)):
+    with use_context(ExecutionContext('user', 'admin', True, goal_revision=11)):
         robot.move_velocity(0, 0, 0)
         assert api_ids(packets) == [1003, 1003]
 

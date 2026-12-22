@@ -130,7 +130,7 @@ async def test_client_cannot_forge_context(client):
     csrf = await login_admin(client)
     response = await client.post(
         "/api/intents",
-        json={"text": "hello", "actor": "visitor", "persist": False, "space_id": "evil",
+        json={"text": "hello", "actor": "agent", "persist": False, "space_id": "evil",
               "goal_revision": 123},
         headers=csrf,
     )
@@ -243,20 +243,14 @@ async def test_custom_stop_is_rejected_without_dispatch_or_new_goal(client, monk
 
 
 @pytest.mark.asyncio
-async def test_visitor_go2_asset_command_is_rejected_before_dispatch(monkeypatch):
-    called = False
+async def test_go2_location_requires_name_before_dispatch(monkeypatch):
+    async def fail(*args, **kwargs):
+        pytest.fail("invalid location reached Go2")
 
-    async def fake_request(*_args, **_kwargs):
-        nonlocal called
-        called = True
-
-    monkeypatch.setattr(intents, "_internal_request", fake_request)
+    monkeypatch.setattr(intents, "_internal_request", fail)
     with pytest.raises(HTTPException) as exc_info:
-        await intents._dispatch_go2(
-            "tag_location", {"name": "门口"}, {"actor": "visitor", "session_id": "ses_v"}
-        )
-    assert exc_info.value.status_code == 403
-    assert called is False
+        await intents._dispatch_go2("tag_location", {}, {"actor": "admin", "session_id": "ses_a"})
+    assert exc_info.value.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -330,7 +324,7 @@ async def test_expired_session_watcher_triggers_resource_cleanup(monkeypatch):
     monkeypatch.setattr(intents, "end_session", fake_end_session)
     session = {
         "session_id": "ses_expired",
-        "actor": "visitor",
+        "actor": "admin",
         "issued_at": 1,
         "expires_at": 2,
     }
@@ -349,7 +343,7 @@ async def test_session_end_mqtt_event_is_signed_without_service_token(
     _store, mqtt = api_env
     session = {
         "session_id": "ses_cleanup_signed",
-        "actor": "visitor",
+        "actor": "admin",
         "issued_at": 100,
         "expires_at": 200,
     }

@@ -282,7 +282,7 @@ def check_delegated_game_handoff() -> None:
     run = SimpleNamespace(run_id="run_game", session_id="user_session",
                           goal="让智能灯邀请机器狗一起玩一局", deadline=time.time() + 60,
                           steps=[])
-    context = {"session_id": "user_session", "actor": "visitor", "persist": False,
+    context = {"session_id": "user_session", "actor": "admin", "persist": False,
                "space_id": "main", "origin_kind": "user_delegated",
                "expires_at": time.time() + 60, "event_id": "evt_game",
                "user_revision": 1}
@@ -315,7 +315,7 @@ def check_delegated_game_handoff() -> None:
             "game_id": "color_hunt", "decision_reason": "狗刚观察到物品，邀请它一起玩。",
             "evidence_refs": ["evt_observed"]}, "call_1", agent=agent,
             unit_id="esp32_desk_led",
-            context=ExecutionContext("peer_msg", "visitor", False, "main",
+            context=ExecutionContext("peer_msg", "agent", False, "main",
                                      "agent_autonomous", int(time.time() + 60)),
             dispatch=None, lighting_only=False, run_id="lamp_game")
     assert result["result"] == "accepted", result
@@ -421,7 +421,7 @@ async def check_graph_handoff(confirmation: str = "odom_stopped_and_visual_reche
 
     drive = SimpleNamespace(
         _active_goal={"kind": "peer_message", "event_id": "game_check"},
-        _context=ExecutionContext("act_test", "visitor", False, "main", "agent_autonomous"),
+        _context=ExecutionContext("act_test", "agent", False, "main", "agent_autonomous"),
         _activity_id=lambda: "act_test",
         _activity_event=activity_event,
         _advance_task=AsyncMock(return_value={"next_action": "run_game"}), user_interrupt=False)
@@ -528,7 +528,7 @@ async def check_game_waits_for_lamp_setup() -> None:
 
     receipts = []
     drive = SimpleNamespace(_active_goal={"event_id": "game_wait"},
-        _context=ExecutionContext("act_test", "visitor", False, "main", "agent_autonomous"),
+        _context=ExecutionContext("act_test", "agent", False, "main", "agent_autonomous"),
         _activity_id=lambda: "act_test", user_interrupt=False,
         _advance_task=AsyncMock())
     messenger = SimpleNamespace(

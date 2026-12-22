@@ -28,9 +28,11 @@ Go2 的应用侧运动执行统一在 `cloud/go2/`：相对位移、转角、导
 
 灯执行契约为 `fsm_version=4`：常亮 `SET_STEADY`（可选颜色、亮度）、关灯 `TURN_OFF`、闪烁 `BLINK`。常亮省略参数恢复设备上次有效配置，全黑及亮度 0 拒绝并提示使用关灯；闪烁默认持续，明确次数才自动结束。升级需同步更新云端与 ESP32 固件，让设备重新发布 v4 retained manifest；旧 v1–v3 manifest 和旧开关／调色命令不兼容。已有教导保留原记录，能力变化后需重新确认，不能自动改写或启用。升级与固件写入按下方部署步骤进行，代码测试不代表已更新真机。
 
-添加设备：管理员在「空间管理 → 历史设备 → 设备标签」保存未加入设备的标签，再用首页「扫码添加设备」扫描。设备标签使用 `ssm-device:v1:<device_id>:<token>`，空间分享码和原厂二维码不能替代。
+添加设备：管理员在「空间管理 → 历史设备 → 设备标签」保存未加入设备的标签，再用首页「扫码添加设备」扫描。设备标签使用 `ssm-device:v1:<device_id>:<token>`，空间网址二维码和原厂二维码不能替代。
 
-分享空间：管理员从「分享空间」展示二维码，或复制链接邀请访客加入。分享码与空间固定绑定、持续可用；管理页不提供启停开关。访客仍须通过链接换取有时限的会话，内部版本校验保留。
+所有用户进入固定空间 `main` 后均有管理员权限。「分享空间」可展示网址二维码或复制链接，链接不含会话或授权凭据。每台设备独立建立会话，默认有效期为 8 小时（`ADMIN_SESSION_TTL_S`）。
+
+**部署注意**  应用入口不校验个人身份。任何能访问 `POST /api/admin/session` 的客户端均可获取管理员会话并控制已加入空间的设备。如需限制访问，请在网络或反向代理层同时保护页面和 API。
 
 摄像头需 HTTPS（本机 localhost 可调试）及相机权限；扫码使用本地固定版本 `qr-scanner 1.4.2`，由库管理后摄选择、视频帧调度、扫描区域与定位框、原生识别及 Worker 后备解码，关闭窗口立即释放相机。模块和 Worker 包装文件保持同目录；若部署设置 CSP，需允许 `worker-src blob:`。来源、完整性校验与许可证见 [qr-scanner](app/src/utils/qr-scanner/README.md)。保存的标签 PNG 包含白色留边。
 
@@ -136,7 +138,7 @@ mpremote connect <端口> reset
 | `cloud/.env`、`edge/local_config.py`、`infra/broker/passwd`、本机 ACL | 凭据及部署配置 |
 | `logs/broker/mosquitto.db` | 当前 Broker 持久化库，**不能按普通日志清理** |
 
-共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；教导在覆盖根目录下使用 `v3/{space_id}/{unit_id}.json`，原版本文件保留但不读取。长期事实与偏好默认保存在 `cloud/agents/data/memory/{space_id}/{role}.json`，由 `SSM_MEMORY_DIR` 覆盖；须随其他运行资产一起备份。它们跨会话供同一角色使用，原生记忆工具保存、更正或撤回并保留来源和修订；当前记忆读取不区分管理员和访客，设备执行权限仍使用原认证上下文。短期互动使用 LangGraph 会话检查点，历史经历保留各角色原事件与摘要存储，已确认教导仍是行为知识的唯一来源。设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
+共享目录可由 `SSM_CHECKPOINT_DIR`、`SSM_RUN_INDEX_DIR`、`SSM_EFFECT_LEDGER_DIR`、`SSM_TRAINING_DIR` 覆盖；教导在覆盖根目录下使用 `v3/{space_id}/{unit_id}.json`，原版本文件保留但不读取。长期事实与偏好默认保存在 `cloud/agents/data/memory/{space_id}/{role}.json`，由 `SSM_MEMORY_DIR` 覆盖；须随其他运行资产一起备份。它们跨会话供同一角色使用，原生记忆工具保存、更正或撤回并保留来源和修订；设备执行权限仍使用原认证上下文。短期互动使用 LangGraph 会话检查点，历史经历保留各角色原事件与摘要存储，已确认教导仍是行为知识的唯一来源。设备目录可由 `ESP32_DATA_DIR`、`GO2_DATA_DIR`、`ORCHESTRATOR_DATA_DIR` 覆盖。人员目录使用 `SPACE_DATA_DIR`，目标代次使用 `SSM_USER_GOALS_DIR`。
 
 迁移前正常结束设备活动、停服并备份，Broker 应正常退出后再复制数据库；不要依赖强制结束进程保存内存状态。保留凭据、目录权限和稳定会话密钥，核对新服务器 IP、设备 Broker 地址、代理与 Tunnel。新旧服务避免同时控制设备；验证完成后再释放旧机。仓库外的 nginx、Tunnel、Codex 用户目录等也要单独迁移。历史任务、旧教导不得当作新动作重放。
 

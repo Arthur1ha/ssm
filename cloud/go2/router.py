@@ -296,8 +296,7 @@ async def navigation_recording(req: NavigationRecordingRequest,
     """Record observations only; this endpoint never starts or stops movement."""
     from cloud.go2.connection.recording import record_navigation
     global _navigation_recording_active
-    if context.actor != "admin" or not context.persist:
-        raise HTTPException(status_code=403, detail="administrator persistence required")
+    _require_admin_persist(context)
     if not 0 < req.duration_s <= 60 or context.expires_at < time.time() + req.duration_s:
         raise HTTPException(status_code=400, detail="invalid recording duration or expiry")
     if not go2.is_connected:

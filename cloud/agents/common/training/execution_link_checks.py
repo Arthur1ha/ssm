@@ -94,7 +94,7 @@ async def test_saved_execution_phase_runs_other_device_once(execution_link, kind
         'revision': target_record['revision'], 'capability_hash': target_record['capability_hash']}},
         service.ExecutorContext('lamp', 'main'))
 
-    context = ExecutionContext('execution-user', 'visitor', False, expires_at=int(time.time() + 300))
+    context = ExecutionContext('execution-user', 'admin', False, expires_at=int(time.time() + 300))
     prepared = prepare_saved({'teaching_id': env.record['teaching_id'], 'revision': 1},
                              env.source, context, request_id='source-welcome')
     context = replace(context, manual_behavior=prepared)
@@ -125,7 +125,7 @@ async def test_saved_execution_phase_runs_other_device_once(execution_link, kind
         {'state': {'ism': 'OFF'}, 'state_fresh': True})
     candidate = response['candidates'][0]
     policy = response['policy']
-    autonomous = replace(context, session_id='linked-response', origin_kind='agent_autonomous', manual_behavior=None,
+    autonomous = replace(context, session_id='linked-response', actor='agent', origin_kind='agent_autonomous', manual_behavior=None,
         response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'],
         response_entry_node=candidate.get('entry_node'), trigger_event=event)
     application = await tools.prepare_training_application({

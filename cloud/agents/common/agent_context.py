@@ -64,12 +64,12 @@ def memory_context(context=None) -> ExecutionContext:
         return context
     if isinstance(context, dict):
         return ExecutionContext(
-            session_id=context.get("session_id", ""), actor=context.get("actor", "visitor"),
+            session_id=context.get("session_id", ""), actor=context.get("actor", "agent"),
             persist=context.get("persist") is True, space_id=context.get("space_id", "main"),
             origin_kind=context.get("origin_kind", "user_delegated"),
             expires_at=context.get("expires_at", 0),
         )
-    return ExecutionContext("", "visitor", False)
+    return ExecutionContext("", "agent", False)
 
 
 def role_history(role: str, *, query: str = "", session_id: str = "", lamp_agent=None) -> dict:

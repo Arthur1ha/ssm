@@ -26,7 +26,8 @@ def ingress(change, monkeypatch, *, agent=None, reservation=None, started_at=Non
         order.append('events')
 
     namespace = dict(json=json, time=time, os=SimpleNamespace(getenv=lambda _key, default=None: default),
-        get_registry=lambda: SimpleNamespace(handle_message=lambda *_a, **_k: change),
+        get_registry=lambda: SimpleNamespace(handle_message=lambda *_a, **_k: change,
+                                            get_link_statuses=lambda _unit: {}),
         get_constraint_store=lambda: SimpleNamespace(handle_message=lambda *_a: None),
         get_activity_store=lambda: SimpleNamespace(handle_message=lambda *_a: None),
         _agent_messenger=None, peer_gateway=SimpleNamespace(handle_peer_result=lambda *_a: False),

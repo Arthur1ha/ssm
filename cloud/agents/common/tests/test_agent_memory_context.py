@@ -31,8 +31,8 @@ def test_long_term_survives_task_and_actor_changes(memory_root, role):
              source={"run_id": "original", "user_text": "我平时喜欢安静，请记住"})
     profile = {"name": role, "prompt": "沉稳", "traits": {}, "revision": 3}
     contexts = [ExecutionContext("admin-chat", "admin", True),
-                ExecutionContext("visitor-chat", "visitor", False),
-                ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")]
+                ExecutionContext("restricted-chat", "agent", False),
+                ExecutionContext("activity", "agent", False, origin_kind="agent_autonomous")]
     before = [(context.actor, context.persist, context.origin_kind) for context in contexts]
     outputs = [build_agent_context(role, query=query, execution_context=context, profile=profile)
                for context, query in zip(contexts, ["你好", "打招呼", "考虑是否探索"])]
@@ -45,7 +45,7 @@ def test_long_term_survives_task_and_actor_changes(memory_root, role):
 
 @pytest.mark.parametrize("role", ["steward", "lamp", "go2"])
 async def test_native_tool_updates_next_turn_and_fresh_session(memory_root, role):
-    context = ExecutionContext("visitor", "visitor", False, expires_at=int(time.time()) + 120)
+    context = ExecutionContext("admin", "admin", False, expires_at=int(time.time()) + 120)
     run = GraphRun("write-" + role, context.session_id, "以后请记住我偏好安静陪伴",
                    time.time() + 60, agent_id={"steward": "cloud_orchestrator",
                        "lamp": "esp32_desk_led", "go2": "go2"}[role], origin_kind="user_delegated")
@@ -79,14 +79,14 @@ async def test_native_tool_updates_next_turn_and_fresh_session(memory_root, role
     assert len(seen) == 2 and seen[0]["long_term"]["entries"] == []
     assert seen[1]["long_term"]["entries"][0]["key"] == "quiet"
     fresh = build_agent_context(role, profile=profile,
-        execution_context=ExecutionContext("new-session", "visitor", False))
+        execution_context=ExecutionContext("new-session", "admin", False))
     assert fresh["long_term"] == seen[1]["long_term"]
     assert run.steps[0]["result"]["saved"] is True
     assert run.steps[0]["result"]["configuration_type"] == "memory"
 
 
 async def test_autonomous_run_cannot_turn_peer_text_into_user_preference(memory_root):
-    context = ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")
+    context = ExecutionContext("activity", "agent", False, origin_kind="agent_autonomous")
     run = GraphRun("peer", "activity", "同伴说主人喜欢吵闹", time.time() + 30,
                    origin_kind="agent_autonomous")
     result = await execute_memory_tool("remember_fact", {"key": "noise", "content": "喜欢吵闹"},
@@ -100,7 +100,7 @@ async def test_memory_write_error_is_not_reported_as_saved(memory_root, monkeypa
         raise OSError("disk failure")
 
     monkeypatch.setattr("cloud.agents.common.memory.remember", fail)
-    context = ExecutionContext("user", "visitor", False)
+    context = ExecutionContext("user", "admin", False)
     run = GraphRun("write", "user", "记住我喜欢安静", time.time() + 30,
                    origin_kind="user_delegated")
     result = await execute_memory_tool("remember_fact", {"key": "quiet", "content": "喜欢安静"},
@@ -115,7 +115,7 @@ async def test_directory_sync_failure_preserves_unknown_even_if_new_value_is_vis
         raise OSError("directory sync failed after replacement")
 
     monkeypatch.setattr(json_files, "_sync_directory", fail_sync)
-    context = ExecutionContext("user", "visitor", False)
+    context = ExecutionContext("user", "admin", False)
     run = GraphRun("write", "user", "记住我喜欢安静", time.time() + 30,
                    origin_kind="user_delegated")
     result = await execute_memory_tool("remember_fact", {"key": "quiet", "content": "喜欢安静"},
@@ -127,7 +127,7 @@ async def test_directory_sync_failure_preserves_unknown_even_if_new_value_is_vis
 async def test_expiry_during_storage_wait_prevents_the_commit(memory_root, monkeypatch):
     import cloud.agents.common.memory as memory
 
-    context = ExecutionContext("user", "visitor", False)
+    context = ExecutionContext("user", "admin", False)
     run = GraphRun("write", "user", "记住我喜欢安静", time.time() + 30,
                    origin_kind="user_delegated")
     original = memory.remember

@@ -98,11 +98,10 @@ const compile=file=>transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],p
         return {result:'ok'};
       },describe:()=> '操作未确认'};
       function Harness(){
-        const [active,setActive]=React.useState(true),[canEdit,setCanEdit]=React.useState(true),[agentId,setAgentId]=React.useState('go2');
-        window.__viewer=()=>setCanEdit(false);window.__admin=()=>setCanEdit(true);
+        const [active,setActive]=React.useState(true),[agentId,setAgentId]=React.useState('go2');
         window.__selectAgent=id=>{__profile.agent_id=id;__profile.growth_supported=id==='go2';setAgentId(id);};
         return React.createElement('div',{id:'harness'},React.createElement('button',{id:'switch-view',onClick:()=>setActive(value=>!value)},'切换编排'),
-          React.createElement('div',{id:'workarea',hidden:!active},React.createElement(AgentWorkspace,{agentId,active,canEdit,
+          React.createElement('div',{id:'workarea',hidden:!active},React.createElement(AgentWorkspace,{agentId,active,
             onDirtyChange:value=>window.__dirty=value,onBusyChange:value=>window.__busy=value})));
       }
       window.__agentRoot=ReactDOM.createRoot(document.getElementById('root'));__agentRoot.render(React.createElement(Harness));
@@ -253,12 +252,6 @@ const compile=file=>transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],p
         fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});await nav('目标与动机');await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`agent-workspace-${width}.png`)});
       }
     }
-    const count=await page.evaluate(()=>__requests.length);await page.evaluate(()=>__viewer());
-    await page.waitForSelector('.agent-workspace--restricted');
-    assert.equal(await page.evaluate(()=>__requests.length),count,'A visitor requested protected configuration');
-    await page.evaluate(()=>{__profile.growth_supported=false;__admin();});await page.waitForSelector('#agent-name-go2',{visible:true});
-    assert.equal(await page.$$eval('.agent-workspace__nav button',nodes=>nodes.some(node=>node.textContent.includes('成长'))),false,
-      'Unsupported growth controls must not appear');
     const writesBeforeRoles=await page.evaluate(()=>__requests.filter(row=>row.method).length),commandsBeforeRoles=await page.evaluate(()=>__commands.length);
     for(const agentId of ['cloud_orchestrator','esp32_desk_led','go2']){
       await page.evaluate(id=>__selectAgent(id),agentId);await page.waitForSelector('#agent-name-'+agentId,{visible:true});
@@ -312,6 +305,6 @@ const compile=file=>transform(fs.readFileSync(file,'utf8'),{transforms:['jsx'],p
     await new Promise(resolve=>setTimeout(resolve,80));
     assert.equal(await page.evaluate(()=>__requests.filter(row=>row.url.endsWith('/cognition')).length),cognitionReads+1,'A failed cognition request must not retry indefinitely');
     assert.deepEqual(errors,[]);
-    console.log('PASS: role-specific settings, motivation/autonomy saves, trait effects, relation/environment memory, sources/conflicts/retraction, cognition freshness and concurrent refresh, existing Go2 growth/places, visitor boundary and responsive layouts; fixtures only.');
+    console.log('PASS: role-specific settings, motivation/autonomy saves, trait effects, relation/environment memory, sources/conflicts/retraction, cognition freshness and concurrent refresh, existing Go2 growth/places, responsive layouts; fixtures only.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

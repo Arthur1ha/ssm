@@ -83,9 +83,9 @@ function App({ session, logout, refreshSession }) {
   const { toast, showToast } = useToast();
   const toastAnchorRef = useRef(null);
   const [activityQuestion, setActivityQuestion] = useState(null);
-  const training = useTraining('', {sessionId:session.session_id,canEdit:session.actor === 'admin'});
-  const chatRows = useMemo(() => trainingTimeline(activityLog, session.actor === 'admin' ? training.proposals : []), [activityLog,training.proposals,session.actor]);
-  useEffect(() => { if (session.actor === 'admin') training.loadAll(agents); }, [agents.map(agent => agent.unit_id).join(','), session.session_id]);
+  const training = useTraining('', {sessionId:session.session_id});
+  const chatRows = useMemo(() => trainingTimeline(activityLog, training.proposals), [activityLog,training.proposals]);
+  useEffect(() => { training.loadAll(agents); }, [agents.map(agent => agent.unit_id).join(','), session.session_id]);
   const [trainingLocation, setTrainingLocation] = useState(null);
   useEffect(() => { setTrainingLocation(null); }, [training.resetVersion]);
   const [, setAgentNamesRevision] = useState(0);
@@ -363,13 +363,12 @@ function App({ session, logout, refreshSession }) {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexShrink: 0 }}>
-            {session.actor === 'visitor' && <SessionBadge session={session}/>}
-            {session.actor === 'admin' && <button type="button" className="icon-button device-scan-trigger"
+            <button type="button" className="icon-button device-scan-trigger"
               disabled={deviceBinding.current}
               onClick={() => setDeviceScanOpen(true)} aria-label="扫描设备" title="扫描设备">
               <Icon name="scan" size={18}/>
-            </button>}
-            {session.actor === 'admin' && <SpaceMenu open={spaceOpen} onOpen={() => setSpaceOpen(true)}/>}
+            </button>
+            <SpaceMenu open={spaceOpen} onOpen={() => setSpaceOpen(true)}/>
           </div>
         </div>
 
@@ -419,12 +418,12 @@ function App({ session, logout, refreshSession }) {
 
         </>}
 
-        {session.actor === 'admin' && <SpaceSettingsDialog open={spaceOpen} onClose={() => setSpaceOpen(false)}
+        <SpaceSettingsDialog open={spaceOpen} onClose={() => setSpaceOpen(false)}
           agents={agents} spaceName={session.space_name} onDevicesChanged={refreshAgents}
           refreshKey={settingsRefreshRevision} notice={toast}
           onSpaceRenamed={() => { refreshSession().catch(() => {}); }} onExit={logout}
-          onAddDevice={() => { deviceScanFromSettings.current = true;setSpaceOpen(false);setDeviceScanOpen(true); }}/>}
-        {session.actor === 'admin' && deviceScanOpen && <DeviceScanDialog onClose={() => {
+          onAddDevice={() => { deviceScanFromSettings.current = true;setSpaceOpen(false);setDeviceScanOpen(true); }}/>
+        {deviceScanOpen && <DeviceScanDialog onClose={() => {
           setDeviceScanOpen(false);
           if (deviceScanFromSettings.current) {deviceScanFromSettings.current = false;setSpaceOpen(true);}
         }} onScan={handleDeviceScan} onError={message => {
@@ -451,7 +450,6 @@ function App({ session, logout, refreshSession }) {
             device={displayDevice}
             liveState={unitData[displayUid]}
             onBack={() => handleBack(displayUid)}
-            actor={session.actor}
             sessionId={session.session_id}
             activityQuestion={activityQuestion?.unit_id === displayUid &&
               activityQuestion.activity_id === currentActivity?.activity_id ? activityQuestion : null}

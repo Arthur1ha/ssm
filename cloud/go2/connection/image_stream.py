@@ -17,14 +17,6 @@ MAX_VIEWERS = 4
 MAX_OWNER_VIEWERS = 2
 
 
-async def _session_active(session):
-    # Admin validity is an in-memory expiry check. Routing it twice per image
-    # through the inference worker pool adds queue latency to every frame.
-    if session.get('actor') == 'admin':
-        return session_is_active(session)
-    return await asyncio.to_thread(session_is_active, session)
-
-
 async def stream_camera_images(socket: WebSocket, robot):
     origin = urlsplit(socket.headers.get('origin', ''))
     if origin.scheme not in {'http', 'https'} or origin.netloc != socket.headers.get('host'):
@@ -47,7 +39,7 @@ async def stream_camera_images(socket: WebSocket, robot):
     try:
         await socket.accept()
         while (robot.is_connected and robot._odom_session_id == camera_session
-               and await _session_active(session)):
+               and session_is_active(session)):
             cycle_started = time.monotonic()
             snapshot = await robot.wait_for_video_frame(
                 after_frame_id=previous, session=camera_session, timeout=3.)
@@ -58,7 +50,7 @@ async def stream_camera_images(socket: WebSocket, robot):
             if image is None:
                 continue  # Evicted/expired while encoding; choose a newer frame.
             if (not robot.is_connected or robot._odom_session_id != camera_session
-                    or not await _session_active(session)):
+                    or not session_is_active(session)):
                 break
             async with asyncio.timeout(8.):
                 await socket.send_bytes(image[0])

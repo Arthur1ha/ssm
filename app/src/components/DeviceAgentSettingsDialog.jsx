@@ -1,6 +1,6 @@
 /* The role editor keeps its own category list; only the management frame is
  * shared with home settings. Opening this dialog never starts device actions. */
-function DeviceAgentSettingsDialog({open,onClose,agentId,device,sessionId,canEdit=true,onDirtyChange,onBusyChange}) {
+function DeviceAgentSettingsDialog({open,onClose,agentId,device,sessionId,onDirtyChange,onBusyChange}) {
   const [visited,setVisited]=React.useState(open),[dirty,setDirty]=React.useState(false);
   const [busy,setBusy]=React.useState(false),[confirmClose,setConfirmClose]=React.useState(false);
   React.useEffect(()=>{if(open)setVisited(true);},[open]);
@@ -27,7 +27,7 @@ function DeviceAgentSettingsDialog({open,onClose,agentId,device,sessionId,canEdi
     </header>
     <div className="device-agent-settings__body">
       {visited && <AgentWorkspace key={`${agentId}:${sessionId || ''}`} agentId={agentId} active={open}
-        canEdit={canEdit} onDirtyChange={setDirty} onBusyChange={setBusy}/>}
+        onDirtyChange={setDirty} onBusyChange={setBusy}/>}
     </div>
   </SettingsDialog>;
 }

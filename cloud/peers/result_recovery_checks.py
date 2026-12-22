@@ -12,7 +12,7 @@ from cloud.space.execution import ExecutionContext
 @pytest.fixture
 def peer_request(monkeypatch, tmp_path):
     monkeypatch.setattr(physical_tasks, "PHYSICAL_TASKS_DIR", tmp_path)
-    context = ExecutionContext("owner", "visitor", False, expires_at=time.time() + 60)
+    context = ExecutionContext("owner", "admin", False, expires_at=time.time() + 60)
     entry = gateway._Request("lamp-peer_request", context=context)
     entry.result = {"request_id": "peer_review", "target_unit_id": "esp32_desk_led",
                     "result": "unknown", "error": "edge_result_unconfirmed"}

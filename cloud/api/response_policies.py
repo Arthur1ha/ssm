@@ -1,7 +1,7 @@
 """Authenticated configuration for event response policies; editing never acts."""
 from fastapi import APIRouter, Depends, HTTPException
 
-from cloud.api.auth import require_admin_csrf, require_session
+from cloud.api.auth import require_csrf, require_session
 from cloud.agents.common.training import service as training, store
 from cloud.agents.common.training.responses import service
 from cloud.agents.common.training.responses.models import DeletePolicy, SavePolicy
@@ -29,11 +29,11 @@ def response_policies(unit_id: str, session: dict = Depends(require_session)):
 
 
 @router.post('/api/response-policies/save')
-def save_response_policy(request: SavePolicy, session: dict = Depends(require_admin_csrf)):
+def save_response_policy(request: SavePolicy, session: dict = Depends(require_csrf)):
     return _invoke(service.save, request.model_dump(), session)
 
 
 @router.delete('/api/response-policies/{policy_id}')
 def remove_response_policy(policy_id: str, request: DeletePolicy,
-                           session: dict = Depends(require_admin_csrf)):
+                           session: dict = Depends(require_csrf)):
     return _invoke(service.remove, policy_id, request.model_dump(), session)

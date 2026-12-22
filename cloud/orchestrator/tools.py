@@ -320,7 +320,7 @@ def do_http_resume_task(endpoint: str, task_id: str, context: dict, answer: str,
     return result
 
 
-def do_cleanup_go2_session(session_id: str, actor: str = "visitor") -> dict:
+def do_cleanup_go2_session(session_id: str, actor: str = "agent") -> dict:
     """Tell Go2 to release only resources owned by one ended session."""
     endpoint = f"/api/go2/sessions/{session_id}/cleanup"
     body = {

@@ -75,7 +75,8 @@ def test_device_replies_need_completion_attention_or_material_change():
     assert gate.should_reply("act_next", completed=True, material_key=("light", "DIM"), now=501)
 
 
-def test_lamp_ignores_raw_light_and_own_led_changes(monkeypatch):
+def test_lamp_ignores_raw_light_and_own_led_changes(monkeypatch, tmp_path):
+    monkeypatch.setenv("SSM_USER_GOALS_DIR", str(tmp_path / "goals"))
     from cloud.agents.lamp.workflows import reactive
     from cloud.agents.lamp.personality import profile as lamp_profile
     from cloud.peers import gateway
@@ -98,7 +99,7 @@ def test_lamp_ignores_raw_light_and_own_led_changes(monkeypatch):
         _last_light_level="", _last_proactive_ts=0, _work_start_ts=0,
         _last_act_ts=0, _stable_light_level="", _pending_light_level="",
         _social_state=SimpleNamespace(opportunity=lambda *_args, **_kwargs: None),
-        _should_act=lambda: True, _device_online=lambda: True,
+        _can_respond=lambda: True, _should_act=lambda: True, _device_online=lambda: True,
         _find_led_unit=lambda: "esp32_desk_led", _sense=lambda: dict(observed),
         _check_proactive=lambda _sense: [],
     )

@@ -118,13 +118,13 @@ def can_persist() -> bool:
 
 def require_persist(action: str = "write persistent state") -> None:
     if not can_persist():
-        raise PermissionError(f"visitor session cannot {action}")
+        raise PermissionError(f"execution context cannot {action}")
 
 
 def require_admin(action: str = "access administrator state") -> None:
     """Final in-process guard for tools that expose long-term private state."""
     if current_context().actor != "admin":
-        raise PermissionError(f"visitor session cannot {action}")
+        raise PermissionError(f"execution context cannot {action}")
 
 
 async def require_service_context(
@@ -145,7 +145,7 @@ async def require_service_context(
         raise HTTPException(status_code=401, detail="invalid internal service token")
     if not x_ssm_session_id or len(x_ssm_session_id) > 128:
         raise HTTPException(status_code=400, detail="invalid session context")
-    if x_ssm_actor not in {"admin", "visitor"}:
+    if x_ssm_actor not in {"admin", "agent"}:
         raise HTTPException(status_code=400, detail="invalid actor context")
     if x_ssm_space_id != "main":
         raise HTTPException(status_code=400, detail="invalid space context")
@@ -173,11 +173,10 @@ async def require_service_context(
             raise HTTPException(status_code=409, detail="user_goal_superseded")
 
     requested_persist = str(x_ssm_persist or "").lower() in {"1", "true", "yes"}
-    # Role is authoritative: a compromised/buggy caller cannot make a visitor
-    # persistent merely by toggling one header.
+    # Internal agent calls never inherit administrative write authority.
     persist = x_ssm_actor == "admin" and requested_persist
     if x_ssm_origin_kind == "agent_autonomous":
-        return ExecutionContext(x_ssm_session_id, "visitor", False, "main", "agent_autonomous", expires_at,
+        return ExecutionContext(x_ssm_session_id, "agent", False, "main", "agent_autonomous", expires_at,
                                 goal_revision=goal_revision)
     return ExecutionContext(x_ssm_session_id, x_ssm_actor, persist, "main", "user_delegated", expires_at,
                             goal_revision=goal_revision)
@@ -202,8 +201,7 @@ async def require_authenticated_read(request: Request):
 
 async def require_admin_read(request: Request):
     session = await require_authenticated_read(request)
-    actor = session.actor if isinstance(session, ExecutionContext) else session.get("actor")
-    if actor != "admin":
+    if isinstance(session, ExecutionContext) and session.actor != "admin":
         raise HTTPException(status_code=403, detail="administrator permission required")
     return session
 

@@ -138,7 +138,7 @@ def velocity_endpoint(monkeypatch, tmp_path):
     robot, _, packets = robot_at_stand()
     robot._move_control_active = True
     monkeypatch.setenv('SSM_USER_GOALS_DIR', str(tmp_path / 'goals'))
-    context = ExecutionContext('manual-user', 'visitor', False, expires_at=int(time.time()) + 60,
+    context = ExecutionContext('manual-user', 'admin', True, expires_at=int(time.time()) + 60,
                                goal_revision=get_goal_registry().advance('manual-user'))
     lease = SimpleNamespace(owner_session_id=context.session_id, generation=1)
     monkeypatch.setattr(router, 'go2', robot)

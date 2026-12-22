@@ -165,7 +165,7 @@ async def test_b_one_confirmation_saves_distinct_behavior_and_fixed_policy_then_
                 'training_ref': record['teaching_id'], 'training_revision': 1,
                 'training_overrides': {}, 'response_policy_id': policy['policy_id'],
                 'response_policy_revision': 1, 'trigger_event': event}
-    context = ExecutionContext('fixed-response', 'visitor', False, origin_kind='agent_autonomous',
+    context = ExecutionContext('fixed-response', 'agent', False, origin_kind='agent_autonomous',
         expires_at=int(now + 120), trigger_event=event,
         response_policy_id=policy['policy_id'], response_policy_revision=1)
     calls = []

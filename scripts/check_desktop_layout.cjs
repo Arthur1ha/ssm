@@ -118,7 +118,6 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
         if (url === '/api/admin/space') return {name:'测试空间',device_ids:['go2','esp32_desk']};
         if (url === '/api/admin/device-candidates') return [];
         if (url === '/api/people' || url.endsWith('/navigation/locations')) return [];
-        if (url === '/api/admin/invite') return {enabled:true,version:1,share_id:'simulated-space'};
         if (url.endsWith('/personality')) {
           const unitId=decodeURIComponent(url.split('/')[3]);
           const entry=Object.values(__fixtures).find(row=>row.card.unit_id===unitId);
@@ -163,7 +162,7 @@ const closeEnough = (a, b, message) => assert(Math.abs(a-b) <= 1, `${message}: $
           '.device-overview','.device-page__body','.device-state-workspace','.behavior-shelf',
           '.behavior-board__canvas','.device-page__chat','.chat-panel__scroll','.chat-panel__footer',
           '.chat-input','#space-settings-dialog','#device-agent-settings-dialog','.agent-workspace','.space-drawer.is-open',
-          '.invite-drawer.is-open','.training-drawer'];
+          '.training-drawer'];
         return Object.fromEntries(selectors.map(selector=>{
           const node=document.querySelector(selector);
           if (!node) return [selector,null];

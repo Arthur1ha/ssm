@@ -21,7 +21,7 @@ def test_peer_event_resumes_original_behavior_without_global_rule_fallback(teach
 
     cards, records = teachings
     incoming = message(sender=DOG if role == LAMP else LAMP, target=role)
-    context = ExecutionContext('peer_graph_event', 'visitor', False, origin_kind='agent_autonomous',
+    context = ExecutionContext('peer_graph_event', 'agent', False, origin_kind='agent_autonomous',
         expires_at=int(incoming['deadline']), trigger_event=peer_message_event(incoming))
     prepared = {'record': records[role], 'unit_id': role}
     intent = {'matched': True, 'event': context.trigger_event}

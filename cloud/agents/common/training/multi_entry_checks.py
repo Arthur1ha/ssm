@@ -50,7 +50,7 @@ def policy(env, *, multiple=False):
 
 def automatic(env, configured, entry):
     occurrence = env.event(event_id='entry-event')
-    context = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
+    context = replace(env.context, origin_kind='agent_autonomous', actor='agent',
         response_policy_id=configured['policy_id'], response_policy_revision=configured['revision'],
         response_entry_node=entry, trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': configured['policy_id'],

@@ -177,7 +177,7 @@ async def decide(role: str, phase: str, facts: dict, *, schema: type[BaseModel],
                  terminal: bool = False) -> dict:
     """Submit a typed stage choice through the device's ordinary role Graph."""
     identity = hashlib.sha256(f"{role}:{thread_id}:{phase}".encode()).hexdigest()
-    context = ExecutionContext("peer_game_" + identity[:32], "visitor", False,
+    context = ExecutionContext("peer_game_" + identity[:32], "agent", False,
                                origin_kind="agent_autonomous", expires_at=int(deadline))
     task = RoleTask(instructions=instructions + (
         "\n这是同一个设备大脑中的当前游戏阶段。必须调用 submit_game_decision 提交本阶段选择，"

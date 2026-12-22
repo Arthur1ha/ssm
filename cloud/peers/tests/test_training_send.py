@@ -46,7 +46,7 @@ async def test_reply_after_action_once(teachings, transport, unit, source, posit
     messenger.handle_message(*mqtt.publish.call_args.args)
     incoming = messenger._inbound[original['message_id']]
     policy = responses.list_policies(unit)[0]
-    ctx = ExecutionContext('peer_' + incoming['conversation_id'], 'visitor', False,
+    ctx = ExecutionContext('peer_' + incoming['conversation_id'], 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(time.time() + 60),
         trigger_event={**peer_message_event(incoming), 'goal_revision': 0},
         response_policy_id=policy['policy_id'], response_policy_revision=1)

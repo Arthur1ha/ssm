@@ -32,7 +32,7 @@ def stopped_goal(monkeypatch, tmp_path):
     goals = get_goal_registry()
     old = goals.advance("session", "original")
     new = goals.advance("session", "stop")
-    context = ExecutionContext("session", "visitor", False,
+    context = ExecutionContext("session", "admin", False,
         expires_at=int(time.time()) + 60, goal_revision=new)
     return context, old, calls
 

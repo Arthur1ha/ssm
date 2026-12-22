@@ -29,7 +29,7 @@ def observed_choice(graph_env, monkeypatch):
 
     async def choose(*args):
         trusted = current_context()
-        assert trusted.actor == 'visitor' and trusted.persist is False
+        assert trusted.actor == 'admin' and trusted.persist is False
         assert trusted.session_id == env.context.session_id
         assert trusted.training_graph_run_id == 'whole-graph'
         assert trusted.training_ref == env.record['teaching_id']

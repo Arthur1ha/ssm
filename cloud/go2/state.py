@@ -36,7 +36,6 @@ class LifeActionSpec:
     sources: tuple[str, ...]
     target: str
     guards: tuple[str, ...]
-    required_actor: str | None = None
 
 
 # Guard order is also the rejection priority. Card explains these same guards;
@@ -66,7 +65,7 @@ LIFE_ACTION_SPECS = {spec.action: spec for spec in (
                    ("connected", "active", "no_life_task", "stable", "no_body_action", "no_motion", "not_remote")),
     LifeActionSpec("wake", "唤醒", "life", ("rest",), "idle", ("connected",)),
     LifeActionSpec("start_explore", "开启探索", "life", ("idle",), "explore",
-                   ("connected", "active", "stable", "standing", "no_body_action", "no_motion", "not_remote", "idle"), "admin"),
+                   ("connected", "active", "stable", "standing", "no_body_action", "no_motion", "not_remote", "idle")),
     LifeActionSpec("stop_explore", "停止探索", "life", ("explore", "idle"), "idle",
                    ("connected", "active")),
 )}
@@ -114,8 +113,7 @@ def _life_transition_description(spec):
     if "not_remote" in guards:
         conditions.append("已退出遥控")
     ready = "、".join(conditions) + "时，" if conditions else ""
-    requester = "管理员的" if spec.required_actor == "admin" else ""
-    return ready + "收到" + requester + spec.label + "指令。"
+    return ready + "收到" + spec.label + "指令。"
 
 
 def life_transitions(region):
@@ -131,7 +129,6 @@ def life_transitions(region):
                 **({"training_disabled": True} if spec.action in {"start_explore", "stop_explore"} else {}),
                 "availability_key": spec.action,
                 "trigger_condition": _life_transition_description(spec),
-                **({"required_actor": spec.required_actor} if spec.required_actor else {}),
                 **({"available_only": True} if source == spec.target else {}),
             })
     if region == "life":

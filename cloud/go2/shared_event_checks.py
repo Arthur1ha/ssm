@@ -133,7 +133,7 @@ async def test_shared_event_uses_original_graph_and_exact_teaching_identity(shar
     assert context.response_policy_id == 'lamp-response'
     assert context.response_policy_revision == 1
     assert context.goal_revision == 7
-    assert context.persist is False and context.actor == 'visitor'
+    assert context.persist is False and context.actor == 'agent'
     assert env.snapshot['autonomy_mode'] == 'manual'
     first_run = env.service.run_training_behavior.call_args.kwargs['run_id']
     await handle_shared_event(env.event)

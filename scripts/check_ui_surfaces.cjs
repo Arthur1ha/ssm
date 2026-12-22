@@ -53,7 +53,6 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
           {device_id:'esp32_spare',name:'备用智能灯',description:'灯光与环境感知',online:false}],
         '/api/people':[{person_id:'person-a',name:'陈小明',role:'owner',face_count:2},
           {person_id:'person-b',name:'一个用于检查窄屏排版的较长人员名字',role:'friend',face_count:0}],
-        '/api/admin/invite':{enabled:true,version:1,share_id:'simulated-stable-space-share-code'},
         '/api/agents/cloud_orchestrator/personality':{name:'空间管家',prompt:'用简洁自然的语言回应。',autonomy_prompt:'意图有歧义时先利用已有上下文。',revision:3,
           traits:{warmth:65,clarification_tendency:45},trait_specs:{
             warmth:{label:'温暖度',category:'profile',description:'影响回复的语气',min:0,max:100},
@@ -156,8 +155,8 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
             'A name form does not need a persistent refresh control');
           await page.waitForSelector('.space-settings-sharing .invite-pass__qr canvas');
           await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedInvite=text;}}}));
-          await page.click('[aria-label="复制邀请链接"]');
-          await page.waitForFunction(()=>window.__copiedInvite?.includes('#invite=simulated-stable-space-share-code'));
+          await page.click('[aria-label="复制空间网址"]');
+          await page.waitForFunction(()=>window.__copiedInvite===location.origin+location.pathname);
         }
         if(key==='devices'){
           await page.waitForSelector('.space-device-option');

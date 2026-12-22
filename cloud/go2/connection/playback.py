@@ -179,7 +179,7 @@ class PlaybackViewers:
             while self._current(viewer):
                 if (not viewer.connected and time.monotonic() - viewer.created_at > UNCONNECTED_TIMEOUT_S):
                     break
-                if not await asyncio.to_thread(session_is_active, viewer.authorization):
+                if not session_is_active(viewer.authorization):
                     break
                 await asyncio.sleep(1)
         finally:
@@ -194,7 +194,7 @@ class PlaybackViewers:
         if (len(self.viewers) >= MAX_VIEWERS
                 or sum(item.owner == owner for item in self.viewers.values()) >= MAX_OWNER_VIEWERS):
             raise PlaybackError('video_viewer_limit', 429)
-        authorization = {key: session[key] for key in ('actor', 'expires_at', 'invite_version') if key in session}
+        authorization = {key: session[key] for key in ('actor', 'expires_at') if key in session}
         peer = self.peer_factory(RTCConfiguration(iceServers=[RTCIceServer(**server) for server in config['ice_servers']]))
         track = CameraPlaybackTrack(robot, robot._odom_session_id, width=config['width'], fps=config['fps'])
         viewer = Viewer(uuid.uuid4().hex, robot, robot._odom_session_id, owner,

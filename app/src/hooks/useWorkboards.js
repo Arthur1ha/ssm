@@ -1,5 +1,5 @@
 /* Saved graphs own event starts; the server derives response admission. */
-function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
+function useWorkboards(unitId,{sessionId,capabilityHash}={}) {
   const {useState,useRef,useEffect,useCallback}=React;
   const [snapshot,setSnapshot]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const scope=`${sessionId || ''}:${unitId || ''}`,owner=useRef(scope),generation=useRef(0),reads=useRef(0);
@@ -32,7 +32,6 @@ function useWorkboards(unitId,{sessionId,canEdit=false,capabilityHash}={}) {
     return()=>{apiClient.removeEventListener('server-event',onEvent);apiClient.removeEventListener('events-open',refresh);};
   },[load,unitId]);
   const write=async(path,body,method)=>{
-    if(!canEdit)throw new Error('需要管理员操作');
     if(pending.current)throw new Error('正在保存，请稍候');
     const token=generation.current;pending.current=true;setBusy(true);reads.current++;controller.current?.abort();
     try {

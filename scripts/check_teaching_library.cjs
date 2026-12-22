@@ -39,7 +39,7 @@ training.records.push({...behavior('root','白板内部主图','hello'),definiti
 const workboards={loaded:true,ownedBehaviorIds:['root'],boards:[
   {board_id:'board-main',name:'主人互动',policy_ids:['welcome']},
   {board_id:'board-graph',name:'互动流程',behavior_id:'root',policy_ids:[]}]};
-const props={training,policies,workboards,canEdit:true,onNavigate(){}};
+const props={training,policies,workboards,onNavigate(){}};
 const render=extra=>renderToStaticMarkup(React.createElement(context.window.TeachingLibrary,{...props,...extra}));
 const markup=render({target:{teaching_id:'greeting'}});
 for(const text of ['基础状态机','任务编排','新建编排','行为库','新建行为','日常问候','备用问候','互动流程'])
@@ -82,9 +82,6 @@ const automaticMarkup=render({training:{...training,records:[...training.records
 assert(automaticMarkup.includes('data-teaching-library-item="library-event"'));
 assert(!automaticMarkup.includes('data-workboard-policy-projection="library-event-listener"'),
   'A graph-owned listener never appears as an extra task board.');
-const visitor=render({canEdit:false});
-assert(!visitor.includes('新建')&&!visitor.includes('data-teaching-delete=') && !visitor.includes('data-workboard-delete=')&&visitor.includes('备用问候'));
-assert(visitor.includes('data-workboard-behavior-link="greeting"'),'Visitors can inspect board behaviors');
 assert(/teaching-library__base is-selected/.test(render()),'Base selection remains independent of linked resources');
 assert(!/teaching-library__base is-selected/.test(render({activeView:'response',responseSelection:{workboard:true,board_id:'board-main'}})));
 const savedBefore=JSON.stringify(training.records);

@@ -2,7 +2,7 @@
  * 标题显示连接状态，画布统一展示状态与转移，富控件和对话按需呈现。
  * 核心控制由 Agent Card 的 transport / state_machine 驱动。
  */
-function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, activityQuestion, trainingLocation }) {
+function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQuestion, trainingLocation }) {
   const { useState, useEffect, useRef, useMemo } = React;
   const [busyProgress,setBusyProgress] = useState(null);
   const [controlReceipt,setControlReceipt] = useState(null);
@@ -33,9 +33,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       apiClient.removeEventListener('devices-synced', synced);
     };
   }, []);
-  const training = useTraining(unitId, {sessionId,canEdit:actor === 'admin'});
-  const responsePolicies = useResponsePolicies(unitId, {sessionId,canEdit:actor === 'admin'});
-  const workboards = useWorkboards(unitId,{sessionId,canEdit:actor==='admin',capabilityHash:training.catalog?.hash || responsePolicies.catalog?.hash});
+  const training = useTraining(unitId, {sessionId});
+  const responsePolicies = useResponsePolicies(unitId, {sessionId});
+  const workboards = useWorkboards(unitId,{sessionId,capabilityHash:training.catalog?.hash || responsePolicies.catalog?.hash});
   const [workspaceView,setWorkspaceView]=useState('behavior');
   const [agentSettingsOpen,setAgentSettingsOpen]=useState(false);
   const [agentVisited,setAgentVisited]=useState(false);
@@ -155,7 +155,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     text: greeting,
   };
   const [messages, setMessages] = useSessionTranscript(sessionId, `device:${unitId}`, greeting ? [initialMsg] : []);
-  const chatRows = useMemo(() => trainingTimeline(messages, actor === 'admin' ? training.proposals : []), [messages,training.proposals,actor]);
+  const chatRows = useMemo(() => trainingTimeline(messages, training.proposals), [messages,training.proposals]);
   useEffect(() => {
     setMessages(previous => {
       if (previous[0]?.id !== 'welcome' || previous[0].text === greeting) return previous;
@@ -559,7 +559,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
   const baseControlsReady=workboards.loaded && responsePolicies.loaded && !!training.catalog
     && baseControlEdits.every(edit=>!!edit.record);
   const saveBaseControl=async payload=>{
-    if(actor!=='admin')throw new Error('需要管理员操作');
     if(!baseControlsReady)throw new Error('正在读取已保存的编排，请稍后重试。');
     const existing=baseControlEdits.find(edit=>edit.source_transition_id===payload.source_transition_id);
     const request=Statechart.baseControlSave(payload,existing);
@@ -569,7 +568,6 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
     return {board:receipt.board,record:receipt.behavior,policies:receipt.policies || []};
   };
   const removeBaseControl=async(source,version={})=>{
-    if(actor!=='admin')throw new Error('需要管理员操作');
     if(!baseControlsReady)throw new Error('正在读取已保存的编排，请稍后重试。');
     const existing=baseControlEdits.find(edit=>edit.source_transition_id===source);
     if((existing?.board.board_id || null)!==(version.board_id || null)
@@ -787,7 +785,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
         {!isGo2 && safetyAction && <button type="button" className="device-header__stop btn btn--danger"
           onClick={() => dispatchTransition(safetyAction)}>{safetyAction.label}</button>}
         <DeviceModeControls modes={modes} values={effectiveModeVals} onChange={switchMode}
-          disabled={offline || stateHealth!=='live' || controlBusy} canEdit={actor==='admin'}/>
+          disabled={offline || stateHealth!=='live' || controlBusy}/>
         {agentEditable && <button type="button" className="device-header__agent-avatar" data-device-agent-settings
           aria-label="打开智能体设定" title="打开智能体设定" aria-haspopup="dialog"
           aria-controls="device-agent-settings-dialog" aria-expanded={agentSettingsOpen} disabled={agentBusy}
@@ -799,14 +797,14 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       {!cardLoaded && execution && <div className="device-page__notice" role="status" aria-live="polite" style={{ padding: 'var(--space-2) var(--space-4)', fontSize: 'var(--text-caption)' }}>{execution}</div>}
       {cardLoaded && !isLamp && <DeviceOverview unitId={unitId} card={card} sm={sm} widgets={widgets}
         current={current} liveState={runtimeState} connected={connected} offline={offline}
-        stale={stateHealth!=='live'} actor={actor} busy={controlBusy} isGo2={isGo2}
+        stale={stateHealth!=='live'} busy={controlBusy} isGo2={isGo2}
         report={reportExecution} onTransition={dispatchTransition} execution={execution}/>}
       <div className="device-page__body">
       {/* ── Card 驱动的设备画布。 ── */}
       {cardLoaded && (
         <div id="device-orchestration-workspace" className="device-state-workspace device-state-workspace--behavior" aria-label="行为编排">
           <div className="teaching-workspace-shell">
-          <TeachingLibrary training={training} policies={responsePolicies} workboards={workboards} canEdit={actor==='admin'}
+          <TeachingLibrary training={training} policies={responsePolicies} workboards={workboards}
             target={workspaceTarget} responseSelection={responseSelection} activeView={workspaceView}
             draftName={currentDraftName} boardDraftName={boardDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}
             onRename={renameTeaching} onRemoveDraft={removeDraft}/>
@@ -825,8 +823,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
             active={!agentSettingsOpen && workspaceView==='behavior'}
             record={workspaceRecord} proposal={workspaceProposal} liveState={runtimeState}
             workspaceRequest={workspaceRequest} onDirtyChange={setWorkspaceDirty}
-            controlContext={{offline,stale:stateHealth!=='live',actor}}
-            runFacts={behaviorFacts} controlReceipt={controlReceipt} canEdit={actor==='admin'} busy={controlBusy}
+            controlContext={{offline,stale:stateHealth!=='live'}}
+            runFacts={behaviorFacts} controlReceipt={controlReceipt} canEdit busy={controlBusy}
             onSave={saveBehavior} onExecute={executeBehavior} onControl={dispatchTransition}
             baseControlEdits={baseControlEdits} baseControlsReady={baseControlsReady}
             onSaveBaseControl={saveBaseControl} onRemoveBaseControl={removeBaseControl}
@@ -843,10 +841,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
           {responseSelection && workspaceView==='response' && <div className="device-workspace-panel" aria-label="状态机编辑">
             <WorkboardWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
               active={!agentSettingsOpen && workspaceView==='response'}
-              policies={responsePolicies} workboards={workboards} selection={responseSelection} canEdit={actor==='admin'} onDirtyChange={setResponseDirty}
+              policies={responsePolicies} workboards={workboards} selection={responseSelection} onDirtyChange={setResponseDirty}
               onNameChange={setBoardDraftName}
               liveState={runtimeState} runFacts={behaviorFacts} executionBusy={controlBusy}
-              controlContext={{offline,stale:stateHealth!=='live',actor}}
+              controlContext={{offline,stale:stateHealth!=='live'}}
               onSaveBehavior={training.saveDraft} onExecuteBehavior={executeBehavior}
               onBehaviorSelection={updateTrainingSelection}
               onBehaviorDraftChange={draft=>{if(workspaceView==='response')behaviorDraftRef.current=draft;}}
@@ -891,7 +889,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, actor, sessionId, ac
       </div>
       {agentEditable && agentVisited && <DeviceAgentSettingsDialog key={`${unitId}:${sessionId}`}
         open={agentSettingsOpen} onClose={closeAgentSettings} agentId={unitId} device={card} sessionId={sessionId}
-        canEdit={actor==='admin'} onDirtyChange={setAgentDirty} onBusyChange={setAgentBusy}/>}
+        onDirtyChange={setAgentDirty} onBusyChange={setAgentBusy}/>}
       {pendingResponseExit && <ConfirmationDialog title="放弃未保存的修改？"
         danger confirmLabel="放弃"
         onCancel={()=>setPendingResponseExit(false)} onConfirm={onBack}/>}
@@ -903,7 +901,7 @@ window.FsmDevicePage = FsmDevicePage;
 /* Desktop Go2 media share the chat column; mobile keeps the tabbed overview.
  * Render each widget once so changing layouts cannot create duplicate viewers. */
 function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connected,
-  offline,stale,actor,busy,isGo2,report,onTransition,execution}) {
+  offline,stale,busy,isGo2,report,onTransition,execution}) {
   const [desktop,setDesktop]=React.useState(()=>window.matchMedia('(min-width: 1024px)').matches);
   React.useEffect(()=>{
     const viewport=window.matchMedia('(min-width: 1024px)');
@@ -923,7 +921,7 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
   const renderWidget=(widget,ready=connected)=>window.fsmWidget?.(unitId,
     liveState[widget.state_field || primary?.state_field] || current,[{...widget,
       _disabled:offline || stale || busy || !!(sm?.freshness_field && liveState[sm.freshness_field]===false)}],
-    report,actor,liveState,widget.state_field || primary?.state_field,sm?.connection_field || '',ready);
+    report,liveState,widget.state_field || primary?.state_field,sm?.connection_field || '',ready);
   const postureFresh=!offline && !stale && (!sm?.freshness_field || liveState[sm.freshness_field]!==false);
   const posture=postureFresh && primary && liveState[primary.state_field]!=null
     ? stateRegionLabel(primary,liveState) : '待确认';
@@ -973,8 +971,8 @@ function DeviceOverview({unitId,card,sm,widgets=[],current,liveState={},connecte
 }
 
 /* Non-autonomy Card modes remain explicit controls, separate from agent preferences. */
-function DeviceModeControls({modes,values,onChange,disabled,canEdit}) {
-  if(!modes.length || !canEdit)return null;
+function DeviceModeControls({modes,values,onChange,disabled}) {
+  if(!modes.length)return null;
   return <div className="device-header__modes">
     {modes.map(axis=><label key={axis.id}>
       <span>{axis.label || axis.id}</span>

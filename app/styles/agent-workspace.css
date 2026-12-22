@@ -130,9 +130,6 @@
 .agent-place-entry small { color: var(--color-text-dim); font-size: var(--text-caption); }
 .agent-place-form { margin-block: var(--space-5); }
 .agent-place-form > div { display: flex; gap: var(--space-2); }
-.agent-workspace--restricted { display: block; padding: var(--space-6); }
-.agent-workspace--restricted h2 { font-size: var(--text-section); font-weight: var(--weight-title); }
-.agent-workspace--restricted p { color: var(--color-text-muted); }
 @media (max-width: 1023px) {
   .agent-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .agent-workspace__nav { flex-direction: row; overflow-x: auto; padding: var(--space-2) var(--space-3); border-right: 0; border-bottom: 1px solid var(--color-border); }

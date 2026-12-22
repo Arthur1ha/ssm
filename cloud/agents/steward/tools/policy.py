@@ -1,7 +1,6 @@
 """Skill persistence and transport timeouts for the active coordinator loop."""
 
 _PERSISTENT_SKILL_MARKERS = (
-    "define_rule", "create_rule", "update_rule", "delete_rule",
     "save_location", "tag_location", "delete_location", "set_home",
     "personality", "soul", "training", "train_", "tune_",
     "write_memory", "save_memory", "add_episode", "daily_summary",

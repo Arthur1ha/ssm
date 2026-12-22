@@ -591,7 +591,7 @@ async def propose_training(arguments, context, api_call):
 async def internal_api_call(path, payload, context, *, method='POST'):
     """The caller owns context; model arguments cannot supply source or authority."""
     context = asdict(context) if is_dataclass(context) else context
-    if (context.get('actor') not in {'admin', 'visitor'} or
+    if (context.get('actor') not in {'admin', 'agent'} or
         context.get('origin_kind', 'user_delegated') != 'user_delegated' or
         not context.get('expires_at') or context['expires_at'] <= time.time()):
         raise ValueError('authenticated_user_context_required')
@@ -633,7 +633,7 @@ async def prepare_training_application(
     trusted = context
     context = asdict(context) if is_dataclass(context) else context
     if context.get('origin_kind') == 'agent_autonomous':
-        if (not isinstance(trusted, ExecutionContext) or trusted.actor not in {'agent', 'visitor'}
+        if (not isinstance(trusted, ExecutionContext) or trusted.actor != 'agent'
                 or trusted.persist is not False or trusted.space_id != 'main'
                 or not trusted.session_id or (trusted.expires_at and trusted.expires_at <= time.time())):
             raise ValueError('trusted_autonomous_context_required')

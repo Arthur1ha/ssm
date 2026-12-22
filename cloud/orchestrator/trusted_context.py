@@ -13,7 +13,6 @@ from cloud.mqtt_signing import (
 
 
 MAIN_SPACE_ID = "main"
-VALID_ACTORS = frozenset(("admin", "visitor"))
 MAX_CLOCK_SKEW_S = 60
 PEER_COORDINATOR_ID = "cloud_orchestrator"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -60,13 +59,11 @@ def parse_trusted_intent(
         raise TrustedContextError("topic/context session mismatch")
 
     actor = context.get("actor")
-    if actor not in VALID_ACTORS:
+    if actor != "admin":
         raise TrustedContextError("invalid actor")
     persist = context.get("persist")
     if not isinstance(persist, bool):
         raise TrustedContextError("persist must be boolean")
-    if actor == "visitor" and persist:
-        raise TrustedContextError("visitor context cannot persist")
     if context.get("space_id") != MAIN_SPACE_ID:
         raise TrustedContextError("invalid space_id")
 
@@ -160,7 +157,7 @@ def parse_trusted_session_end(
         session_id, str(topic_session_id)
     ):
         raise TrustedContextError("topic/context session mismatch")
-    if context.get("actor") not in VALID_ACTORS:
+    if context.get("actor") != "admin":
         raise TrustedContextError("invalid actor")
     if context.get("space_id") != MAIN_SPACE_ID:
         raise TrustedContextError("invalid space_id")
@@ -209,7 +206,7 @@ def parse_trusted_peer_request(
     actor = unsigned.get("actor")
     origin_session_id = unsigned.get("origin_session_id")
     if origin_kind == "user_delegated":
-        if actor not in VALID_ACTORS or not isinstance(origin_session_id, str) or not origin_session_id or len(origin_session_id) > 128:
+        if actor != "admin" or not isinstance(origin_session_id, str) or not origin_session_id or len(origin_session_id) > 128:
             raise TrustedContextError("invalid delegated context")
     elif origin_kind == "agent_autonomous":
         if actor != "agent" or origin_session_id is not None:

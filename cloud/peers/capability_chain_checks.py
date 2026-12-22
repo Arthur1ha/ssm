@@ -45,7 +45,7 @@ def test_steward_search_preserves_child_budget(monkeypatch, skill_id, params):
         return {'result': 'blocked', 'reason': 'simulated'}
     monkeypatch.setattr(steward.transport, 'do_http_dispatch', dispatch)
     now = time.time()
-    context = {'session_id': 'user', 'actor': 'visitor', 'persist': False,
+    context = {'session_id': 'user', 'actor': 'admin', 'persist': False,
                'origin_kind': 'user_delegated', 'expires_at': now + 600}
     result = steward._invoke_skill(context, {'unit_id': 'go2', 'skill_id': skill_id,
         'params': params}, 'search-child', now + 300)
@@ -80,7 +80,7 @@ async def test_public_entry_resolves_conversation_and_fixed_tools(
         current.status = "ok"
 
     monkeypatch.setattr(graph, "run_role_graph", run)
-    context = ExecutionContext("public-entry", "visitor", False, expires_at=int(time.time()) + 60)
+    context = ExecutionContext("public-entry", "admin", False, expires_at=int(time.time()) + 60)
     result = await graph.run_go2_loop(context.session_id, "公开请求", context=context,
                                       skill_id=skill_id, params=params, publish_reply=False)
     assert result["result"] == "ok"
@@ -101,7 +101,7 @@ async def test_invalid_public_requests_never_register_or_dispatch(monkeypatch, s
             pytest.fail("invalid public request registered a run")
 
     result = await graph._run_go2_loop_locked(
-        "public-invalid", "request", context=ExecutionContext("public-invalid", "visitor", False),
+        "public-invalid", "request", context=ExecutionContext("public-invalid", "admin", False),
         view=UnusedView(), skill_id=skill_id, params=params, run_id=None, deadline=None,
         on_step=None, resume=False, trace_id=None, parent_run_id=None,
         allowed_tools=None, tool_guard=None, task_context=None, publish_reply=False, selection=None)
@@ -152,9 +152,9 @@ def test_peer_lamp_reuses_physical_boundary_and_durable_receipt(monkeypatch, tmp
 
     monkeypatch.setattr(gateway, "_mqtt", SimpleNamespace(publish=publish))
     monkeypatch.setattr(gateway, "_esp32_state", state)
-    context = ExecutionContext("peer-session", "visitor", False, expires_at=int(time.time()) + 60)
+    context = ExecutionContext("peer-session", "admin", False, expires_at=int(time.time()) + 60)
     args = ("peer-blink", "esp32_desk_led", "BLINK", {"count": 2}, context,
-            "visitor", "user_delegated", 1)
+            "admin", "user_delegated", 1)
     first = gateway._dispatch_lamp(*args)
     second = gateway._dispatch_lamp(*args)
     assert first["result"] == second["result"] == "ok"
@@ -203,7 +203,7 @@ async def test_steward_respects_final_after_accepted_blink(monkeypatch, tmp_path
     monkeypatch.setattr(steward.transport, "do_publish_task", publish)
     monkeypatch.setattr(steward.transport, "do_http_dispatch", http)
     monkeypatch.setattr(steward, "_wait_mqtt_result", receipt)
-    context = {"session_id": "sequence-session", "actor": "visitor", "persist": False,
+    context = {"session_id": "sequence-session", "actor": "admin", "persist": False,
                "space_id": "main", "origin_kind": "user_delegated", "expires_at": time.time() + 60}
     choices = [
         {"unit_id": "esp32_desk_led", "skill_id": "blink_light", "params": {"count": 2}, "final": final},
@@ -270,7 +270,7 @@ async def test_page_lamp_retry_and_rejection_do_not_cancel_new_activity(monkeypa
     monkeypatch.setattr(gateway, "cancel_pending", lambda **_kwargs: None)
     monkeypatch.setattr(intents, "_dispatch_mqtt_task", dispatch)
     monkeypatch.setattr(intents, "run_in_threadpool", in_worker)
-    session = {"session_id": "page", "actor": "visitor", "expires_at": time.time() + 60}
+    session = {"session_id": "page", "actor": "admin", "expires_at": time.time() + 60}
     request = intents.CommandRequest(action="BLINK", params={"count": 2}, request_id="click-one")
     first = await intents.create_command("esp32_desk_led", request, Response(), session)
     second = await intents.create_command("esp32_desk_led", request, Response(), session)
@@ -302,7 +302,7 @@ async def test_page_go2_forwards_correlation_without_early_takeover(monkeypatch,
                                      request_id="button-one", trace_id="tr_" + "a" * 32,
                                      deadline=time.time() + 30)
     result = await intents.create_command("go2", request, Response(), {
-        "session_id": "page", "actor": "visitor", "expires_at": time.time() + 60})
+        "session_id": "page", "actor": "admin", "expires_at": time.time() + 60})
     assert result["result"]["command_request_id"] == "button-one"
     assert forwarded == [("/api/go2/commands", "POST", {
         "cmd": "Hello", "params": {}, "request_id": "button-one",

@@ -216,7 +216,7 @@ async def test_steward_activity_message_reaches_go2_graph_without_joining_as_dev
     from cloud.space.execution import ExecutionContext
     h = dialogue_bus
     drive = free_explore.Drive()
-    drive._context = ExecutionContext("act_dialogue", "visitor", False,
+    drive._context = ExecutionContext("act_dialogue", "agent", False,
                                       origin_kind="agent_autonomous", expires_at=int(time.time()+60))
     drive._advance_task = AsyncMock()
     message = {"message_id": "steward_message", "sender": "cloud_orchestrator", "target": DOG,
@@ -250,7 +250,7 @@ async def test_deferred_invitation_uses_existing_social_graph_after_turn_release
     original = h.start()
     drive = free_explore.Drive()
     drive.owner_session_id = "act_dialogue"
-    drive._context = ExecutionContext("act_dialogue", "visitor", False,
+    drive._context = ExecutionContext("act_dialogue", "agent", False,
         origin_kind="agent_autonomous", expires_at=int(time.time()+60))
     drive._advance_task = AsyncMock()
     monkeypatch.setattr(free_explore, "go2", SimpleNamespace(is_connected=True))

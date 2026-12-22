@@ -17,8 +17,8 @@ from cloud.space.execution import ExecutionContext
 
 
 NEW_COMMANDS = ("Sit", "RiseSit", "Content", "FingerHeart", "FrontPounce", "FrontJump")
-VISITOR = ExecutionContext("action-check-a", "visitor", False)
-OTHER_VISITOR = ExecutionContext("action-check-b", "visitor", False)
+AGENT = ExecutionContext("action-check-a", "agent", False)
+OTHER_AGENT = ExecutionContext("action-check-b", "agent", False)
 
 
 @pytest.fixture
@@ -61,24 +61,24 @@ async def test_new_actions_use_tool_boundary_and_preserve_confirmation(robot, co
     from cloud.go2.tools.executor import execute_tool
 
     robot.runtime.body(ACTIONS[command].source_states[0], confirmation="observed")
-    result = await execute_tool("go2_sport", {"cmd": command}, context=VISITOR)
+    result = await execute_tool("go2_sport", {"cmd": command}, context=AGENT)
     assert result["result"] == "accepted"
     assert result["action"] == command
     assert result["confirmation_scope"] == "request"
     assert result["request_status_code"] == 0
     assert result["pending_action"]["phase"] == "accepted"
     robot.send_command.assert_awaited_once_with(command)
-    assert control_lease.snapshot().owner_session_id == VISITOR.session_id
+    assert control_lease.snapshot().owner_session_id == AGENT.session_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", NEW_COMMANDS)
-async def test_new_actions_keep_existing_visitor_lease_conflicts(robot, command):
+async def test_new_actions_keep_existing_agent_lease_conflicts(robot, command):
     from cloud.go2.tools.executor import execute_tool
 
     robot.runtime.body(ACTIONS[command].source_states[0], confirmation="observed")
-    control_lease.acquire(OTHER_VISITOR)
-    result = await execute_tool("go2_sport", {"cmd": command}, context=VISITOR)
+    control_lease.acquire(OTHER_AGENT)
+    result = await execute_tool("go2_sport", {"cmd": command}, context=AGENT)
     assert result["result"] == "blocked"
     assert result["error"] == "control_lease_conflict"
     robot.send_command.assert_not_called()
@@ -91,7 +91,7 @@ async def test_illegal_body_transition_is_rejected_before_tool_dispatch(robot, s
     from cloud.go2.tools.executor import execute_tool
 
     robot.runtime.body(state, confirmation="unknown" if state is None else "observed")
-    result = await execute_tool("go2_sport", {"cmd": command}, context=VISITOR)
+    result = await execute_tool("go2_sport", {"cmd": command}, context=AGENT)
     assert result["result"] == "blocked"
     robot.send_command.assert_not_called()
 
@@ -100,7 +100,7 @@ async def test_illegal_body_transition_is_rejected_before_tool_dispatch(robot, s
 async def test_catalog_actions_do_not_bypass_tool_parameter_or_role_checks(robot):
     from cloud.go2.tools.executor import execute_tool
 
-    result = await execute_tool("go2_sport", {"cmd": "Sit", "force": True}, context=VISITOR)
+    result = await execute_tool("go2_sport", {"cmd": "Sit", "force": True}, context=AGENT)
     assert result["error"] == "invalid_params"
     result = await execute_tool("go2_sport", {"cmd": "Sit"}, context=ExecutionContext(
         "untrusted-agent", "agent", False))
@@ -115,10 +115,10 @@ async def test_direct_http_command_accepts_only_catalog_params(robot, command):
 
     robot.runtime.body(ACTIONS[command].source_states[0], confirmation="observed")
     with pytest.raises(HTTPException) as error:
-        await go2_command(CommandRequest(cmd=command, params={"force": True}), context=VISITOR)
+        await go2_command(CommandRequest(cmd=command, params={"force": True}), context=AGENT)
     assert error.value.status_code == 400
     robot.send_command.assert_not_called()
-    result = await go2_command(CommandRequest(cmd=command), context=VISITOR)
+    result = await go2_command(CommandRequest(cmd=command), context=AGENT)
     assert result["confirmation_scope"] == "request"
     robot.send_command.assert_awaited_once_with(command, {}, dispatch_only=True)
 
@@ -128,7 +128,7 @@ async def test_library_commands_outside_selected_catalog_are_not_public(robot):
     from cloud.go2.router import CommandRequest, go2_command
 
     with pytest.raises(HTTPException) as error:
-        await go2_command(CommandRequest(cmd="FrontFlip"), context=VISITOR)
+        await go2_command(CommandRequest(cmd="FrontFlip"), context=AGENT)
     assert error.value.status_code == 400
     robot.send_command.assert_not_called()
 
@@ -143,11 +143,11 @@ async def test_internal_balance_stand_uses_command_boundary_without_public_tool(
         'result': 'accepted', 'confirmation': 'sport_rpc',
         'confirmation_scope': 'request', 'request_status_code': 0,
     }
-    result = await go2_command(CommandRequest(cmd='BalanceStand'), context=VISITOR)
+    result = await go2_command(CommandRequest(cmd='BalanceStand'), context=AGENT)
     assert result['result'] == 'accepted'
     assert result['confirmation_scope'] == 'request'
     robot.send_command.assert_awaited_once_with('BalanceStand')
-    assert control_lease.snapshot().owner_session_id == VISITOR.session_id
+    assert control_lease.snapshot().owner_session_id == AGENT.session_id
     assert 'BalanceStand' not in sport_tool_schema()['properties']['cmd']['enum']
     assert 'BalanceStand' not in fsm_transitions()['standing']
 
@@ -162,9 +162,9 @@ async def test_internal_balance_stand_keeps_motion_preconditions(robot, conditio
     elif condition == 'pending':
         robot.pending_action = {'command': 'Sit', 'phase': 'accepted'}
     elif condition == 'lease':
-        control_lease.acquire(OTHER_VISITOR)
+        control_lease.acquire(OTHER_AGENT)
     with pytest.raises(HTTPException):
-        await go2_command(CommandRequest(cmd='BalanceStand'), context=VISITOR)
+        await go2_command(CommandRequest(cmd='BalanceStand'), context=AGENT)
     robot.send_command.assert_not_called()
 
 
@@ -176,11 +176,11 @@ async def test_ordinary_stop_cannot_claim_interruption_of_new_actions(robot, com
 
     robot.runtime.body(None, confirmation="unknown")
     robot.pending_action = {"command": command, "phase": "accepted"}
-    result = await execute_tool("go2_sport", {"cmd": "StopMove"}, context=VISITOR)
+    result = await execute_tool("go2_sport", {"cmd": "StopMove"}, context=AGENT)
     assert result["result"] == "blocked"
     assert "action_interrupt_not_confirmed" in result["message"]
     with pytest.raises(HTTPException) as error:
-        await go2_command(CommandRequest(cmd="StopMove"), context=VISITOR)
+        await go2_command(CommandRequest(cmd="StopMove"), context=AGENT)
     assert error.value.status_code == 400
     robot.send_command.assert_not_called()
 
@@ -196,7 +196,7 @@ async def test_joystick_zero_keeps_stop_wire_params_empty(robot, monkeypatch, tm
     robot.runtime.body("moving", confirmation="observed")
     robot.manual_velocity = MagicMock(return_value={"result": "accepted"})
     monkeypatch.setenv('SSM_USER_GOALS_DIR', str(tmp_path / 'goals'))
-    context = replace(VISITOR, goal_revision=get_goal_registry().advance(VISITOR.session_id),
+    context = replace(AGENT, goal_revision=get_goal_registry().advance(AGENT.session_id),
                        expires_at=int(time.time())+60)
     controller = router.VelocityController(context.goal_revision, context.expires_at, True,
                                           sequence=1, prepared=True)
@@ -214,7 +214,7 @@ async def test_joystick_zero_keeps_stop_wire_params_empty(robot, monkeypatch, tm
 async def test_gateway_forwards_new_command_with_original_identity(monkeypatch, command):
     from cloud.api import intents
 
-    session = {"actor": "visitor", "session_id": "trusted-action-session"}
+    session = {"actor": "admin", "session_id": "trusted-action-session"}
     dispatch = AsyncMock(return_value={"result": "accepted", "confirmation_scope": "request"})
     monkeypatch.setattr(intents, "_internal_request", dispatch)
     monkeypatch.setattr(intents, 'begin_user_goal', AsyncMock(return_value=session))

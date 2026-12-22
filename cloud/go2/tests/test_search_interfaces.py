@@ -52,7 +52,7 @@ async def test_navigation_command_keeps_target_kind_deadline_and_readonly_sessio
     monkeypatch.setattr(go2, 'state_snapshot', lambda: {'localization_session_id': 'current-map'})
     expires = time.time() + 80
     result = await intents._dispatch_go2('NAVIGATE', params,
-                                        {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': expires})
+                                        {'session_id': 'user', 'actor': "admin", 'expires_at': expires})
     assert result['result'] == 'executing'
     assert calls[0][0] == '/api/go2/chat'
     assert calls[0][2]['skill_id'] == 'go2_navigate'
@@ -62,7 +62,7 @@ async def test_navigation_command_keeps_target_kind_deadline_and_readonly_sessio
     assert calls[0][2]['deadline'] == expires
     earlier = time.time() + 20
     await intents._dispatch_go2('NAVIGATE', params,
-                               {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': expires},
+                               {'session_id': 'user', 'actor': "admin", 'expires_at': expires},
                                deadline=earlier)
     assert calls[-1][2]['deadline'] == earlier
 
@@ -81,7 +81,7 @@ async def test_retired_actions_and_browser_localization_token_are_rejected_befor
     monkeypatch.setattr(intents, '_internal_request', unexpected)
     with pytest.raises(HTTPException):
         await intents._dispatch_go2(action, params,
-            {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': time.time() + 60})
+            {'session_id': 'user', 'actor': "admin", 'expires_at': time.time() + 60})
 
 
 @pytest.mark.asyncio
@@ -96,7 +96,7 @@ async def test_coordinate_request_rejects_map_changed_after_browser_check(monkey
     with pytest.raises(HTTPException) as error:
         await intents._dispatch_go2('NAVIGATE', {'target_type': 'coordinate', 'x': 1., 'y': 2.,
             'expected_localization_session_id': 'old-map'},
-            {'session_id': 'visitor', 'actor': 'visitor', 'expires_at': time.time() + 60})
+            {'session_id': 'user', 'actor': "admin", 'expires_at': time.time() + 60})
     assert error.value.status_code == 409 and error.value.detail == 'localization_session_changed'
 
 
@@ -157,7 +157,7 @@ async def test_task_stop_without_lease_still_requires_device_feedback(monkeypatc
     async def stop(**_):
         return {'result': 'accepted', 'reason': 'stop_unconfirmed'}
     monkeypatch.setattr(navigator, 'stop_and_confirm', stop)
-    result = await router._stop_task_motion(ExecutionContext('visitor', 'visitor', False))
+    result = await router._stop_task_motion(ExecutionContext('user', 'admin', True))
     assert result['result'] == 'accepted'
 
 

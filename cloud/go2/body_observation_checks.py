@@ -165,7 +165,7 @@ def test_sustained_stationary_feedback_can_reveal_stalled_active_move(observed):
 async def test_motion_and_stable_target_complete_action_and_deferred_life(observed):
     robot, feed, _ = observed
     feed(count=7)
-    token = robot.runtime.begin_life('play', 'visitor', 'body-test')
+    token = robot.runtime.begin_life('play', 'agent', 'body-test')
     task = asyncio.create_task(robot.send_command('Hello'))
     for _ in range(6):
         await asyncio.sleep(0)

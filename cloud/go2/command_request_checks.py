@@ -13,7 +13,7 @@ from cloud.go2.control import ControlLease
 from cloud.space.execution import ExecutionContext
 from cloud.go2.tasks import command_identity, read_command_result
 
-USER = ExecutionContext('commands-user', 'visitor', False)
+USER = ExecutionContext('commands-user', 'agent', False)
 
 
 @pytest.fixture
@@ -103,8 +103,8 @@ async def test_query_is_scoped_to_trusted_origin_and_session(device):
     from cloud.go2.tools.executor import execute_command_request
     from cloud.go2.router import go2_command_result
     await execute_command_request('Hello', {}, context=USER, request_id='private')
-    for outsider in (ExecutionContext('other', 'visitor', False),
-                     ExecutionContext(USER.session_id, 'visitor', False, origin_kind='agent_autonomous')):
+    for outsider in (ExecutionContext('other', 'agent', False),
+                     ExecutionContext(USER.session_id, 'agent', False, origin_kind='agent_autonomous')):
         assert read_command_result(outsider, 'private') is None
         with pytest.raises(HTTPException) as exc:
             await go2_command_result('private', context=outsider)
@@ -134,7 +134,7 @@ async def test_manual_button_uses_send_receipt_while_tool_retains_observation_gu
 async def test_ordinary_stop_has_same_session_ownership_for_page_and_tool(device):
     from cloud.go2.tools.executor import execute_tool, execute_command_request
     robot, lease = device
-    lease.acquire(ExecutionContext('someone-else', 'visitor', False))
+    lease.acquire(ExecutionContext('someone-else', 'agent', False))
     page = await execute_command_request('StopMove', {}, context=USER)
     tool = await execute_tool('go2_sport', {'cmd': 'StopMove'}, context=USER)
     assert page['error'] == tool['error'] == 'control_lease_conflict'
@@ -145,7 +145,7 @@ async def test_ordinary_stop_has_same_session_ownership_for_page_and_tool(device
 async def test_expired_or_invalid_context_never_dispatches(device):
     from cloud.go2.tools.executor import execute_action
     robot, _ = device
-    for context in (ExecutionContext('expired', 'visitor', False, expires_at=1),
+    for context in (ExecutionContext('expired', 'agent', False, expires_at=1),
                     ExecutionContext('untrusted', 'agent', False)):
         with pytest.raises(ValueError):
             await execute_action('Hello', context=context)
@@ -203,7 +203,7 @@ async def test_invalid_or_duplicate_requests_do_not_repeat_global_intervention(d
     robot, _ = device
     intervention = AsyncMock()
     monkeypatch.setattr(activity, 'user_intervention', intervention)
-    user = ExecutionContext('trusted-user', 'visitor', False, expires_at=int(time.time()) + 60)
+    user = ExecutionContext('trusted-user', 'agent', False, expires_at=int(time.time()) + 60)
     rejected = await execute_command_request('Hello', {'force': True}, context=user, request_id='invalid')
     assert rejected['result'] == 'blocked'
     intervention.assert_not_awaited()
@@ -221,7 +221,7 @@ async def test_activity_shutdown_requires_fresh_second_preflight(device, monkeyp
     async def stop_changed_posture():
         robot.runtime.body(None, confirmation='unknown')
     monkeypatch.setattr(activity, 'user_intervention', stop_changed_posture)
-    user = ExecutionContext('trusted-user', 'visitor', False, expires_at=int(time.time()) + 60)
+    user = ExecutionContext('trusted-user', 'agent', False, expires_at=int(time.time()) + 60)
     result = await execute_command_request('Hello', {}, context=user)
     assert result['result'] == 'blocked'
     robot.send_command.assert_not_awaited()
@@ -356,7 +356,7 @@ async def test_http_chat_retry_status_resume_and_stream_do_not_intervene(device,
     from cloud.agents.go2 import graph
     from cloud.api import activity
     robot, _ = device
-    user = ExecutionContext('http-chat-user', 'visitor', False, expires_at=int(time.time()) + 60)
+    user = ExecutionContext('http-chat-user', 'agent', False, expires_at=int(time.time()) + 60)
     intervention = AsyncMock()
     pending_cancel = MagicMock()
     run = AsyncMock(return_value={'result': 'ok', 'response': 'read only response'})
@@ -396,7 +396,7 @@ async def test_http_heartbeat_is_non_intervening_but_new_motion_uses_boundary(de
     from cloud.go2 import router
     from cloud.api import activity
     robot, lease = device
-    user = ExecutionContext('http-motion-user', 'visitor', False, expires_at=int(time.time()) + 60)
+    user = ExecutionContext('http-motion-user', 'agent', False, expires_at=int(time.time()) + 60)
     intervention = AsyncMock()
     monkeypatch.setattr(activity, 'user_intervention', intervention)
     app = FastAPI()
@@ -430,7 +430,7 @@ async def test_http_velocity_packets_never_wait_for_global_activity_teardown(dev
     from cloud.space.user_goals import get_goal_registry
     robot, lease = device
     monkeypatch.setenv('SSM_USER_GOALS_DIR', str(tmp_path / 'goals'))
-    user = ExecutionContext('joystick-user', 'visitor', False, expires_at=int(time.time()) + 60,
+    user = ExecutionContext('joystick-user', 'agent', False, expires_at=int(time.time()) + 60,
                              goal_revision=get_goal_registry().advance('joystick-user'))
     never = asyncio.Event()
     intervention = AsyncMock(side_effect=never.wait)

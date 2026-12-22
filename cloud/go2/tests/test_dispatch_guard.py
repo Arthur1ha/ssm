@@ -16,7 +16,7 @@ from cloud.space.user_goals import get_goal_registry
 @pytest.fixture
 def trusted(monkeypatch, tmp_path):
     monkeypatch.setenv('SSM_USER_GOALS_DIR', str(tmp_path / 'goals'))
-    return ExecutionContext('semantic-test', 'visitor', False, origin_kind='agent_autonomous',
+    return ExecutionContext('semantic-test', 'agent', False, origin_kind='agent_autonomous',
                             goal_revision=1, expires_at=int(time.time() + 60),
                             training_graph_run_id='semantic-run')
 

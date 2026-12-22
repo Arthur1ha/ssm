@@ -49,28 +49,25 @@ def _cookie_secure() -> bool:
     return os.getenv("SSM_COOKIE_SECURE", "true").strip().lower() not in {"0", "false", "no"}
 
 
-def _ttl(actor: str) -> int:
-    key = "ADMIN_SESSION_TTL_S" if actor == "admin" else "VISITOR_SESSION_TTL_S"
-    default = 28800 if actor == "admin" else 7200
+def _ttl() -> int:
+    key = "ADMIN_SESSION_TTL_S"
+    default = 28800
     try:
         return max(60, int(os.getenv(key, str(default))))
     except ValueError:
         return default
 
 
-def new_session(actor: str, invite_version: int | None = None) -> dict[str, Any]:
+def new_session() -> dict[str, Any]:
     now = int(time.time())
-    session = {
+    return {
         "session_id": "ses_" + secrets.token_urlsafe(18),
-        "actor": actor,
+        "actor": "admin",
         "space_id": DEFAULT_SPACE_ID,
         "issued_at": now,
-        "expires_at": now + _ttl(actor),
+        "expires_at": now + _ttl(),
         "csrf": secrets.token_urlsafe(24),
     }
-    if actor == "visitor":
-        session["invite_version"] = int(invite_version or 0)
-    return session
 
 
 def encode_session(session: dict[str, Any]) -> str:
@@ -94,29 +91,16 @@ def decode_session(value: str) -> dict[str, Any]:
     required = {"session_id", "actor", "space_id", "issued_at", "expires_at", "csrf"}
     if not isinstance(session, dict) or not required.issubset(session):
         raise HTTPException(status_code=401, detail="invalid session")
-    if session["actor"] not in {"admin", "visitor"} or session["space_id"] != DEFAULT_SPACE_ID:
+    if session["actor"] != "admin" or session["space_id"] != DEFAULT_SPACE_ID:
         raise HTTPException(status_code=401, detail="invalid session")
     if int(session["expires_at"]) <= int(time.time()):
         raise HTTPException(status_code=401, detail="session expired")
-    if session["actor"] == "visitor":
-        invite = get_space_registry().get_space()["invite"]
-        if (
-            not invite["enabled"]
-            or int(session.get("invite_version", -1)) != int(invite["version"])
-        ):
-            raise HTTPException(status_code=401, detail="visitor invitation is no longer valid")
     return session
 
 
 def session_is_active(session: dict[str, Any]) -> bool:
     if int(session.get("expires_at", 0)) <= int(time.time()):
         return False
-    if session.get("actor") == "visitor":
-        invite = get_space_registry().get_space()["invite"]
-        return bool(
-            invite["enabled"]
-            and int(session.get("invite_version", -1)) == int(invite["version"])
-        )
     return session.get("actor") == "admin"
 
 
@@ -180,30 +164,8 @@ async def require_csrf(
     return session
 
 
-async def require_admin(
-    session: dict[str, Any] = Depends(require_session),
-) -> dict[str, Any]:
-    if session["actor"] != "admin":
-        from cloud.api.policy import audit_event
-
-        audit_event("permission_rejected", session, required_actor="admin")
-        raise HTTPException(status_code=403, detail="administrator permission required")
-    return session
-
-
-async def require_admin_csrf(
-    session: dict[str, Any] = Depends(require_csrf),
-) -> dict[str, Any]:
-    if session["actor"] != "admin":
-        from cloud.api.policy import audit_event
-
-        audit_event("permission_rejected", session, required_actor="admin")
-        raise HTTPException(status_code=403, detail="administrator permission required")
-    return session
-
-
 def check_rate_limit(request: Request, bucket: str) -> None:
-    """Small in-process limiter for credential/token exchange endpoints."""
+    """Small in-process limiter for session creation."""
     try:
         limit = max(1, int(os.getenv("SSM_AUTH_RATE_LIMIT_PER_MIN", "10")))
     except ValueError:

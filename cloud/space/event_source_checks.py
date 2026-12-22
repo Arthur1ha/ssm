@@ -235,7 +235,7 @@ def test_life_state_uses_only_the_exact_commit_cause_and_changed_fields():
     before = {**runtime.snapshot(), 'ts': 100}
     cause = {'id': 'device.state_changed', 'event_id': 'lamp-event', 'ts': 100,
              'deadline': 105, 'source_unit_id': 'lamp', 'values': {'state_field': 'ism', 'value': 'ON'}}
-    with use_context(ExecutionContext('automatic', 'visitor', False, origin_kind='agent_autonomous', goal_revision=7)):
+    with use_context(ExecutionContext('automatic', 'agent', False, origin_kind='agent_autonomous', goal_revision=7)):
         with training_event_scope(cause, unit_id='go2', action='LIFE', params={'action': 'wake'}):
             runtime.commit('wake', life_state='idle')
     after = {**runtime.snapshot(), 'ts': 100}
@@ -285,7 +285,7 @@ def test_direct_life_action_seeds_its_exact_effect():
     runtime = Go2State()
     runtime.commit('baseline', life_state='rest')
     before = {**runtime.snapshot(), 'ts': 100}
-    with use_context(ExecutionContext('user', 'visitor', False, goal_revision=7)):
+    with use_context(ExecutionContext('user', 'admin', False, goal_revision=7)):
         runtime.commit('wake', life_state='idle')
     after = {**runtime.snapshot(), 'ts': 100}
     source = {'unit_id': 'go2', 'skills': [], 'state_machine': {'regions': [

@@ -52,7 +52,7 @@ async def test_already_near_receipt_cannot_be_rewritten_as_physical_push(entry, 
                 'motion_performed': False, 'movement': None, 'message': message}
 
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
-    context = ExecutionContext('already-near', 'visitor', False, expires_at=time.time() + 60)
+    context = ExecutionContext('already-near', 'admin', False, expires_at=time.time() + 60)
     result = await go2_graph.run_go2_loop('already-near', '把前面的盒子推到蓝色点位上',
                                         context=context, run_id='already-near')
     assert result['response'] == message
@@ -331,7 +331,7 @@ async def test_goal_replaced_during_closing_cannot_publish_old_reply(entry, monk
     async def execute(*_a, **_k):
         return {'result': 'ok', 'connected': False}
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
-    context = ExecutionContext('late-session', 'visitor', False, goal_revision=revision,
+    context = ExecutionContext('late-session', 'admin', False, goal_revision=revision,
                                expires_at=time.time() + 60)
     result = await go2_graph.run_go2_loop(context.session_id, '查询连接', context=context,
         skill_id='go2_status', params={}, run_id='old-goal')
@@ -349,7 +349,7 @@ async def test_final_reply_is_bound_to_its_user_goal(entry, monkeypatch):
     async def execute(*_a, **_k):
         return {'result': 'ok', 'connected': False}
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
-    context = ExecutionContext('bound-session', 'visitor', False, goal_revision=revision,
+    context = ExecutionContext('bound-session', 'admin', False, goal_revision=revision,
                                expires_at=time.time() + 60)
     await go2_graph.run_go2_loop(context.session_id, '查询连接', context=context,
         skill_id='go2_status', params={}, run_id='current-goal')
@@ -595,7 +595,7 @@ async def test_measured_move_reply_uses_persona_and_keeps_actual_distance(entry,
         return {'result': 'ok', 'distance_m': .98, 'requested_distance_m': 1.,
                 'stop': {'result': 'ok'}, 'message': message}
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
-    context = ExecutionContext('move-reply', 'visitor', False, expires_at=time.time()+60)
+    context = ExecutionContext('move-reply', 'admin', False, expires_at=time.time()+60)
     result = await go2_graph.run_go2_loop('move-reply', '前进1m', context=context, run_id='move-reply')
     assert result['response'] == '汪，往前走了约0.98米，已经停稳啦！'
     assert result['result'] == 'ok'
@@ -621,7 +621,7 @@ async def test_partial_movement_keeps_authoritative_receipt(entry, monkeypatch, 
         return {'result': 'blocked', 'reason': 'motion_not_observed', 'distance_m': 1.761,
                 'requested_distance_m': 2., 'stop': {'result': 'ok'}, 'message': message}
     monkeypatch.setattr(go2_graph, 'execute_tool', execute)
-    context = ExecutionContext('partial-reply', 'visitor', False, expires_at=time.time()+60)
+    context = ExecutionContext('partial-reply', 'admin', False, expires_at=time.time()+60)
     result = await go2_graph.run_go2_loop('partial-reply', '前进两米', context=context, run_id='partial-reply')
     assert result['result'] == 'blocked'
     assert result['response'] == message
@@ -631,7 +631,7 @@ async def test_partial_movement_keeps_authoritative_receipt(entry, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_visitor_cannot_dispatch_admin_tool_from_model(entry, monkeypatch):
+async def test_restricted_cannot_dispatch_admin_tool_from_model(entry, monkeypatch):
     model = ScriptedModel([AIMessage(content="", tool_calls=[
         {"name": "go2_list_people", "args": {}, "id": "tool-forged"},
     ])])
@@ -643,15 +643,15 @@ async def test_visitor_cannot_dispatch_admin_tool_from_model(entry, monkeypatch)
         return {"result": "ok"}
 
     monkeypatch.setattr(go2_graph, "execute_tool", execute)
-    context = ExecutionContext("visitor-session", "visitor", False,
+    context = ExecutionContext("restricted-session", "agent", False,
                                expires_at=int(time.time() + 60))
-    result = await go2_graph.run_go2_loop("visitor-session", "列出人员", context=context,
-                                          run_id="go2-test-visitor")
+    result = await go2_graph.run_go2_loop("restricted-session", "列出人员", context=context,
+                                          run_id="go2-test-restricted")
     assert result["result"] == "rejected"
     assert dispatched == []
     dialogues = read_day(date.today().isoformat(), go2_graph.episode_memory.episodes_dir)
     assert not any(row['event_type'] == EventType.DIALOGUE.value for row in dialogues)
-    assert go2_graph.get_store().get("go2-test-visitor", "visitor-session").status == "rejected"
+    assert go2_graph.get_store().get("go2-test-restricted", "restricted-session").status == "rejected"
     names = {tool["function"]["name"] for tool in model.bound_tools}
     assert "go2_list_people" not in names
 
@@ -670,7 +670,7 @@ async def test_game_graph_exposes_only_allowed_tools_and_checks_live_guard(entry
         return {"result": "ok"}
 
     monkeypatch.setattr(go2_graph, "execute_tool", execute)
-    context = ExecutionContext("act_game", "visitor", False, "main",
+    context = ExecutionContext("act_game", "agent", False, "main",
                                "agent_autonomous", int(time.time() + 60))
     result = await go2_graph.run_go2_loop(
         "peer_game", "寻找同色物品", context=context,

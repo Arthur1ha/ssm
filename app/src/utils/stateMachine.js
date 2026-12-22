@@ -28,9 +28,8 @@ function stateActionStopsMotion(region, transition) {
   return !!transition?.action && (region?.transitions || [])
     .some(edge => edge.velocity_control?.stop_action === transition.action);
 }
-function stateActionReason(machine, region, transition, state, { offline, busy, actor, stale } = {}) {
+function stateActionReason(machine, region, transition, state, { offline, busy, stale } = {}) {
   if (offline) return '请先连接设备';
-  if (transition.required_actor && transition.required_actor !== actor) return '需要管理员操作';
   if (transition.safety || stateActionStopsMotion(region, transition)) return '';
   if (stale) return '状态连接正在恢复，等待最新状态';
   if (busy) return '正在等待本次执行结果';

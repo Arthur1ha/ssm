@@ -12,8 +12,8 @@ from cloud.go2.control import ControlLease, LeaseConflict
 from cloud.space.execution import ExecutionContext, require_service_context, use_context
 
 
-VISITOR_A = ExecutionContext("visitor-a", "visitor", False)
-VISITOR_B = ExecutionContext("visitor-b", "visitor", False)
+AGENT_A = ExecutionContext("agent-a", "agent", False)
+AGENT_B = ExecutionContext("agent-b", "agent", False)
 ADMIN = ExecutionContext("admin-a", "admin", True)
 
 
@@ -24,29 +24,29 @@ def _snapshot(root: Path) -> dict[str, str]:
     }
 
 
-def test_internal_token_and_role_make_visitor_non_persistent(monkeypatch):
+def test_internal_token_and_role_make_agent_non_persistent(monkeypatch):
     monkeypatch.setenv("SSM_INTERNAL_SERVICE_TOKEN", "secret")
     context = asyncio.run(require_service_context(
         x_ssm_service_token="secret",
         x_ssm_session_id="ses-v",
-        x_ssm_actor="visitor",
+        x_ssm_actor="agent",
         x_ssm_persist="true",  # forged escalation is ignored
         x_ssm_space_id="main",
     ))
-    assert context == ExecutionContext("ses-v", "visitor", False)
+    assert context == ExecutionContext("ses-v", "agent", False)
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(require_service_context(
             x_ssm_service_token="wrong",
             x_ssm_session_id="ses-v",
-            x_ssm_actor="visitor",
+            x_ssm_actor="agent",
             x_ssm_persist="false",
             x_ssm_space_id="main",
         ))
     assert exc.value.status_code == 401
 
 
-def test_visitor_configuration_write_guards_leave_every_file_unchanged(tmp_path, monkeypatch):
+def test_agent_configuration_write_guards_leave_every_file_unchanged(tmp_path, monkeypatch):
     from cloud.agents.go2.memory import spatial
     from cloud.space.people.memory import KnownPerson, PeopleMemory
     from cloud.agents.go2.memory import daily_summary
@@ -72,14 +72,14 @@ def test_visitor_configuration_write_guards_leave_every_file_unchanged(tmp_path,
     current = profile.get_profile()
 
     before = _snapshot(tmp_path)
-    with use_context(VISITOR_A):
+    with use_context(AGENT_A):
         for operation in (
             lambda: spatial.tag_location("home", {"x": 1, "y": 2, "heading": 0}),
             lambda: spatial.delete_location("home"),
             lambda: profile.update_profile(
-                {"revision": current["revision"], "prompt": "forged"}, VISITOR_A),
+                {"revision": current["revision"], "prompt": "forged"}, AGENT_A),
             lambda: PeopleMemory(people_file).upsert(KnownPerson(
-                "p1", "visitor", "known", "test", "g", 1, 1, 1,
+                "p1", "agent", "known", "test", "g", 1, 1, 1,
             )),
         ):
             with pytest.raises(PermissionError):
@@ -98,7 +98,7 @@ def test_identity_remote_write_is_blocked_before_provider_call(tmp_path):
     provider = MagicMock()
     provider.create_person = AsyncMock()
     people = SpacePeopleService(provider, PeopleMemory(tmp_path / "people.json"))
-    with use_context(VISITOR_A), pytest.raises(PermissionError):
+    with use_context(AGENT_A), pytest.raises(PermissionError):
         asyncio.run(people.create("someone", "friend", b"photo"))
     provider.create_person.assert_not_awaited()
     assert not (tmp_path / "people.json").exists()
@@ -117,7 +117,8 @@ async def test_global_identity_vision_uses_non_persistent_context(tmp_path, monk
     )
     await service._on_identity_vision_frame({"faces": {"count": 1}})
     assert seen == [service._IDENTITY_VISION_CONTEXT]
-    assert seen[0].actor == "visitor"
+    assert seen[0].actor == "agent"
+    assert seen[0].origin_kind == "agent_autonomous"
     assert seen[0].persist is False
 
     memory = EpisodeMemory(episodes_dir=tmp_path / "episodes")
@@ -139,28 +140,28 @@ async def test_global_identity_vision_uses_non_persistent_context(tmp_path, monk
     assert memory.entries()[0]["event_type"] == "IDENTITY_CHANGE"
 
 
-def test_visitor_cannot_read_long_term_assets_through_tools():
+def test_agent_cannot_read_long_term_assets_through_tools():
     from cloud.go2.tools import tools
 
-    with use_context(VISITOR_A):
+    with use_context(AGENT_A):
         with pytest.raises(PermissionError):
             tools.go2_list_people()
 
 
 def test_control_lease_conflict_renewal_expiry_and_admin_preemption():
     lease = ControlLease(ttl_s=10)
-    first = lease.acquire(VISITOR_A, now=100)
-    assert first.owner_session_id == "visitor-a"
-    renewed = lease.heartbeat(VISITOR_A, now=105)
+    first = lease.acquire(AGENT_A, now=100)
+    assert first.owner_session_id == "agent-a"
+    renewed = lease.heartbeat(AGENT_A, now=105)
     assert renewed.expires_at == 115
     with pytest.raises(LeaseConflict):
-        lease.acquire(VISITOR_B, now=106)
+        lease.acquire(AGENT_B, now=106)
     preempted = lease.acquire(ADMIN, now=107)
     assert preempted.owner_session_id == "admin-a"
 
     expiring = ControlLease(ttl_s=2)
-    expiring.acquire(VISITOR_A, now=100)
-    assert expiring.acquire(VISITOR_B, now=103).owner_session_id == "visitor-b"
+    expiring.acquire(AGENT_A, now=100)
+    assert expiring.acquire(AGENT_B, now=103).owner_session_id == "agent-b"
 
 
 
@@ -180,7 +181,7 @@ async def test_browser_session_can_read_but_cannot_bypass_command_gateway(
 
     app = FastAPI()
     app.include_router(router)
-    admin = auth.new_session("admin")
+    admin = auth.new_session()
     cookies = {auth.SESSION_COOKIE: auth.encode_session(admin)}
 
     async with httpx.AsyncClient(
@@ -195,22 +196,16 @@ async def test_browser_session_can_read_but_cannot_bypass_command_gateway(
 
 
 @pytest.mark.asyncio
-async def test_visitor_cannot_read_long_term_go2_assets(monkeypatch, tmp_path):
-    from cloud.api import auth
+async def test_autonomous_agent_cannot_read_long_term_go2_assets(monkeypatch):
     from cloud.go2.router import router
-    from cloud.space import registry as space_registry
 
-    monkeypatch.setenv("SSM_SESSION_SECRET", "s" * 48)
-    store = space_registry.SpaceRegistry(tmp_path / "space.json")
-    monkeypatch.setattr(space_registry, "_registry", store)
-    invite = store.get_invite()
-    visitor = auth.new_session("visitor", invite_version=invite["version"])
-
+    monkeypatch.setenv("SSM_INTERNAL_SERVICE_TOKEN", "i" * 32)
     app = FastAPI()
     app.include_router(router)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver",
-        cookies={auth.SESSION_COOKIE: auth.encode_session(visitor)},
+        headers={"X-SSM-Service-Token": "i" * 32, "X-SSM-Session-Id": "agent-a",
+                 "X-SSM-Actor": "agent", "X-SSM-Origin-Kind": "agent_autonomous"},
     ) as client:
         assert (await client.get("/api/go2/identity")).status_code == 200
         assert (await client.get("/api/go2/memory")).status_code == 403
@@ -266,11 +261,11 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
         router.control_lease.release(owner.owner_session_id)
 
     request_task = asyncio.create_task(
-        router.go2_chat(router.ChatRequest(message="向前走一米"), context=VISITOR_A)
+        router.go2_chat(router.ChatRequest(message="向前走一米"), context=AGENT_A)
     )
     try:
         await asyncio.wait_for(move_started.wait(), timeout=1)
-        cleanup = await router.cleanup_session_resources(VISITOR_A.session_id)
+        cleanup = await router.cleanup_session_resources(AGENT_A.session_id)
         with pytest.raises(asyncio.CancelledError):
             await request_task
 
@@ -285,5 +280,5 @@ async def test_session_cleanup_cancels_relative_chat_move_and_stops_robot(monkey
     finally:
         if not request_task.done():
             request_task.cancel()
-        await router.cleanup_session_resources(VISITOR_A.session_id)
+        await router.cleanup_session_resources(AGENT_A.session_id)
         go2.is_connected = False

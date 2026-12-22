@@ -101,7 +101,7 @@ async def observe_response(policy, candidates, event, device_state):
     now = time.time()
     deadline = event.get('deadline')
     if (context.origin_kind not in {'agent_autonomous', 'user_delegated'}
-            or context.session_id == 'system' or context.actor not in {'admin', 'visitor'}
+            or context.session_id == 'system' or context.actor not in {'admin', 'agent'}
             or context.goal_revision != event.get('goal_revision', 0)
             or not _number(deadline) or deadline <= now):
         return None, [], 'response_observation_context_invalid'

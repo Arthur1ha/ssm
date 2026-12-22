@@ -27,7 +27,7 @@ async def test_native_action_and_life_controls_never_build_or_read_teachings(dev
     monkeypatch.setattr(service, 'catalog_for', forbidden)
     monkeypatch.setattr(store, 'partition_lock', forbidden)
     monkeypatch.setattr(go2_service, '_perform_life_control', AsyncMock(return_value={'result': 'ok'}))
-    context = ExecutionContext('direct-user', 'visitor', False)
+    context = ExecutionContext('direct-user', 'admin', True)
     action = await router.go2_command(router.CommandRequest(cmd='Sit'), context)
     life = await router.go2_life(router.LifeRequest(action='request_rest'), context)
     assert action['result'] == 'accepted'
@@ -52,7 +52,7 @@ async def test_explicit_behavior_keeps_conditions_without_a_global_action_guard(
         data['records'] = {record['teaching_id']: record}
     load = Mock(return_value=True)
     monkeypatch.setattr(service, 'load_runtime', load)
-    user = ExecutionContext('direct-user', 'visitor', False)
+    user = ExecutionContext('direct-user', 'admin', True)
     direct = await go2_command(CommandRequest(cmd='Hello'), user)
     assert direct['result'] == 'accepted'
     load.assert_not_called()
@@ -76,7 +76,7 @@ async def test_direct_control_rechecks_goal_after_user_intervention(device, monk
     from cloud.space.user_goals import get_goal_registry
 
     registry = get_goal_registry()
-    user = ExecutionContext('direct-user', 'visitor', False,
+    user = ExecutionContext('direct-user', 'admin', True,
                             expires_at=int(time.time()) + 60,
                             goal_revision=registry.advance('direct-user', 'first'))
     async def supersede():
@@ -97,6 +97,6 @@ async def test_direct_control_rechecks_goal_after_user_intervention(device, monk
     {'training_revision': 1}, {'training_step_index': 0}, {'trigger_event': {}},
 ])
 def test_behavior_context_cannot_be_reclassified_as_native_control(changes):
-    context = replace(ExecutionContext('user', 'visitor', False, direct_control=True), **changes)
+    context = replace(ExecutionContext('user', 'admin', True, direct_control=True), **changes)
     with pytest.raises(ValueError, match='invalid_direct_control_context'):
         _ = context.uses_training

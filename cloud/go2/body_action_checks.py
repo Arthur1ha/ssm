@@ -14,7 +14,7 @@ from cloud.go2.connection import Go2Connection
 from cloud.go2.control import ControlLease
 from cloud.space.execution import ExecutionContext
 
-USER = ExecutionContext('body-action-user', 'visitor', False)
+USER = ExecutionContext('body-action-user', 'agent', False)
 TARGETS = [cmd for cmd in SPORT_COMMANDS if ACTIONS[cmd].source_states == ('standing',)] + ['EnterMoveControl']
 
 
@@ -131,7 +131,7 @@ async def test_unavailable_source_never_sends_preparation(robot, condition):
         robot.runtime.commit('test_rest', life_state='rest')
     else:
         executor = importlib.import_module('cloud.go2.tools.executor')
-        executor.control_lease.acquire(ExecutionContext('someone-else', 'visitor', False))
+        executor.control_lease.acquire(ExecutionContext('someone-else', 'agent', False))
     record = await start(robot, 'Hello')
     assert record.result['result'] == 'blocked'
     assert robot.sent == []
@@ -172,7 +172,7 @@ async def test_gateway_forwards_preparation_as_request_metadata(monkeypatch):
     from cloud.api import intents
     dispatch = AsyncMock(return_value={'result':'executing','task_id':'body_test'})
     monkeypatch.setattr(intents, '_internal_request', dispatch)
-    session = {'actor':'visitor','session_id':'body-test-session',
+    session = {'actor':"admin",'session_id':'body-test-session',
                'expires_at': int(time.time()) + 60}
     trusted = {**session, 'goal_revision': 1}
     admit = AsyncMock(return_value=trusted)

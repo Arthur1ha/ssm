@@ -53,7 +53,7 @@ def graph_env(monkeypatch, tmp_path):
         'definition': definition, 'desired_status': 'enabled', 'capability_hash': catalog['hash'],
         'loaded_revision': 1, 'history': [], 'created_at': 0, 'updated_at': 0},
         expected_revision=0, proposal_id='fixture')
-    context = ExecutionContext('graph-user', 'visitor', False, expires_at=int(time.time() + 300))
+    context = ExecutionContext('graph-user', 'admin', False, expires_at=int(time.time() + 300))
     prepared = {'unit_id': card['unit_id'], 'record': record, 'catalog': catalog,
         'steps': [], 'training_ref': record['teaching_id'], 'training_revision': 1, 'training_overrides': {}}
     state = {'pose': 'idle', 'connected': True, 'epoch': 'connection-1'}
@@ -212,7 +212,7 @@ async def test_automatic_event_authority_renews_without_extending_manual_authori
         policies, _ = sync_entries(env.record, data, env.catalog)
     policy, = policies
     occurrence = env.event(event_id='start-signal', values={'detected': False})
-    auto = replace(env.context, origin_kind='agent_autonomous', actor='visitor',
+    auto = replace(env.context, origin_kind='agent_autonomous', actor='agent',
         response_policy_id=policy['policy_id'], response_policy_revision=1,
         response_entry_node='start', trigger_event=occurrence)
     prepared = {**env.prepared, 'response_policy_id': policy['policy_id'],
@@ -221,14 +221,14 @@ async def test_automatic_event_authority_renews_without_extending_manual_authori
     intent = active_event_intent(env.card['unit_id'], env.event(), env.state)
     fresh = replace(auto, actor='admin', persist=True, expires_at=int(time.time() + 60))
     _, restored, _ = prepare_event_resume(intent, fresh)
-    assert restored.actor == 'visitor' and restored.persist is False
+    assert restored.actor == 'agent' and restored.persist is False
     assert restored.expires_at == fresh.expires_at
 
 
 @pytest.mark.asyncio
 async def test_autonomous_behavior_requires_policy_before_creating_a_run_or_effect(graph_env):
     env = graph_env
-    result = await run(env, context=replace(env.context, origin_kind='agent_autonomous'))
+    result = await run(env, context=replace(env.context, actor='agent', origin_kind='agent_autonomous'))
     assert result == {'result': 'blocked', 'error': 'response_policy_required'}
     assert env.calls == []
     assert FileRunIndex().active_behavior(env.card['unit_id']) is None

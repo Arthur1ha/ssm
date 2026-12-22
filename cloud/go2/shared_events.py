@@ -59,10 +59,10 @@ async def handle_shared_event(event: dict, *, context: ExecutionContext | None =
     run_id = 'shared_' + key
     snapshot = go2.state_snapshot()
     epoch = snapshot.get('epoch')
-    execution = replace(context, actor='visitor', persist=False,
+    execution = replace(context, actor='agent', persist=False,
                         origin_kind='agent_autonomous', expires_at=math.ceil(now + 180),
                         goal_revision=revision, trigger_event=event) if context is not None else ExecutionContext(
-        'go2-shared-events', 'visitor', False, 'main', 'agent_autonomous',
+        'go2-shared-events', 'agent', False, 'main', 'agent_autonomous',
         math.ceil(now + 180), goal_revision=revision, trigger_event=event)
     execution = replace(execution, training_run_id=run_id)
 

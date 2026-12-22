@@ -152,7 +152,7 @@ def handle_api_peer_message(messenger, message: dict, state) -> None:
         return
     target = message["target"]
     context = ExecutionContext(
-        "peer_" + message["conversation_id"], "visitor", False, "main",
+        "peer_" + message["conversation_id"], "agent", False, "main",
         "agent_autonomous", int(min(message["deadline"], time.time() + 300)),
     )
     from dataclasses import replace
@@ -192,7 +192,7 @@ def handle_api_peer_message(messenger, message: dict, state) -> None:
         if agent is None:
             messenger.send_result(message["message_id"], "error", reason="lamp_agent_unavailable")
             return
-        session = {"session_id": context.session_id, "actor": "visitor",
+        session = {"session_id": context.session_id, "actor": "agent",
                    "persist": False, "expires_at": context.expires_at}
         command_epoch = getattr(agent, "_command_epoch", 0)
         autonomy_epoch = getattr(agent, "_autonomy_epoch", 0)

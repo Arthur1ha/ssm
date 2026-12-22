@@ -26,7 +26,7 @@ class ToolSpec:
     name: str
     description: str
     params_schema: dict
-    roles: tuple[str, ...] = ("admin", "visitor")
+    roles: tuple[str, ...] = ("admin", "agent")
     persists: bool = False
     motion: bool = False
     timeout_s: float = 30.0
@@ -38,7 +38,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ToolSpec("go2_sport", sport_description(), sport_tool_schema(), motion=True, timeout_s=max(ACTIONS[cmd].timeout_s for cmd in SPORT_COMMANDS) + 10, result_rule="device"),
         ToolSpec("go2_move", "按里程计闭环执行相对移动：前进、后退、左移或右移提供 distance_m；原地左转或右转提供 angle_deg。speed 是可选速度上限。到量后停稳才完成，受阻返回实际位移和原因；不接受 duration，不把米数换算成时间，不把步数猜成米数。缺少距离或转角时向用户澄清。结果中的 distance_m/angle_deg 是实测量，requested_* 是目标量，stop.result=ok 才确认停稳；未完成时保留目标量和受阻原因，motion_not_observed 不代表从未移动", move_tool_schema(), motion=True, timeout_s=70, result_rule="device"),
         ToolSpec("go2_observe", "用摄像头描述当前画面中的人、物品及可见外观，不确认人物身份；确认是谁或是否主人使用 go2_recognize_person", _schema({"question": _string(default="描述你看到的场景")}), timeout_s=32),
-        ToolSpec("go2_life", "休息保持连接和姿态；唤醒回待命；开启探索需管理员，停止探索不重放旧任务", life_tool_schema(), timeout_s=8, result_rule="device"),
+        ToolSpec("go2_life", "休息保持连接和姿态；唤醒回待命；开启探索需用户授权，停止探索不重放旧任务", life_tool_schema(), timeout_s=8, result_rule="device"),
         ToolSpec("go2_status", "查询设备连接和姿态", _schema({}), timeout_s=3),
         ToolSpec("go2_tag_location", "保存当前地点名称", _schema({"name": _string(minLength=1)}, ("name",)), persists=True, timeout_s=5),
         ToolSpec("go2_navigate", "导航到目标。target_type=visual时target描述要接近的人或物体，包含可见特征；目标暂不可见时内部寻找，测距不可用时内部降级连续视觉接近。target_type=location时target是已保存地点名称；coordinate时提供当前地图x/y，编排绑定目录localization_session_id。一次调用自行完成寻找、定位、路径、移动、停稳与目标复核，不再调用其他公开工具，也不要求白板追加降级动作。visual仅在arrived=true且真实停稳复核后完成；found/outcome=nearby/stop是视觉接近证据，不表示精确测距或触碰。max_advance_m仅在用户明确限制视觉目标推进距离时填写，到量不等于抵达。执行中、超时或未知结果查询原task_id/request_id，不换ID重发或调用其他动作绕过。", navigation_schema(), motion=True, timeout_s=NAVIGATION_TIMEOUT_S, result_rule="device"),

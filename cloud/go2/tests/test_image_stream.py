@@ -73,15 +73,13 @@ async def test_camera_retired_during_conversion_cannot_send_frame(viewer):
     assert not socket.send_bytes.called and not stream._viewers
 
 
-async def test_admin_expiry_check_does_not_wait_in_inference_thread_pool(monkeypatch):
-    import time
-    from cloud.api.auth import session_is_active
-    monkeypatch.setattr(stream, 'session_is_active', session_is_active)
-    async def blocked(*args):
-        pytest.fail('In-memory administrator expiry check queued behind native inference')
-    monkeypatch.setattr(stream.asyncio, 'to_thread', blocked)
-    assert await stream._session_active({'actor': 'admin', 'expires_at': time.time()+10})
-    assert not await stream._session_active({'actor': 'admin', 'expires_at': time.time()-1})
+async def test_expired_session_ends_stream_before_sending_frame(viewer, monkeypatch):
+    socket, robot = viewer
+    active = iter([True, False])
+    monkeypatch.setattr(stream, 'session_is_active', lambda _: next(active))
+    await stream.stream_camera_images(socket, robot)
+    robot.frame_snapshot.assert_awaited_once()
+    socket.send_bytes.assert_not_called()
 
 
 @pytest.fixture
@@ -104,7 +102,7 @@ def test_real_route_accepts_signed_cookie_and_origin_then_retires_camera(browser
     from fastapi.testclient import TestClient
     from cloud.api import auth
     app, robot = browser_app
-    cookie = auth.encode_session(auth.new_session('admin'))
+    cookie = auth.encode_session(auth.new_session())
     with TestClient(app) as client:
         with client.websocket_connect('/api/go2/video/frames', headers={
                 'origin': 'http://testserver', 'cookie': f'{auth.SESSION_COOKIE}={cookie}'}) as socket:

@@ -54,11 +54,28 @@ def _service_token() -> str:
     return token
 
 
+def _can_persist(session: dict[str, Any]) -> bool:
+    # Device adapters also receive restricted execution contexts and delegated
+    # user calls that explicitly disallow configuration changes.
+    return session["actor"] == "admin" and session.get("persist", True) is True
+
+
+def _user_execution(session: dict[str, Any], *, revision=None, behavior_draft=None, direct_control=False):
+    from cloud.space.execution import ExecutionContext
+
+    return ExecutionContext(
+        session["session_id"], session["actor"], _can_persist(session),
+        DEFAULT_SPACE_ID, "user_delegated", int(session["expires_at"]),
+        goal_revision=session.get("goal_revision", 0) if revision is None else revision,
+        behavior_draft=behavior_draft, direct_control=direct_control,
+    )
+
+
 def _context(session: dict[str, Any]) -> dict[str, Any]:
     return {
         "session_id": session["session_id"],
         "actor": session["actor"],
-        "persist": session.get("persist", session["actor"] == "admin"),
+        "persist": _can_persist(session),
         "space_id": DEFAULT_SPACE_ID,
         "issued_at": session["issued_at"],
         "expires_at": session["expires_at"],
@@ -114,7 +131,6 @@ async def begin_user_goal(session: dict[str, Any], run_id: str = "", *,
     superseded Graph/tool work. Internal calls never advance either target.
     """
     from cloud.space.user_goals import get_goal_registry
-    from cloud.space.execution import ExecutionContext
     registry = get_goal_registry()
     current = registry.current()
     if resume_run is not None:
@@ -132,9 +148,7 @@ async def begin_user_goal(session: dict[str, Any], run_id: str = "", *,
     trusted = {**session, "goal_revision": revision}
     if prepare:
         from cloud.go2.service import prepare_user_goal
-        context = ExecutionContext(session["session_id"], session["actor"],
-            session["actor"] == "admin", DEFAULT_SPACE_ID, "user_delegated",
-            int(session["expires_at"]), goal_revision=revision)
+        context = _user_execution(session, revision=revision)
         receipt = await prepare_user_goal(context)
         if not registry.is_current(revision):
             raise HTTPException(status_code=409, detail="user_goal_superseded")
@@ -772,10 +786,7 @@ async def stop_intent(req: StopRequest, session: dict[str, Any] = Depends(requir
         async def cleanup():
             from cloud.api.activity import user_intervention
             from cloud.api.stop_devices import stop_goal_devices
-            from cloud.space.execution import ExecutionContext
-            context = ExecutionContext(session["session_id"], session["actor"],
-                session["actor"] == "admin", DEFAULT_SPACE_ID, "user_delegated",
-                int(session["expires_at"]), goal_revision=revision)
+            context = _user_execution(session, revision=revision)
             try:
                 # A delayed stop must not tear down a newer activity or goal.
                 registry.check(revision)
@@ -859,7 +870,7 @@ def _dispatch_mqtt_task(
         "action": action,
         "params": params,
         "actor": session["actor"],
-        "persist": session.get("persist", session["actor"] == "admin"),
+        "persist": _can_persist(session),
         "space_id": DEFAULT_SPACE_ID,
         "ts": int(time.time()),
     }
@@ -886,14 +897,8 @@ def _valid_lamp_params(action: str, params: Any) -> bool:
 def _run_lamp_chat(agent, unit_id: str, message: str, session: dict[str, Any],
                    run_id: str | None = None, resume: bool = False, selection=None) -> dict[str, Any]:
     """Adapt an authenticated device-page session to the lamp Planner → Executor."""
-    from cloud.space.execution import ExecutionContext
 
-    context = ExecutionContext(
-        session["session_id"], session["actor"], session["actor"] == "admin",
-        DEFAULT_SPACE_ID, "user_delegated", int(session["expires_at"]),
-        goal_revision=session.get("goal_revision", 0),
-        behavior_draft=session.get('_behavior_draft'),
-    )
+    context = _user_execution(session, behavior_draft=session.get('_behavior_draft'))
     if session.get('_manual_behavior_input'):
         from cloud.agents.common.training.board import prepare_saved
         from dataclasses import replace
@@ -970,22 +975,16 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
                    "trace_id": trace_id, "deadline": deadline}.items() if value is not None}
     from cloud.go2.state import LIFE_ACTIONS
     normalized = action.lower()
-    admin_routes = {
+    location_routes = {
         "tag_location": ("/api/go2/navigation/locations", "POST", {"name": str(params.get("name") or "").strip()}),
         "set_home": ("/api/go2/navigation/home", "PUT", {}),
     }
-    if normalized in admin_routes:
-        if session["actor"] != "admin":
-            raise HTTPException(status_code=403, detail="administrator permission required")
-        path, method, body = admin_routes[normalized]
+    if normalized in location_routes:
+        path, method, body = location_routes[normalized]
         if normalized == "tag_location" and not body["name"]:
             raise HTTPException(status_code=400, detail="tag_location requires name")
-        if normalized == "set_personality" and not body["prompt"]:
-            raise HTTPException(status_code=400, detail="set_personality requires prompt")
         return await _internal_request(path, method, session, body)
     if normalized == "delete_location":
-        if session["actor"] != "admin":
-            raise HTTPException(status_code=403, detail="administrator permission required")
         key = "name"
         value = str(params.get(key) or "").strip()
         if not value:
@@ -999,8 +998,6 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
         allowed = {"action"} if normalized == "life" else set()
         if set(params) - allowed:
             raise HTTPException(status_code=400, detail="unsupported Go2 life parameters")
-        if operation == "start_explore" and session["actor"] != "admin":
-            raise HTTPException(status_code=403, detail="only an administrator may start exploration")
         ensure_go2_action("LIFE")
         session = await begin_user_goal(session, request_id or "life_" + uuid.uuid4().hex)
         return await _internal_request("/api/go2/life", "POST", session, {"action": operation, **({"request_id": request_id} if request_id else {})})
@@ -1044,12 +1041,8 @@ async def _dispatch_go2(action: str, params: dict[str, Any], session: dict[str, 
     if normalized == "connect":
         return await _internal_request("/api/go2/connection", "POST", session, {})
     if normalized == "disconnect":
-        if session["actor"] != "admin":
-            raise HTTPException(status_code=403, detail="only an administrator may disconnect Go2")
         return await _internal_request("/api/go2/connection", "DELETE", session)
     if normalized == "set_mode":
-        if session["actor"] != "admin":
-            raise HTTPException(status_code=403, detail="only an administrator may change autonomy mode")
         if params.get("axis") != "autonomy" or params.get("value") not in ("manual", "free_explore"):
             raise HTTPException(status_code=400, detail="set_mode requires axis=autonomy and value=manual|free_explore")
         session = await begin_user_goal(session, request_id or "mode_" + uuid.uuid4().hex)
@@ -1169,9 +1162,6 @@ async def create_command(
     if req.action.lower() == "set_mode":
         if unit_id != os.getenv("ESP32_LED_UNIT_ID", "esp32_desk_led") or _configured_card(unit_id) is None:
             raise HTTPException(status_code=404, detail="lamp agent is not available for this unit")
-        if session["actor"] != "admin":
-            audit_event("command_rejected", session, unit_id=unit_id, action=req.action, status=403)
-            raise HTTPException(status_code=403, detail="only an administrator may change autonomy mode")
         if req.params.get("axis") != "autonomy" or not req.params.get("value"):
             raise HTTPException(status_code=400, detail="set_mode requires axis=autonomy and value")
         from cloud.esp32.service import get_agent
@@ -1206,15 +1196,11 @@ async def create_command(
     from cloud.api.main import _esp32_state
     from cloud.esp32.tool_executor import execute_physical
     from cloud.esp32.physical_tasks import stable_task_id
-    from cloud.space.execution import ExecutionContext
     card = _configured_card(unit_id)
     if card is None:
         raise HTTPException(status_code=404, detail="unit is not available in the current space")
     session = await begin_user_goal(session, req.request_id or "lamp_" + uuid.uuid4().hex)
-    context = ExecutionContext(session["session_id"], session["actor"],
-                               session["actor"] == "admin", DEFAULT_SPACE_ID,
-                               "user_delegated", session["expires_at"],
-                               goal_revision=session.get("goal_revision", 0), direct_control=True)
+    context = _user_execution(session, direct_control=True)
     loop = asyncio.get_running_loop()
     def dispatch(uid, action, params, _context, source, *, task_id):
         # execute_physical has validated and reserved this first dispatch.

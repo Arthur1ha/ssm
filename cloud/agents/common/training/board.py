@@ -239,8 +239,6 @@ def manual_continuation(value, card, session):
 def prepare_manual(value, card, context, *, request_id=None):
     if context.origin_kind != 'user_delegated':
         raise ValueError('direct_user_request_required')
-    # Visitors retain the original per-tool permission checks. They can play
-    # a basic transition, but cannot use this path to persist a configuration.
     draft = validate_draft(value, card, actor='admin')
     definition = deepcopy(draft['definition'])
     definition.update(reusable=True, origins=['user_delegated'])

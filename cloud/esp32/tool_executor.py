@@ -47,7 +47,7 @@ def execute_physical(*, state, unit_id: str, action: str, params: dict,
 
     if not isinstance(params, dict):
         return {"result": "rejected", "error": "invalid_lamp_action"}
-    if (context.space_id != "main" or context.actor not in {"admin", "visitor", "agent"}
+    if (context.space_id != "main" or context.actor not in {"admin", "agent"}
             or context.origin_kind not in {"user_delegated", "agent_autonomous"}):
         return {"result": "rejected", "error": "invalid_context"}
     if context.origin_kind == "user_delegated" and context.expires_at <= time.time():
@@ -230,7 +230,7 @@ def execute_auxiliary(*, unit_id: str, tool: str, params: dict,
     """Execute the lamp's nonphysical tools through one validated boundary."""
     if not valid_auxiliary_params(tool, params):
         return {"result": "rejected", "error": "invalid_tool_arguments"}
-    if (context.space_id != "main" or context.actor not in {"admin", "visitor", "agent"}
+    if (context.space_id != "main" or context.actor not in {"admin", "agent"}
             or context.origin_kind not in {"user_delegated", "agent_autonomous"}):
         return {"result": "rejected", "error": "invalid_context"}
     if context.origin_kind == "user_delegated" and context.expires_at <= time.time():

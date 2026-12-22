@@ -22,7 +22,7 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
     await page.evaluate(()=>{
       window.trainingProposalOpen=()=>false;window.__calls=[];
       window.__root=ReactDOM.createRoot(document.getElementById('root'));
-      window.__render=(canEdit=true)=>__root.render(React.createElement(TeachingLibrary,{canEdit,
+      window.__render=()=>__root.render(React.createElement(TeachingLibrary,{
         training:{records:Array.from({length:12},(_,i)=>({teaching_id:'behavior-'+i,name:i?'行为 '+i:'很长的资源名称会换行显示',desired_status:'enabled'})).concat([{teaching_id:'root',name:'白板主图',definition:{graph:{transitions:[{behavior:{teaching_id:'behavior-0'}}]}}}]),proposals:[],
           remove:async entry=>{__calls.push(['remove',entry.teaching_id]);}},
         policies:{policies:[]},workboards:{loaded:true,ownedBehaviorIds:['root'],boards:[{board_id:'board',name:'互动白板',policy_ids:[],behavior_id:'root'}]},
@@ -86,12 +86,7 @@ const {transform}=require('sucrase'),puppeteer=require('puppeteer');
     await new Promise(resolve=>setTimeout(resolve,180));
     await page.click(board+' .teaching-library__delete');
     assert.deepEqual((await page.evaluate(()=>__calls)).at(-1),['navigate',{kind:'board',id:'board',action:'delete'}],'Board deletion keeps its existing confirmation route');
-    await page.evaluate(()=>__render(false));
-    await page.waitForFunction(()=>!document.querySelector('.teaching-library__delete'));
-    await page.focus(entry);await page.keyboard.press('Delete');await swipe(entry,-70);
-    assert.equal(await page.$eval(row,node=>node.classList.contains('is-open')),false,'Visitors cannot reveal deletion');
-    assert.equal(await page.$eval(row+' .teaching-library__swipe',node=>getComputedStyle(node).touchAction),'auto');
     assert.deepEqual(errors,[]);
-    console.log('PASS: production rail mouse/touch swipes, click suppression, keyboard reveal, cancellation, vertical intent, original delete callbacks and read-only access.');
+    console.log('PASS: production rail mouse/touch swipes, click suppression, keyboard reveal, cancellation, vertical intent, original delete callbacks.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

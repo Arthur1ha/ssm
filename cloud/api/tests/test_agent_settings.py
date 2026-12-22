@@ -2,7 +2,6 @@
 
 import json
 
-import httpx
 import pytest
 
 from cloud.api import personality
@@ -40,24 +39,16 @@ async def test_profile_edits_require_admin_csrf_and_bind_autonomy_to_role_contex
     assert profile["autonomy_prompt"] == payload["autonomy_prompt"]
     assert profile["trait_specs"]["warmth"]["category"] == "profile"
     assert profile["trait_specs"]["clarification_tendency"]["category"] == "autonomy"
-    context = ExecutionContext("request", "visitor", False)
+    context = ExecutionContext("request", "agent", False)
     projected = build_agent_context("steward", profile=profile, execution_context=context)
     assert projected["identity"]["autonomy_prompt"] == payload["autonomy_prompt"]
-    assert (context.actor, context.persist) == ("visitor", False)
+    assert (context.actor, context.persist) == ("agent", False)
     assert "不启动活动、不授予权限" in CONTEXT_GUIDANCE
     assert (await client.put(url, json=payload, headers=headers)).status_code == 409
     assert (await client.put(url, json={**payload, "autonomy_prompt": "x" * 4001},
                              headers=headers)).status_code == 422
     assert (await client.put(url, json={"revision": profile["revision"],
         "growth": {"enabled": True, "locked_traits": []}}, headers=headers)).status_code == 400
-
-    share_id = api_env[0].get_space()["invite"]["share_id"]
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                base_url="http://testserver") as visitor:
-        assert (await visitor.post("/api/visitor/session", json={"token": share_id})).status_code == 200
-        assert (await visitor.get(url)).status_code == 403
-        assert (await visitor.get("/api/agents/go2/memory")).status_code == 403
-        assert (await visitor.get("/api/agents/go2/growth")).status_code == 403
 
 
 @pytest.mark.asyncio

@@ -91,7 +91,7 @@ function SpaceSettingsDialog({agents, open, onClose, onDevicesChanged, onSpaceRe
             onAddDevice={() => {returnToDeviceAdd.current = true;onAddDevice?.();}}/>
           <section className="space-settings-sharing" hidden={section !== 'general'} aria-labelledby="space-settings-sharing-title">
             <h3 id="space-settings-sharing-title">分享空间</h3>
-            <AdminInviteDrawer embedded open={open && section === 'general'}/>
+            <SpaceShare open={open && section === 'general'}/>
           </section>
         </div>
         <div id="space-settings-people" data-settings-panel hidden={section !== 'people'}>

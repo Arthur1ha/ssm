@@ -120,7 +120,7 @@ def test_board_rejects_duplicate_references_blank_name_and_execution_fields(boar
 def test_board_write_requires_admin_current_capability_and_space_membership(board_env):
     env = board_env
     with pytest.raises(training.TrainingError, match='administrator_required'):
-        workboards.save(env.board_request, {**env.session, 'actor': 'visitor'})
+        workboards.save(env.board_request, {**env.session, 'actor': 'agent'})
     with pytest.raises(training.TrainingError, match='capability_changed'):
         workboards.save({**env.board_request, 'capability_hash': '0' * 64}, env.session)
     with pytest.raises(training.TrainingError, match='device_not_in_space'):

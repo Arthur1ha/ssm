@@ -854,7 +854,7 @@ def run_reactive_sensor_event(agent, event: dict, *, now: float | None = None,
         if internal is not None:
             if internal.get('replayed'):
                 return {'status': 'ok', 'replayed': True, 'steps': [], 'sense': {}}
-            incoming = ExecutionContext('agent_auto', 'visitor', False, origin_kind='agent_autonomous',
+            incoming = ExecutionContext('agent_auto', 'agent', False, origin_kind='agent_autonomous',
                 expires_at=int(time.time() + 180), goal_revision=occurrence['goal_revision'])
             prepared, restored, graph_run_id = prepare_event_resume(internal, incoming)
             from cloud.agents.lamp.workflows.runtime import run_training_behavior

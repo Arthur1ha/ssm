@@ -163,7 +163,7 @@ async def test_first_person_frame_triggers_and_continuous_presence_is_deduplicat
     assert len(calls) == 1, adapter.last_result
     assert calls[0][0:2] == ('go2_sport', {'cmd': 'Hello'})
     assert calls[0][2].origin_kind == 'agent_autonomous'
-    assert calls[0][2].actor == 'visitor' and not calls[0][2].persist
+    assert calls[0][2].actor == 'agent' and not calls[0][2].persist
     adapter.on_vision_frame(frame(3, False))
     adapter.on_vision_frame(frame(4, True))
     await flush(adapter)
@@ -573,7 +573,7 @@ async def test_bound_event_reuses_command_ledger_and_manual_hello_stays_availabl
 
 
 @pytest.mark.asyncio
-async def test_completed_automatic_hello_does_not_hold_a_visitors_control_lease(bound_listener):
+async def test_completed_automatic_hello_does_not_hold_a_users_control_lease(bound_listener):
     from cloud.go2.tools.executor import execute_tool
     from cloud.space.execution import ExecutionContext
     adapter, robot, lease, _ = bound_listener
@@ -584,8 +584,8 @@ async def test_completed_automatic_hello_does_not_hold_a_visitors_control_lease(
     await adapter.handle_event({'event_id': 'completed', 'kind': 'training_event',
                                 'ts': now, 'deadline': now + 30}, context)
     assert adapter.last_result['result'] == 'ok' and lease.snapshot() is None
-    visitor = ExecutionContext('new-pwa-visitor', 'visitor', False, expires_at=int(now + 30))
-    assert (await execute_tool('go2_sport', {'cmd': 'Hello'}, context=visitor))['result'] == 'ok'
+    user = ExecutionContext('new-pwa-user', 'admin', True, expires_at=int(now + 30))
+    assert (await execute_tool('go2_sport', {'cmd': 'Hello'}, context=user))['result'] == 'ok'
     assert robot.send_command.await_count == 2
 
 

@@ -113,7 +113,7 @@ def validate_params(schema: dict, params: object) -> dict:
 
 
 def validate_execution_context(context: ExecutionContext) -> None:
-    if context.actor not in {"admin", "visitor"} or not context.session_id:
+    if context.actor not in {"admin", "agent"} or not context.session_id:
         raise ValueError("invalid_execution_context")
     if context.expires_at and context.expires_at <= time.time():
         raise ValueError("execution_context_expired")
@@ -458,7 +458,7 @@ async def execute_tool(name: str, params: dict | None = None, *, context: Execut
     if context.actor not in spec.roles:
         return _audit(name, context, {"result": "rejected", "error": "admin_only_tool_denied"})
     if spec.persists and not context.persist:
-        return _audit(name, context, {"result": "rejected", "error": "visitor_persistence_denied"})
+        return _audit(name, context, {"result": "rejected", "error": "persistence_denied"})
     try:
         validate_execution_context(context)
         if spec.motion and name != "go2_sport":

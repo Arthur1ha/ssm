@@ -23,7 +23,6 @@ class FsmTransition(TypedDict):
     safety: NotRequired[bool]  # 高优先级安全转移，仍走同一状态机派发路径
     graph_hidden: NotRequired[bool]  # 通过其他控件执行的动作，不在状态图里画线
     availability_key: NotRequired[str]  # 默认 action；参数化动作可绑定独立门禁键
-    required_actor: NotRequired[Literal["admin", "visitor"]]  # UI 提示，权限仍由服务端校验
     available_only: NotRequired[bool]  # 不可用时不展示次要入口（例如待命时关闭探索许可）
     completion: NotRequired[str]  # 真实完成依据；unavailable 不得承诺可串联执行
     dispatch_only: NotRequired[bool]  # 手动请求只等发送结果，不依赖姿态观察

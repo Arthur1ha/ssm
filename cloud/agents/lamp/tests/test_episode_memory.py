@@ -14,15 +14,15 @@ def episodes(tmp_path, monkeypatch):
 
 
 def test_all_users_see_the_same_recorded_history(episodes):
-    visitor = ExecutionContext('a', 'visitor', False)
+    restricted = ExecutionContext('a', 'admin', False)
     admin = ExecutionContext('b', 'admin', True)
-    episode.add_dialogue('warm-white', '调成暖白', '暖白已经亮起', visitor)
+    episode.add_dialogue('warm-white', '调成暖白', '暖白已经亮起', restricted)
     episode.add_dialogue('other', '保持明亮', '好', admin)
     assert len(episode.recent()) == 2
     assert '调成暖白' in episode.recent()[0]['detail']
 
 
-@pytest.mark.parametrize('actor,persist', [('visitor', False), ('admin', True)])
+@pytest.mark.parametrize('actor,persist', [('admin', False), ('admin', True)])
 def test_completed_user_dialogue_is_durable_and_idempotent(episodes, actor, persist):
     context = ExecutionContext('session', actor, persist)
     assert episode.add_dialogue('dialogue-1', '喜欢暖白', '以后我会参考这个偏好', context)
@@ -34,7 +34,7 @@ def test_completed_user_dialogue_is_durable_and_idempotent(episodes, actor, pers
 
 
 def test_autonomous_messages_do_not_become_user_dialogue(episodes):
-    context = ExecutionContext('activity', 'visitor', False, origin_kind='agent_autonomous')
+    context = ExecutionContext('activity', 'agent', False, origin_kind='agent_autonomous')
     assert not episode.add_dialogue('auto', '同伴消息', '接受', context)
     assert not episodes.exists()
 
@@ -47,5 +47,5 @@ def test_optional_read_never_overwrites_damaged_history(episodes, content):
     assert episode.recent() == []
     assert episodes.read_bytes() == original
     with pytest.raises(ValueError):
-        episode.add_dialogue('new', '问题', '回答', ExecutionContext('user', 'visitor', False))
+        episode.add_dialogue('new', '问题', '回答', ExecutionContext('user', 'admin', False))
     assert episodes.read_bytes() == original

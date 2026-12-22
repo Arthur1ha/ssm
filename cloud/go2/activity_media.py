@@ -16,7 +16,7 @@ _TEMP_TTL_S = 900
 
 
 def save_temporary_snapshot(activity_id: str, question_id: str, frame: bytes | None) -> str | None:
-    """Keep search evidence briefly in memory, including visitor observations."""
+    """Keep search evidence briefly in memory, including autonomous observations."""
     if (not _ID.fullmatch(activity_id) or not _ID.fullmatch(question_id)
             or not isinstance(frame, bytes) or not 0 < len(frame) <= _MAX_BYTES):
         return None

@@ -28,14 +28,13 @@ async def test_mode_and_life_dispatch_share_goal_handoff(monkeypatch, action, pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('actor,value,status', [('visitor', 'free_explore', 403), ('admin', 'invalid', 400)])
-async def test_invalid_mode_does_not_interrupt_existing_goal(monkeypatch, actor, value, status):
+async def test_invalid_mode_does_not_interrupt_existing_goal(monkeypatch):
     begin, internal = AsyncMock(), AsyncMock()
     monkeypatch.setattr(intents, 'begin_user_goal', begin)
     monkeypatch.setattr(intents, '_internal_request', internal)
     with pytest.raises(HTTPException) as exc:
-        await intents._dispatch_go2('set_mode', {'axis': 'autonomy', 'value': value},
-                                   {'actor': actor, 'session_id': 'mode-session'})
-    assert exc.value.status_code == status
+        await intents._dispatch_go2('set_mode', {'axis': 'autonomy', 'value': 'invalid'},
+                                   {'actor': 'admin', 'session_id': 'mode-session'})
+    assert exc.value.status_code == 400
     begin.assert_not_awaited()
     internal.assert_not_awaited()

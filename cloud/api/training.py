@@ -10,7 +10,7 @@ from cloud.agents.common.training import service, store
 from cloud.agents.common.training.models import (
     BrowserTeachingProposal, ConfirmRequest, LoadedRequest, ParameterEdit, TeachingProposalRequest, TrustedSource, VisualBehaviorSaveRequest,
 )
-from cloud.api.auth import require_admin, require_admin_csrf, require_session
+from cloud.api.auth import require_csrf, require_session
 from cloud.space.execution import ExecutionContext, require_service_context, require_authenticated_read
 
 router = APIRouter(tags=['training'])
@@ -40,9 +40,7 @@ async def _proposer(request: Request):
             raise HTTPException(422, {'code': 'trusted_user_text_required'}) from exc
         return {**asdict(context), 'training_source': service.UserText(
             session_id=source.session_id, text=source.text, run_id=source.run_id)}
-    from cloud.api.auth import require_csrf
-    session = await require_csrf(request, await require_session(request))
-    return await require_admin_csrf(session)
+    return await require_csrf(request, await require_session(request))
 
 
 def _call(function, *args, **kwargs):
@@ -83,41 +81,41 @@ def propose_training(request: BrowserTeachingProposal | TeachingProposalRequest,
 
 
 @router.get('/api/training/proposals')
-def proposal_history(unit_id: str | None = None, session: dict = Depends(require_admin)):
+def proposal_history(unit_id: str | None = None, session: dict = Depends(require_session)):
     return _call(service.list_proposals, session, unit_id=unit_id)
 
 
 @router.post('/api/training/board/save')
-def save_visual_training(request: VisualBehaviorSaveRequest, session: dict = Depends(require_admin_csrf)):
+def save_visual_training(request: VisualBehaviorSaveRequest, session: dict = Depends(require_csrf)):
     from cloud.agents.common.training.board import save_visual
     return _call(save_visual, request.model_dump(exclude_unset=True), session)
 
 
 @router.patch('/api/training/{teaching_id}/parameters')
 def edit_training_parameters(teaching_id: str, request: ParameterEdit,
-                             session: dict = Depends(require_admin_csrf)):
+                             session: dict = Depends(require_csrf)):
     return _call(service.update_parameters, teaching_id, request.model_dump(exclude_unset=True), session)
 
 
 @router.delete('/api/training/{teaching_id}')
 def remove_training(teaching_id: str, request: ConfirmRequest,
-                    session: dict = Depends(require_admin_csrf)):
+                    session: dict = Depends(require_csrf)):
     return _call(service.remove_record, teaching_id, request.expected_revision, request.capability_hash, session)
 
 
 @router.get('/api/training/proposals/{proposal_id}')
-def get_proposal(proposal_id: str, session: dict = Depends(require_admin)):
+def get_proposal(proposal_id: str, session: dict = Depends(require_session)):
     return _call(service.get_proposal, proposal_id, session)
 
 
 @router.post('/api/training/proposals/{proposal_id}/confirm')
-def confirm_training(proposal_id: str, request: ConfirmRequest, session: dict = Depends(require_admin_csrf)):
+def confirm_training(proposal_id: str, request: ConfirmRequest, session: dict = Depends(require_csrf)):
     return _call(service.confirm, proposal_id, request.expected_revision, session,
                  capability_hash=request.capability_hash)
 
 
 @router.post('/api/training/proposals/{proposal_id}/cancel')
-def cancel_training(proposal_id: str, session: dict = Depends(require_admin_csrf)):
+def cancel_training(proposal_id: str, session: dict = Depends(require_csrf)):
     return _call(service.cancel, proposal_id, session)
 
 

@@ -174,7 +174,7 @@ def test_memory_entity_catalog_never_registers_person_or_agent_free_text():
 
 
 async def test_native_tool_saves_association_and_rejects_peer_learning():
-    context = ExecutionContext("user", "visitor", False, expires_at=int(time.time()) + 60)
+    context = ExecutionContext("user", "admin", False, expires_at=int(time.time()) + 60)
     run = GraphRun("remember", "user", source()["user_text"], time.time() + 30, origin_kind="user_delegated")
     params = RememberFact(key="reading", content="窗边是阅读区。", kind="fact", topic="environment",
                           subject=MemorySubject(type="area", id="window", label="窗边")).model_dump(exclude_none=True)
@@ -182,7 +182,7 @@ async def test_native_tool_saves_association_and_rejects_peer_learning():
                                         execution_context=context)
     assert receipt["saved"] is True
     assert long_term_context("go2")["entries"][0]["subject"]["id"] == "window"
-    peer = ExecutionContext("peer", "visitor", False, origin_kind="agent_autonomous")
+    peer = ExecutionContext("peer", "agent", False, origin_kind="agent_autonomous")
     rejected = await execute_memory_tool("remember_fact", {**params, "key": "peer"}, "peer", role="go2", run=run,
                                          execution_context=peer)
     assert rejected["result"] == "rejected"

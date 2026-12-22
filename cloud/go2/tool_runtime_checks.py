@@ -13,7 +13,7 @@ from cloud.space.execution import ExecutionContext
 
 
 ADMIN = ExecutionContext("runtime-admin", "admin", True)
-VISITOR = ExecutionContext("runtime-visitor", "visitor", False)
+AGENT = ExecutionContext("runtime-agent", "agent", False)
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ async def test_sport_accepted_is_not_completion(robot):
 async def test_peer_tool_rejects_non_object_params_before_dispatch(robot):
     result = await execute_tool("request_peer_skill", {
         "target_unit_id": "esp32_desk_led", "skill_id": "set_state", "params": "ON",
-    }, context=VISITOR)
+    }, context=AGENT)
     assert result == {"result": "rejected", "error": "invalid_params", "message": "params must be object"}
 
 
@@ -76,7 +76,7 @@ async def test_peer_tool_uses_trusted_go2_context(monkeypatch, robot):
     async def inline_call(fn):
         return fn()
     monkeypatch.setattr(runner, "invoke_blocking", inline_call)
-    delegated = ExecutionContext("visitor-session", "visitor", False,
+    delegated = ExecutionContext("agent-session", "agent", False,
                                  origin_kind="user_delegated", expires_at=int(time.time()) + 60)
     result = await execute_tool("request_peer_skill", {
         "target_unit_id": "esp32_desk_led", "skill_id": "set_state", "params": {"state": "ON"},
@@ -95,7 +95,7 @@ def test_direct_user_takeover_cancels_only_go2_initiated_queue(monkeypatch):
 
     calls = []
     monkeypatch.setattr(gateway, "cancel_pending", lambda **kwargs: calls.append(kwargs))
-    router._cancel_pending_peer_requests(ExecutionContext("user-1", "visitor", False))
+    router._cancel_pending_peer_requests(ExecutionContext("user-1", "agent", False))
     router._cancel_pending_peer_requests(ExecutionContext(
         "mode-1", "agent", False, origin_kind="agent_autonomous"
     ))

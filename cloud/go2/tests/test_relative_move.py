@@ -78,7 +78,7 @@ def movement(monkeypatch, tmp_path):
     monkeypatch.setattr(motion_module, 'STOP_CONFIRMATION_S', 3.)
     monkeypatch.setattr(executor, 'execute_action', AsyncMock(return_value={'result': 'accepted'}))
     monkeypatch.setattr(tools, 'go2', robot)
-    context = ExecutionContext('move-test', 'visitor', False, expires_at=time.time()+60)
+    context = ExecutionContext('move-test', 'admin', True, expires_at=time.time()+60)
     return SimpleNamespace(nav=nav, robot=robot, commands=commands, fault=fault,
         start=start, context=context, gateway=executor.execute_action, clock=clock)
 

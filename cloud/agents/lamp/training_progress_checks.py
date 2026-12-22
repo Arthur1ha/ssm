@@ -81,7 +81,7 @@ async def test_progress_failure_preserves_policy_chain_receipts_and_never_redisp
     occurrence = {'id': 'sensor.sound_detected', 'event_id': 'sound-current',
                   'ts': now, 'deadline': now + 5, 'goal_revision': 0,
                   'values': {'detected': True}}
-    context = ExecutionContext('lamp-policy-runtime', 'visitor', False,
+    context = ExecutionContext('lamp-policy-runtime', 'agent', False,
         origin_kind='agent_autonomous', expires_at=int(now + 120), trigger_event=occurrence,
         trigger_observation_id='sensor.sound_detected', training_run_id='parent-role-run',
         response_policy_id=policy['policy_id'], response_policy_revision=policy['revision'],

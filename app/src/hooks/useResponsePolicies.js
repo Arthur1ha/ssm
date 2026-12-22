@@ -1,5 +1,5 @@
 /* Explicit policy writes and SSE-driven reads; no polling or device dispatch. */
-function useResponsePolicies(unitId,{sessionId,canEdit=false}={}) {
+function useResponsePolicies(unitId,{sessionId}={}) {
   const {useState,useRef,useEffect,useCallback}=React;
   const [snapshot,setSnapshot]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const scope=`${sessionId || ''}:${unitId || ''}`,active=useRef(scope),generation=useRef(0),reads=useRef(0);
@@ -32,7 +32,6 @@ function useResponsePolicies(unitId,{sessionId,canEdit=false}={}) {
     return()=>{apiClient.removeEventListener('server-event',onEvent);apiClient.removeEventListener('events-open',refresh);};
   },[load,unitId]);
   const write=async(path,body,method)=>{
-    if(!canEdit)throw new Error('需要管理员操作');
     if(pending.current)throw new Error('正在保存，请稍候');
     const token=generation.current;pending.current=true;setBusy(true);reads.current++;controller.current?.abort();
     try {

@@ -62,7 +62,7 @@ def _now():
 
 
 def _session(session, *, admin=False):
-    if not isinstance(session, dict) or session.get('actor') not in ('admin', 'visitor'):
+    if not isinstance(session, dict) or session.get('actor') not in ('admin', 'agent'):
         raise TrainingError('authentication_required', 401)
     if session.get('expires_at', 0) <= _now():
         raise TrainingError('session_expired', 401)

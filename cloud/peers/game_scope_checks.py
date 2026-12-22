@@ -48,7 +48,7 @@ async def test_cancelled_game_journals_cause_and_stop_without_late_speech(
     store, aid = activity
     drive = free_explore.Drive()
     drive.owner_session_id = aid
-    drive._context = ExecutionContext(aid, "visitor", False,
+    drive._context = ExecutionContext(aid, "agent", False,
         origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     drive._queue_completed_game = Mock()
     monkeypatch.setattr(free_explore, "go2", SimpleNamespace(is_connected=True))
@@ -286,7 +286,7 @@ async def test_game_owner_closes_after_two_final_lines_and_discards_old_queue(ac
     store, aid = activity
     drive = free_explore.Drive()
     drive.owner_session_id = aid
-    drive._context = ExecutionContext(aid, "visitor", False,
+    drive._context = ExecutionContext(aid, "agent", False,
         origin_kind="agent_autonomous", expires_at=int(time.time() + 60))
     drive._queue_completed_game = Mock()
     monkeypatch.setattr(free_explore, "go2", SimpleNamespace(is_connected=True))

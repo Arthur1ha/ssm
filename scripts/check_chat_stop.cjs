@@ -62,7 +62,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       window.root = ReactDOM.createRoot(document.getElementById('root'));
       window.device = (online = true, key = 'device') => root.render(React.createElement(FsmDevicePage, {
         key, unitId:lamp.unit_id, device:{...lamp,online:online}, liveState:{state:{ism:'ON',ts:Date.now()/1000}},
-        actor:'visitor', sessionId:'chat-test', onBack() {},
+        sessionId:'chat-test', onBack() {},
       }));
       sessionStorage.setItem('ssm_chat:chat-test:device:esp32_desk_led', JSON.stringify([
         {role:'user',text:'旧请求',requestKey:'old'},

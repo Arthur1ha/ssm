@@ -113,7 +113,7 @@ async def test_workflow_reads_post_refresh_posture_before_deciding_goal_is_alrea
         calls.append((action, request_id))
         return {'result': 'ok'}
 
-    result = await run_training_workflow(prepared, ExecutionContext('refresh', 'visitor', False),
+    result = await run_training_workflow(prepared, ExecutionContext('refresh', 'admin', True),
         run_id='post-refresh-pose', snapshot=robot.state_snapshot, execute=execute,
         refresh_observation=refresh)
     assert result['result'] == 'ok'
@@ -138,7 +138,7 @@ async def test_failed_second_step_refresh_preserves_first_receipt_and_cannot_res
 
     fields = dict(run_id='original-two-step', snapshot=robot.state_snapshot,
                   execute=execute, refresh_observation=refresh)
-    context = ExecutionContext('refresh', 'visitor', False)
+    context = ExecutionContext('refresh', 'admin', True)
     first = await run_training_workflow(prepared, context, **fields)
     second = await run_training_workflow(prepared, context, **fields)
     assert first['result'] == second['result'] == 'blocked'

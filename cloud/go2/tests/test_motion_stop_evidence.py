@@ -17,7 +17,7 @@ from cloud.space.execution import ExecutionContext, use_context
 @pytest.fixture
 def stopped(monkeypatch):
     clock = [100.]
-    context = ExecutionContext('stop-proof', 'visitor', False, expires_at=time.time() + 60)
+    context = ExecutionContext('stop-proof', 'admin', True, expires_at=time.time() + 60)
     robot = SimpleNamespace(_conn=object(), _odom_session_id='odom-session', _motion_epoch=1,
         _velocity_command_active=False, _last_zero_velocity_epoch=None, is_connected=True,
         odom_frame_id='odom', odom_received_at=clock[0],

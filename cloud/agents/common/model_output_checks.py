@@ -136,7 +136,7 @@ async def test_whitespace_retry_keeps_native_tools_without_forced_json(tmp_path,
     elif role == "go2":
         from cloud.agents.go2.tools.declarations import tool_schemas
         from cloud.space.execution import ExecutionContext
-        tools = tool_schemas(ExecutionContext("session", "visitor", False))
+        tools = tool_schemas(ExecutionContext("session", "admin", False))
     else:
         tools = STEWARD_TOOL_SCHEMAS
     current = GraphRun("chat", "session", "你是谁", time.time() + 30,

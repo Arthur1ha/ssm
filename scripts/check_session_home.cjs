@@ -48,7 +48,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     `});
     const body = () => page.evaluate(() => document.body.innerText);
     const waitText = text => page.waitForFunction(text => document.body.innerText.includes(text), {}, text);
-    const valid = {actor:'admin',csrf_token:'test',space_name:'测试空间'};
+    const valid = {session_id:'test',csrf_token:'test',space_name:'测试空间'};
     await page.evaluate(() => mount('network', [null]));
     await waitText('重新连接');
     assert(!(await body()).includes('扫码加入'));
@@ -58,13 +58,10 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await waitText('重新连接');
     assert(!(await body()).includes('扫码加入'));
     await page.evaluate(() => mount('unauthorized', [{status:401}]));
-    await waitText('扫码加入');
-    await page.evaluate(() => { location.hash='invite=test-token'; mount('invite', [{status:401},{status:503}]); });
-    await waitText('重新连接');
-    assert.equal(await page.evaluate(() => location.hash), '');
-    await page.evaluate(value => { replies = [{status:401},value]; document.querySelector('button').click(); }, valid);
+    await waitText('进入空间');
+    await page.evaluate(value => { replies = [value]; document.querySelector('button').click(); }, valid);
     await waitText('HOME');
-    assert.equal(await page.evaluate(() => requests.filter(path=>path==='/api/visitor/session').length), 2);
+    assert.deepEqual(await page.evaluate(() => requests), ['/api/me', '/api/admin/session']);
     await page.evaluate(() => apiClient.dispatchEvent(new Event('unauthorized')));
     await waitText('会话已结束');
     await page.evaluate(() => root.render(React.createElement(DevicesScreen,{agents:[],unitData:{},connected:false,loading:true})));
@@ -81,7 +78,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       window.useSpaceActivity = () => [];
       window.useActivityTimeline = () => ({events:[]});
       window.useSendIntent = () => ({thinking:false,send(){}});
-      window.SessionBadge = () => null;
+      window.SpaceSettingsDialog = window.SpaceMenu = () => null;
 
       window.snapshots = [];
       apiClient.request = path => path === '/api/devices'
@@ -95,7 +92,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.addScriptTag({content:compile('app/src/components/ChatPanel.jsx')});
     await page.addScriptTag({content:compile('app/src/components/Toast.jsx')});
     await page.addScriptTag({content:compile('app/src/app.jsx')});
-    await page.evaluate(() => root.render(React.createElement(App,{key:'home',session:{actor:'visitor'}})));
+    await page.evaluate(() => root.render(React.createElement(App,{key:'home',session:{session_id:'test'}})));
     await waitText('正在准备你的空间');
     assert(!(await body()).includes('空间伙伴'));
     assert.equal(await page.$('.chat-messages'), null);
@@ -125,7 +122,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     assert((await body()).includes('皮皮灯'));
     assert.equal(await page.$eval('[aria-label="聊天消息"]', input=>input.value), '尚未发送');
     // An empty, successfully loaded space also reveals chat (no endless loading).
-    await page.evaluate(() => root.render(React.createElement(App,{key:'empty',session:{actor:'visitor'}})));
+    await page.evaluate(() => root.render(React.createElement(App,{key:'empty',session:{session_id:'test'}})));
     await waitText('正在准备你的空间');
     await page.evaluate(() => snapshots.shift().resolve([]));
     await waitText('你好，我是空间管家。');
@@ -188,7 +185,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         }
         return {};
       };
-      root.render(React.createElement(App,{key:'admin-toast',session:{actor:'admin',session_id:'test'}}));
+      root.render(React.createElement(App,{key:'scan-toast',session:{session_id:'scan-test'}}));
     });
     await page.setViewport({width:390,height:844});
     await waitText('你好，我是空间管家。');

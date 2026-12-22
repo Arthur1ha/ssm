@@ -144,7 +144,7 @@ def activity_drive(monkeypatch, tmp_path):
     monkeypatch.setattr(free_explore, "go2", SimpleNamespace(is_connected=True))
     drive = free_explore.Drive()
     drive.owner_session_id = activity_id
-    drive._context = ExecutionContext(activity_id, "visitor", False, origin_kind="agent_autonomous")
+    drive._context = ExecutionContext(activity_id, "agent", False, origin_kind="agent_autonomous")
     drive._evaluate_social = AsyncMock()
     return store, drive
 
@@ -247,7 +247,7 @@ async def test_search_adapter_shares_only_real_observation_stages(monkeypatch):
     from cloud.agents.go2.workflows.search import DeviceSearch
     monkeypatch.setattr("cloud.api.intents.publish_agent_event", Mock())
     adapter = object.__new__(DeviceSearch)
-    adapter.context = ExecutionContext("activity", "visitor", False, origin_kind="agent_autonomous")
+    adapter.context = ExecutionContext("activity", "agent", False, origin_kind="agent_autonomous")
     adapter.task_id, adapter.progress_sequence = "search_test", 0
     adapter.on_observation = AsyncMock()
     observation = {"frame_id": "view_1", "observation": {"scene_summary": "白色桌子"}}

@@ -1,11 +1,7 @@
 /* A role's durable identity, autonomous preferences and experience, without a
  * second decision runtime. Keep this mounted when switching back to the canvas. */
-function AgentWorkspace({ agentId, active = true, canEdit = true, onDirtyChange, onBusyChange }) {
-  return canEdit
-    ? <AgentWorkspaceEditor key={agentId} agentId={agentId} active={active} onDirtyChange={onDirtyChange} onBusyChange={onBusyChange}/>
-    : <section className="agent-workspace agent-workspace--restricted" aria-label="智能体">
-      <h2>智能体</h2><p>需要管理员权限</p>
-    </section>;
+function AgentWorkspace({ agentId, active = true, onDirtyChange, onBusyChange }) {
+  return <AgentWorkspaceEditor key={agentId} agentId={agentId} active={active} onDirtyChange={onDirtyChange} onBusyChange={onBusyChange}/>;
 }
 
 function agentProfileDraft(profile) {

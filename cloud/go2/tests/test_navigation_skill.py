@@ -17,7 +17,7 @@ def navigation(monkeypatch, tmp_path):
     from cloud.go2.navigation import target_approach
     monkeypatch.setenv('SSM_EFFECT_LEDGER_DIR', str(tmp_path / 'effects'))
     lease = ControlLease(ttl_s=30)
-    context = ExecutionContext('navigation-test', 'visitor', False, expires_at=int(time.time() + 60))
+    context = ExecutionContext('navigation-test', 'admin', True, expires_at=int(time.time() + 60))
     robot = SimpleNamespace(is_connected=True, _odom_session_id='odom-test')
     navigator = SimpleNamespace(stop_and_confirm=AsyncMock(return_value={'result': 'ok'}),
         go_to=AsyncMock(return_value={'status': 'succeeded', 'task_id': 'physical-task'}),

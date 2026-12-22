@@ -1,7 +1,7 @@
 """Authenticated whiteboards and atomic edits of their internal response rules."""
 from fastapi import APIRouter, Depends, HTTPException
 
-from cloud.api.auth import require_admin_csrf, require_session
+from cloud.api.auth import require_csrf, require_session
 from cloud.agents.common.training import service as training, store, workboards
 from cloud.agents.common.training.workboards import DeleteWorkboard, SaveWorkboard
 from cloud.agents.common.training.responses.validation import ResponsePolicyError
@@ -28,11 +28,11 @@ def list_workboards(unit_id: str, session: dict = Depends(require_session)):
 
 
 @router.post('/api/training/workboards/save')
-def save_workboard(request: SaveWorkboard, session: dict = Depends(require_admin_csrf)):
+def save_workboard(request: SaveWorkboard, session: dict = Depends(require_csrf)):
     return _invoke(workboards.save, request.model_dump(), session)
 
 
 @router.delete('/api/training/workboards/{board_id}')
 def remove_workboard(board_id: str, request: DeleteWorkboard,
-                     session: dict = Depends(require_admin_csrf)):
+                     session: dict = Depends(require_csrf)):
     return _invoke(workboards.remove, board_id, request.model_dump(), session)

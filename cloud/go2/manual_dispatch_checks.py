@@ -34,7 +34,7 @@ def manual_robot(monkeypatch, tmp_path):
 async def test_manual_http_actions_do_not_wait_or_lock_on_missing_posture(manual_robot):
     from cloud.go2.router import go2_command, CommandRequest
     robot, publish, _ = manual_robot
-    context = ExecutionContext('manual-user', 'visitor', False)
+    context = ExecutionContext('manual-user', 'agent', False)
     # A connected robot can lack all joint telemetry. Neither request needs it.
     for command in ('Sit', 'RiseSit', 'Hello'):
         result = await asyncio.wait_for(go2_command(CommandRequest(cmd=command), context), .5)
@@ -71,10 +71,10 @@ async def test_dispatch_context_stays_on_original_action_after_user_goal_changes
     robot, _, _ = manual_robot
     monkeypatch.setattr('cloud.space.user_goals.get_goal_registry', lambda: SimpleNamespace(check=lambda _revision: None))
     monkeypatch.setattr('cloud.api.activity.user_intervention', AsyncMock())
-    original = ExecutionContext('original-user', 'visitor', False, goal_revision=23)
+    original = ExecutionContext('original-user', 'agent', False, goal_revision=23)
     result = await execute_action('Hello', context=original, dispatch_only=True)
     assert result['result'] == 'accepted'
-    with use_context(ExecutionContext('new-user', 'visitor', False, goal_revision=24)):
+    with use_context(ExecutionContext('new-user', 'agent', False, goal_revision=24)):
         record = robot.state_snapshot()['last_action']
         assert record['goal_revision'] == 23
         assert record['trigger_event'] is None
@@ -84,8 +84,8 @@ async def test_dispatch_context_stays_on_original_action_after_user_goal_changes
 async def test_manual_requests_keep_ownership_parameters_and_idempotency(manual_robot):
     from cloud.go2.tools.executor import execute_command_request
     robot, publish, lease = manual_robot
-    context = ExecutionContext('manual-user', 'visitor', False)
-    lease.acquire(ExecutionContext('other-user', 'visitor', False))
+    context = ExecutionContext('manual-user', 'agent', False)
+    lease.acquire(ExecutionContext('other-user', 'agent', False))
     blocked = await execute_command_request('Sit', {}, context=context, dispatch_only=True)
     assert blocked['error'] == 'control_lease_conflict'
     publish.assert_not_awaited()

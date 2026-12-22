@@ -1,4 +1,3 @@
-import httpx
 import json
 import pytest
 
@@ -20,75 +19,28 @@ async def test_admin_cookie_is_signed_httponly_and_csrf_protected(client):
 
 
 @pytest.mark.asyncio
-async def test_persistent_space_qr_is_always_available_and_private(client, app, api_env):
-    store, _mqtt = api_env
-    created_id = json.loads(store.path.read_text(encoding="utf-8"))["invite"]["share_id"]
-    assert created_id
-    assert (await client.get("/api/admin/invite")).status_code == 401
-    csrf = await login_admin(client)
-    initial = await client.get("/api/admin/invite")
-    assert initial.headers["Cache-Control"] == "no-store"
-    assert initial.json()["enabled"] is True
-    assert initial.json()["share_id"] == created_id
-    assert "share_id" not in (await client.get("/api/admin/space")).json()["invite"]
-    for action in ("enable", "disable", "rotate"):
-        assert (await client.post(f"/api/admin/invite/{action}", headers=csrf)).status_code == 404
-    store.update_space(name="Renamed space")
-    assert (await client.get("/api/admin/invite")).json()["share_id"] == created_id
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as visitor:
-        assert (await visitor.post("/api/visitor/session", json={"token": "invalid-token-long-enough"})).status_code == 401
-        exchanged = await visitor.post("/api/visitor/session", json={"token": created_id})
-        assert exchanged.status_code == 200
-        assert exchanged.json()["actor"] == "visitor"
-        assert (await visitor.get("/api/admin/invite")).status_code == 403
-        assert (await visitor.get("/api/me")).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_disabled_space_migrates_once_without_restoring_old_sessions(client, app, api_env):
-    store, _mqtt = api_env
-    data = store.get_space()
-    share_id = data["invite"]["share_id"]
-    data["invite"].update(enabled=False, version=5)
-    store.path.write_text(json.dumps(data), encoding="utf-8")
-    # A stale signed visitor cookie remains invalid after reopening the fixed code.
-    stale_session = auth.new_session("visitor", invite_version=5)
+async def test_retired_invitation_cannot_grant_access(client, api_env):
+    store, _ = api_env
+    old = {**store.get_space(), "name": "Existing", "device_ids": ["go2"],
+           "invite": {"share_id": "old-share", "version": 2}}
+    store.path.write_text(json.dumps(old), encoding="utf-8")
+    stale = {**auth.new_session(), "actor": "visitor", "invite_version": 2}
+    client.cookies.set(auth.SESSION_COOKIE, auth.encode_session(stale))
+    assert (await client.get("/api/me")).status_code == 401
+    assert not auth.session_is_active(stale)
+    assert (await client.post("/api/visitor/session", json={"token": "old-share"})).status_code == 404
+    client.cookies.clear()
     await login_admin(client)
-    current = (await client.get("/api/admin/invite")).json()
-    assert current["share_id"] == share_id
-    assert current["enabled"] is True
-    assert current["version"] == 6
-    assert (await client.get("/api/admin/invite")).json() == current
-    assert json.loads(store.path.read_text(encoding="utf-8"))["invite"] == current
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as visitor:
-        visitor.cookies.set(auth.SESSION_COOKIE, auth.encode_session(stale_session))
-        assert (await visitor.get("/api/me")).status_code == 401
-        visitor.cookies.clear()
-        assert (await visitor.post("/api/visitor/session", json={"token": share_id})).status_code == 200
-        assert (await visitor.get("/api/me")).status_code == 200
+    assert (await client.get("/api/admin/invite")).status_code == 404
+    space = (await client.get("/api/admin/space")).json()
+    assert "invite" not in space
+    assert space["name"] == "Existing"
+    assert space["device_ids"] == ["go2"]
+    assert json.loads(store.path.read_text(encoding="utf-8")) == old
 
 
 @pytest.mark.asyncio
-async def test_existing_hashed_invite_migrates_to_fixed_id(client, app, api_env):
-    import hashlib
-    store, _mqtt = api_env
-    legacy = "previous-invitation-token"
-    data = store.get_space()
-    data["invite"].update(enabled=True, share_id="", token_hash=hashlib.sha256(legacy.encode()).hexdigest(), version=3)
-    store.path.write_text(json.dumps(data), encoding="utf-8")
-    await login_admin(client)
-    current = (await client.get("/api/admin/invite")).json()
-    assert current["share_id"]
-    assert current["version"] == 4
-    assert "token_hash" not in json.loads(store.path.read_text(encoding="utf-8"))["invite"]
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as visitor:
-        assert (await visitor.post("/api/visitor/session", json={"token": legacy})).status_code == 401
-        assert (await visitor.post("/api/visitor/session", json={"token": current["share_id"]})).status_code == 200
-        assert (await client.get("/api/admin/invite")).json()["share_id"] == current["share_id"]
-
-
-@pytest.mark.asyncio
-async def test_admin_only_space_and_fixed_id(client, api_env):
+async def test_space_has_fixed_id(client, api_env):
     api_env[0].update_space(device_ids=["go2"])
     csrf = await login_admin(client)
     response = await client.patch(

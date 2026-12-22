@@ -62,7 +62,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       window.root = ReactDOM.createRoot(document.getElementById('root'));
       window.device = (online = true, key = 'device') => root.render(React.createElement(FsmDevicePage, {
         key, unitId:lamp.unit_id, device:{...lamp,online:online}, liveState:{state:{ism:'ON',ts:Date.now()/1000}},
-        actor:'visitor', sessionId:'chat-test', onBack() {},
+        sessionId:'chat-test', onBack() {},
       }));
       sessionStorage.setItem('ssm_chat:chat-test:device:esp32_desk_led', JSON.stringify([
         {role:'user',text:'旧请求',requestKey:'old'},
@@ -81,13 +81,13 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       'All Card-provided starter questions remain available');
     assert.equal(await page.$eval('.chat-welcome-suggestions',node=>node.previousElementSibling?.textContent.trim().length>0),true,
       'Starter questions must follow the welcome speech inside the message stream');
-    assert.equal(await page.$('.device-page__header .shape-face'), null, 'The device header must not duplicate the input avatar');
-    assert.equal(await page.$$('.chat-input__avatar .shape-face').then(nodes => nodes.length), 1);
+    assert.equal(await page.$$eval('.device-page__header [data-device-agent-settings] .shape-face',nodes=>nodes.length), 1, 'Every session can open agent settings from the device header');
+    assert.equal(await page.$(".chat-input__avatar"), null, "The composer must not duplicate the settings avatar");
     let deviceInputHeight;
     for (const [width, height] of [[320,568],[390,844],[390,520]]) {
       await page.setViewport({width,height});
       await page.$eval('[aria-label="聊天消息"]', input => input.blur());
-      await page.waitForFunction(() => document.querySelector('.chat-input__avatar .shape-face').getBoundingClientRect().width === 48);
+      await page.waitForFunction(() => document.querySelector('.device-header__agent-avatar .shape-face').getBoundingClientRect().width === 32);
       const before = await page.$eval('.chat-input', node => ({
         height:node.getBoundingClientRect().height,
         bottom:node.getBoundingClientRect().bottom,
@@ -99,19 +99,19 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       assert(before.bottom <= height, 'The companion input must remain visible on a short viewport');
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.focus('[aria-label="聊天消息"]');
-      await page.waitForFunction(() => document.querySelector('.chat-input__avatar .shape-face').getBoundingClientRect().width === 36);
+      await page.waitForFunction(() => document.querySelector('.device-header__agent-avatar .shape-face').getBoundingClientRect().width === 32);
       assert.equal(await page.$eval('.chat-input', node => node.getBoundingClientRect().height), before.height,
         'Focusing the input must not increase the composer height');
       assert.equal(await page.$eval('.device-state-workspace', node => node.getBoundingClientRect().height), before.board,
         'The avatar must not take height from the whiteboard');
     }
     await page.$eval('[aria-label="聊天消息"]', input => input.blur());
-    await page.waitForFunction(() => document.querySelector('.chat-input__avatar .shape-face').getBoundingClientRect().width === 48);
-    assert.match(await page.$eval('.chat-input__avatar .shape-face', node => getComputedStyle(node).transitionProperty), /filter/,
+    await page.waitForFunction(() => document.querySelector('.device-header__agent-avatar .shape-face').getBoundingClientRect().width === 32);
+    assert.match(await page.$eval('.device-header__agent-avatar .shape-face', node => getComputedStyle(node).transitionProperty), /filter/,
       'Companion sizing must preserve the avatar offline fade');
     await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
-    assert.equal(await page.$eval('.chat-input__avatar', node => getComputedStyle(node).transitionDuration), '0s');
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face__ambient', node => getComputedStyle(node).animationName), 'none');
+    assert.equal(await page.$eval('.device-header__agent-avatar', node => getComputedStyle(node).transitionDuration), '0s');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face__ambient', node => getComputedStyle(node).animationName), 'none');
     await page.emulateMediaFeatures([]);
     if (process.env.SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
@@ -159,8 +159,8 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       finishCommand({result:'ok',reply:'已经调好了',event_id:'r1'});
     });
     await page.waitForFunction(() => !document.querySelector('[aria-label="聊天消息"]').disabled);
-    await page.waitForSelector('.chat-input__avatar .shape-face[data-emotion="happy"]');
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.behavior), 'idle');
+    await page.waitForSelector('.device-header__agent-avatar .shape-face[data-emotion="happy"]');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.behavior), 'idle');
     assert.equal(await page.$$eval('.chat-messages img', nodes => nodes.length), 1);
     assert.equal(await page.$eval('.chat-messages', node => node.textContent.split('已经调好了').length - 1), 1);
     assert.equal(await page.$$eval('details', nodes => nodes.every(node => !node.open)), true);
@@ -177,17 +177,17 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     await page.evaluate(() => device(false));
     await page.waitForFunction(() => document.querySelector('[aria-label="聊天消息"]').disabled);
     assert.match(await page.$eval('[aria-label="聊天消息"]', node => node.placeholder), /离线/);
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', node => node.dataset.animated), 'false');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', node => node.dataset.animated), 'false');
     await page.evaluate(() => device(true, 'remount'));
     await page.waitForFunction(() => !document.querySelector('[aria-label="聊天消息"]').disabled);
     assert.match(await page.$eval('.chat-messages', node => node.textContent), /已经调好了/);
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.emotion), 'happy', 'Remount must preserve the still-current reply expression');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.emotion), 'happy', 'Remount must preserve the still-current reply expression');
     // Long device tools publish their own source. Keep their in-flight
     // observations, decisions and screenshot in the same request transcript.
     await page.type('.chat-panel [aria-label="聊天消息"]', '去找猫头鹰');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => sent.length === 2);
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.behavior), 'thinking');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.behavior), 'thinking');
     await page.evaluate(() => {
       const run_id = sent[1].run_id;
       const event = (stage, text, more = {}) => apiClient.dispatchEvent(new CustomEvent('server-event', {
@@ -236,19 +236,19 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
       await page.screenshot({path:process.env.SCREENSHOT_DIR+'/device-chat.png'});
     }
-    const expressionBeforeLate = await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.emotion);
+    const expressionBeforeLate = await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.emotion);
     await page.evaluate(() => apiClient.dispatchEvent(new CustomEvent('server-event', {detail:{
       type:'agent_reply',agent_id:lamp.unit_id,run_id:'expired-auto',source:'autonomous',scope:'space',
       activity_id:'ended-activity',event_id:'old-activity-emotion',text:'历史活动的迟到回复',emotion:'angry',ts:Date.now()/1000,
     }})));
     await page.waitForFunction(() => document.querySelector('.chat-messages').textContent.includes('历史活动的迟到回复'));
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.emotion), expressionBeforeLate, 'An ended activity reply must not override the current expression');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.emotion), expressionBeforeLate, 'An ended activity reply must not override the current expression');
     await page.evaluate(() => apiClient.dispatchEvent(new CustomEvent('server-event', {detail:{
       type:'agent_reply',agent_id:lamp.unit_id,run_id:'stale-auto',source:'autonomous',scope:'space',
       event_id:'stale-emotion',text:'过期的回复',emotion:'angry',ts:1,
     }})));
     await page.waitForFunction(() => document.querySelector('.chat-messages').textContent.includes('过期的回复'));
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.emotion), expressionBeforeLate, 'Old server timestamps cannot be converted into fresh animation');
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.emotion), expressionBeforeLate, 'Old server timestamps cannot be converted into fresh animation');
     await page.type('.chat-panel [aria-label="聊天消息"]', '再来一次');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => sent.length === 3);
@@ -258,12 +258,12 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         source:'device_chat',run_id,event_id:'latest-reply',text:'新的请求已经完成',emotion:'relaxed',ts:Date.now()/1000}}));
       finishCommand({result:'ok',reply:'新的请求已经完成',event_id:'latest-reply',emotion:'relaxed'});
     });
-    await page.waitForSelector('.chat-input__avatar .shape-face[data-emotion="relaxed"]');
+    await page.waitForSelector('.device-header__agent-avatar .shape-face[data-emotion="relaxed"]');
     await page.evaluate(() => apiClient.dispatchEvent(new CustomEvent('server-event',{detail:{type:'agent_reply',
       agent_id:lamp.unit_id,source:'device_chat',run_id:sent[1].run_id,event_id:'late-prior-run',
       text:'此前搜索的补充回复',emotion:'angry',ts:Date.now()/1000}})));
     await page.waitForFunction(() => document.querySelector('.chat-messages').textContent.includes('此前搜索的补充回复'));
-    assert.equal(await page.$eval('.chat-input__avatar .shape-face', el => el.dataset.emotion), 'relaxed',
+    assert.equal(await page.$eval('.device-header__agent-avatar .shape-face', el => el.dataset.emotion), 'relaxed',
       'A retained prior run must not override the latest request expression');
     // A new request replaces an in-flight device conversation. Old HTTP/SSE
     // replies cannot finish the new request; late physical receipts remain.
@@ -296,7 +296,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
         definition:{steps:[{transition_ids:['saved-transition'],defaults:{}}]}}],catalog:{transitions:[]}} : {proposals:[]};
       root.render(React.createElement(FsmDevicePage,{
       key:'long-context',unitId:lamp.unit_id,device:lamp,liveState:{state:{ism:'ON',ts:Date.now()/1000}},
-      actor:'visitor',sessionId:'long-context',onBack(){},
+      sessionId:'long-context',onBack(){},
       activityQuestion:{text:'这是需要用户补充的完整活动问题。'.repeat(100)},
       trainingLocation:{unit_id:lamp.unit_id,id:'saved-transition',teaching_id:'long'},
       }));
@@ -332,7 +332,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     })), {type:'textarea',autocomplete:'off',inputMode:'text',enterKeyHint:'send'});
     assert.equal(await page.$('.chat-input__avatar'), null, 'The shared home composer must not acquire a device avatar');
     assert.equal(await page.$eval('.chat-input', node => node.getBoundingClientRect().height), deviceInputHeight,
-      'The device avatar must reuse the same composer height as ordinary chat');
+      'The device chat must reuse the same composer height as ordinary chat');
     assert.equal(await page.$$('.chat-messages details').then(rows=>rows.length),0);
     assert.equal(await page.$$('.chat-messages .shape-face').then(rows=>rows.length),0);
     if(process.env.SCREENSHOT_DIR){await page.setViewport({width:390,height:844});await page.screenshot({path:process.env.SCREENSHOT_DIR+'/ordinary-chat-390.png'});}

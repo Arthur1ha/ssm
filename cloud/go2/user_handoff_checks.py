@@ -48,7 +48,7 @@ def handoff(monkeypatch, tmp_path):
 
 
 def next_goal(session='user'):
-    return ExecutionContext(session, 'visitor', False, expires_at=int(time.time())+60,
+    return ExecutionContext(session, 'admin', True, expires_at=int(time.time())+60,
         goal_revision=get_goal_registry().advance(session))
 
 
@@ -66,7 +66,7 @@ async def fresh_stop_samples(h):
 @pytest.mark.asyncio
 async def test_new_goal_waits_old_finally_and_then_fresh_stop_before_release(handoff):
     h = handoff
-    old_context = ExecutionContext('old-user', 'visitor', False)
+    old_context = ExecutionContext('old-user', 'admin', True)
     old_lease = h.lease.acquire(old_context)
     h.robot._move_control_active = True
     h.robot.manual_velocity(.2, 0, 0, can_continue=lambda: True)
@@ -112,7 +112,7 @@ async def test_new_goal_waits_old_finally_and_then_fresh_stop_before_release(han
 @pytest.mark.parametrize('manual_control', [False, True])
 async def test_accepted_standing_and_old_samples_do_not_release_control(handoff, telemetry, manual_control):
     h = handoff
-    old = h.lease.acquire(ExecutionContext('old-user', 'visitor', False))
+    old = h.lease.acquire(ExecutionContext('old-user', 'admin', True))
     h.robot._move_control_active = manual_control
     stationary(h.robot)  # Cached stationary telemetry predates this stop.
     task = asyncio.create_task(h.service.prepare_user_goal(next_goal(), manual_control=manual_control))
@@ -132,7 +132,7 @@ async def test_accepted_standing_and_old_samples_do_not_release_control(handoff,
 @pytest.mark.asyncio
 async def test_unknown_stop_can_be_confirmed_by_a_later_goal_without_waiting_ttl(handoff):
     h = handoff
-    h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    h.lease.acquire(ExecutionContext('old', 'admin', True))
     first = await h.service.prepare_user_goal(next_goal())
     assert first['physical_stop'] == 'unknown'
     task = asyncio.create_task(h.service.prepare_user_goal(next_goal('next')))
@@ -147,7 +147,7 @@ async def test_unknown_stop_can_be_confirmed_by_a_later_goal_without_waiting_ttl
 async def test_zero_velocity_can_confirm_stop_without_claiming_standing(handoff, posture):
     h = handoff
     h.robot.runtime.body(posture, confirmation='observed')
-    h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    h.lease.acquire(ExecutionContext('old', 'admin', True))
     task = asyncio.create_task(h.service.prepare_user_goal(next_goal()))
     await asyncio.sleep(.02)
     assert not task.done()
@@ -163,7 +163,7 @@ async def test_zero_velocity_can_confirm_stop_without_claiming_standing(handoff,
 async def test_idle_seated_handoff_without_new_telemetry_keeps_lease(handoff):
     h = handoff
     h.robot.runtime.body('sitting', confirmation='observed')
-    original = h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    original = h.lease.acquire(ExecutionContext('old', 'admin', True))
     stationary(h.robot)
     result = await h.service.prepare_user_goal(next_goal())
     assert result['physical_stop'] == 'unknown'
@@ -176,7 +176,7 @@ async def test_idle_seated_handoff_without_new_telemetry_keeps_lease(handoff):
 @pytest.mark.asyncio
 async def test_superseded_handoff_cannot_release_lease_or_dispatch_again(handoff):
     h = handoff
-    old = h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    old = h.lease.acquire(ExecutionContext('old', 'admin', True))
     context = next_goal()
     task = asyncio.create_task(h.service.prepare_user_goal(context))
     await asyncio.sleep(.02)
@@ -192,7 +192,7 @@ async def test_superseded_handoff_cannot_release_lease_or_dispatch_again(handoff
 async def test_duplicate_handoff_does_not_stop_new_same_session_control(handoff):
     h = handoff
     context = next_goal()
-    old = h.lease.acquire(ExecutionContext('old', 'visitor', False))
+    old = h.lease.acquire(ExecutionContext('old', 'admin', True))
     task = asyncio.create_task(h.service.prepare_user_goal(context))
     await asyncio.sleep(.02)
     stationary(h.robot)
@@ -215,7 +215,7 @@ async def test_first_velocity_goal_confirms_stop_and_preserves_explicit_remote_e
     h = handoff
     router = importlib.import_module('cloud.go2.router')
     executor = importlib.import_module('cloud.go2.tools.executor')
-    h.lease.acquire(ExecutionContext('user', 'visitor', False))
+    h.lease.acquire(ExecutionContext('user', 'admin', True))
     h.robot._move_control_active = True  # An explicit prior EnterMoveControl.
     monkeypatch.setattr(router, 'go2', h.robot)
     monkeypatch.setattr(router, 'control_lease', h.lease)
@@ -260,7 +260,7 @@ async def test_first_velocity_goal_confirms_stop_and_preserves_explicit_remote_e
 async def test_manual_handoff_cannot_enable_or_restore_exited_remote_mode(
         handoff, initial_remote, exit_during_wait):
     h = handoff
-    h.lease.acquire(ExecutionContext('user', 'visitor', False))
+    h.lease.acquire(ExecutionContext('user', 'admin', True))
     h.robot._move_control_active = initial_remote
     task = asyncio.create_task(h.service.prepare_user_goal(next_goal(), manual_control=True))
     await asyncio.sleep(.02)

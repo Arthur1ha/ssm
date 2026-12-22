@@ -78,7 +78,7 @@ async def test_activity_search_steps_and_photos_are_journaled_once(tmp_path, mon
     emitted = []
     store.configure(emit=emitted.append)
     search = object.__new__(DeviceSearch)
-    search.context = ExecutionContext(activity_id, "visitor", False, origin_kind="agent_autonomous")
+    search.context = ExecutionContext(activity_id, "agent", False, origin_kind="agent_autonomous")
     search.task_id = "search-activity"
     search.progress_sequence = 0
     state = {"mode": "find_object", "target": "猫头鹰"}
@@ -121,7 +121,7 @@ async def test_late_search_progress_does_not_join_a_new_activity(tmp_path, monke
     monkeypatch.setattr(intents, "_events", broker)
     channel = broker.subscribe("viewer")
     search = object.__new__(DeviceSearch)
-    search.context = ExecutionContext("act_previous", "visitor", False, origin_kind="agent_autonomous")
+    search.context = ExecutionContext("act_previous", "agent", False, origin_kind="agent_autonomous")
     search.task_id, search.progress_sequence = "old-search", 0
     await search.progress("search_observe", {"target": "猫头鹰"})
     assert len(store.events(current)) == 1
@@ -142,7 +142,7 @@ async def test_observation_start_and_result_reach_sse_before_slow_operations(mon
 
     class Replay(DeviceSearch):
         def __init__(self):
-            self.context = ExecutionContext("viewer", "visitor", False)
+            self.context = ExecutionContext("viewer", "admin", False)
             self.task_id = "search-test"
             self.progress_sequence = 0
 

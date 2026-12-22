@@ -192,7 +192,7 @@ async def test_task_stop_never_sends_to_new_lease_owner(monkeypatch):
     from cloud.space.execution import ExecutionContext
     from cloud.go2.router import _stop_task_motion
 
-    old = ExecutionContext("old-session", "visitor", False)
+    old = ExecutionContext("old-session", "agent", False)
     new = ExecutionContext("new-session", "admin", True)
     from cloud.go2.navigation.navigator import navigator
     stop = AsyncMock(return_value={"result": "ok"})

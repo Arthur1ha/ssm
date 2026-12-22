@@ -124,10 +124,25 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
     }, code);
     const waitText = text => page.waitForFunction(text => document.body.innerText.includes(text), {}, text);
 
+    // A shared URL cannot carry credentials, query parameters or fragments.
+    await page.evaluate(() => {
+      history.replaceState(null, '', '/space?private=fixture#token=test');
+      root.render(React.createElement(SpaceShare, {open:true}));
+    });
+    await page.waitForSelector('.space-share canvas');
+    const shared = await page.evaluate(async () => {
+      const Scanner = await loadQrLibrary('scan');
+      const canvas = document.querySelector('.space-share canvas');
+      const value = (await Scanner.scanImage(canvas, {returnDetailedScanResult:true})).data;
+      history.replaceState(null, '', '/');
+      return value;
+    });
+    assert.equal(shared, new URL('/space', page.url()).href);
+
     // The saved PNG itself must include its white border, not just surrounding CSS.
     if (process.env.SSM_CHECK_VERBOSE) console.log("The saved PNG itself must include its white border, not just surrounding CSS.");
     await page.evaluate(() => root.render(React.createElement(DeviceLabelButton, { device: { device_id: 'esp32_desk', name: '灯' } })));
-    await page.click('button');
+    await page.click('#root > button');
     await page.waitForSelector('.device-label-qr canvas');
     const saved = await page.evaluate(async () => {
       const canvas = document.querySelector('.device-label-qr canvas');
@@ -252,7 +267,7 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
 
     // A different QR is decoded but cannot be submitted as a device credential.
     if (process.env.SSM_CHECK_VERBOSE) console.log("A different QR is decoded but cannot be submitted as a device credential.");
-    await page.evaluate(() => { paintCamera('https://example.test/#invite=visitor-token'); mountDialog('wrong-qr'); });
+    await page.evaluate(() => { paintCamera('https://example.test/'); mountDialog('wrong-qr'); });
     await waitText('请使用空间管理中的设备标签');
     assert.equal(await page.$('.device-scan-dialog'), null);
     assert.equal(requests.length, 3);
@@ -326,21 +341,8 @@ const code = 'ssm-device:v1:esp32_desk:abcdefghijklmnopqrstuvwxyz0123456789ABCDE
     await page.waitForFunction(() => tracks.every(track => track.readyState === 'ended') && workerStarts === workerStops);
     await page.evaluate(() => { HTMLMediaElement.prototype.play = nativePlay; window.holdFrames = false; });
 
-    // Space joining shares the same scanner and still receives the invite URL.
-    if (process.env.SSM_CHECK_VERBOSE) console.log("Space joining shares the same scanner and still receives the invite URL.");
-    await page.evaluate(() => {
-      window.joined = [];
-      window.inviteUrl = location.origin + '/#invite=example-visitor-token';
-      paintCamera(inviteUrl);
-      root.render(React.createElement(SessionEntry, { onAdminLogin() {}, onVisitorJoin: value => joined.push(value) }));
-    });
-    await waitText('扫码加入');
-    await page.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent.includes('扫码加入')).click());
-    await page.waitForFunction(() => joined.length === 1);
-    assert.equal(await page.evaluate(() => joined[0] === inviteUrl), true);
-    await page.waitForFunction(() => tracks.every(track => track.readyState === 'ended') && workerStarts === workerStops);
     assert.deepEqual(errors, []);
-    console.log('PASS: saved QR PNG round-trip; real qr-scanner module/Worker camera → device bind with CSRF; native success/fallback; discovery failure closes scanner with toast; retry; wrong QR; permission retry; overlay alignment; closing and playback failure release camera/Worker; late camera acquisition; space invite scanning.');
+    console.log('PASS: saved QR PNG round-trip; real qr-scanner module/Worker camera → device bind with CSRF; native success/fallback; discovery failure closes scanner with toast; retry; wrong QR; permission retry; overlay alignment; closing and playback failure release camera/Worker; late camera acquisition.');
   } catch (error) {
     if (page && !page.isClosed()) console.error('Browser state:', await page.evaluate(() => ({
       text: document.body.innerText, scans: window.scanResults,

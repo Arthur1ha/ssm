@@ -92,7 +92,7 @@ async def test_exploration_and_object_search_navigate_without_configured_range(
             adapters.append(self)
 
     monkeypatch.setattr(search, 'DeviceSearch', Device)
-    context = ExecutionContext('act_explore', 'visitor', False, origin_kind=origin)
+    context = ExecutionContext('act_explore', 'agent' if origin == 'agent_autonomous' else 'admin', False, origin_kind=origin)
     result = await search.run_search('owl' if mode == 'find_object' else '', mode=mode, context=context)
     assert result['reason'] == 'coverage_exhausted'
     assert 'scope' not in result
@@ -241,7 +241,7 @@ async def test_server_owned_search_deadline_and_retry_do_not_replay(monkeypatch,
             calls.append('observe')
             await asyncio.Event().wait()
     monkeypatch.setattr(search, 'DeviceSearch', Waiting)
-    context = ExecutionContext('visitor','visitor',False,expires_at=int(time.time())+60)
+    context = ExecutionContext('admin','admin',False,expires_at=int(time.time())+60)
     result = await search.run_search('owl', context=context, task_id='one', deadline=time.time()+.05)
     assert result['result'] == expected
     assert result['reason'] == ('time_budget_exhausted' if stop_result=='ok' else 'stop_unconfirmed')
