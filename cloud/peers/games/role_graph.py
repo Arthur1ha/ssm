@@ -174,6 +174,7 @@ async def _run(role: str, goal: str, *, context: ExecutionContext, run_id: str,
 async def decide(role: str, phase: str, facts: dict, *, schema: type[BaseModel],
                  instructions: str, thread_id: str, deadline: float,
                  availability: Callable[[], bool] | None = None,
+                 goal: str = "请根据当前游戏阶段和真实事实作出选择。",
                  terminal: bool = False) -> dict:
     """Submit a typed stage choice through the device's ordinary role Graph."""
     identity = hashlib.sha256(f"{role}:{thread_id}:{phase}".encode()).hexdigest()
@@ -186,7 +187,7 @@ async def decide(role: str, phase: str, facts: dict, *, schema: type[BaseModel],
         task_context=lambda: facts, allowed_tools=frozenset({DECISION_TOOL}),
         availability=availability, decision_schema=schema, scope_fields=_scope_fields(),
         terminal=terminal)
-    result = await _run(role, "请根据当前游戏阶段和真实事实作出选择。", context=context,
+    result = await _run(role, goal, context=context,
         run_id="game_decision_" + identity[:32], deadline=deadline, task=task)
     for step in reversed(result.get("tool_results") or result.get("steps") or []):
         receipt = step.get("result") or {}

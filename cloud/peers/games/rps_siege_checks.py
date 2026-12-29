@@ -69,8 +69,22 @@ def test_dog_invitation_asks_lamp_willingness_before_any_identification(monkeypa
 
 
 @pytest.fixture
-async def game_harness(monkeypatch):
+async def game_harness(monkeypatch, tmp_path):
     """Stub device/service imports before entering the real coordinator graph."""
+    from cloud.peers import game_settings
+
+    monkeypatch.setenv("SPACE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SSM_TRAINING_DIR", str(tmp_path / "training"))
+    monkeypatch.setattr(game_settings, "behavior_options", lambda gestures: [])
+    monkeypatch.setattr(game_settings, "_available_gestures",
+                        lambda: {"Dance1": "舞蹈1", "Sit": "坐下", "Hello": "挥手"})
+    monkeypatch.setattr(game_settings, "session_is_active", lambda session: True)
+
+    def save(*, go2=None, lamp=None):
+        request = game_settings.SaveRps(expected_revision=game_settings.load_rps()["revision"],
+                                        branches={"go2": go2, "lamp": lamp})
+        game_settings.save_rps_settings(request, {"space_id": "main", "actor": "admin"})
+
     loop = asyncio.get_running_loop()
 
     def inline_executor(_executor, callback, *args):
@@ -89,7 +103,7 @@ async def game_harness(monkeypatch):
         lamp_choices=["scissors"], dog_choices=["rock"],
         gesture_result="ok", switch_off_gesture_result="ok", performance_result="ok", physical_result="ok", off_result="ok",
         observation={"result": "ok", "message": "桌上的智能灯清楚可见。"}, target_visible=True,
-        agreement=True, interrupt_after=None, interrupt_after_off=False,
+        agreement=True, interrupt_after=None, interrupt_after_off=False, feedback_hook=None,
         physical_results=[], interrupt_decision=None, concurrent_reveal=False,
         search_results=[
             {"result": "ok", "outcome": "nearby", "found": True,
@@ -157,6 +171,8 @@ async def game_harness(monkeypatch):
             assert not any("rules" in row.get("public_result", {}).get("game_rules", {})
                            for row in timeline)
             return {"accepted": fixture.agreement, "speech": "同意这局约定。"}
+        if phase == "feedback":
+            return {"choice": fixture.feedback_choice}
         if phase == "performance":
             return {"command": "Dance2", "speech": "这把你赢了，我来跳个舞。"}
         assert phase == "throw"
@@ -191,6 +207,8 @@ async def game_harness(monkeypatch):
             observations.append(deepcopy(kwargs))
             return fixture.observation
         if name == "go2_sport":
+            if "_feedback_" in kwargs.get("request_id", "") and fixture.feedback_hook:
+                return fixture.feedback_hook()
             if kwargs.get("request_id", "").endswith("_switch_off_gesture"):
                 assert kwargs["request_id"] == "rps_msg_test_rps_switch_off_gesture"
                 assert kwargs["context"].session_id == drive._context.session_id
@@ -234,7 +252,7 @@ async def game_harness(monkeypatch):
         assert kwargs["tool_guard"](name, arguments) is None
         if role == "lamp":
             receipt = await invoke_blocking(execute_physical,
-                action={"turn_off_led": "TURN_OFF", "set_led_steady": "SET_STEADY"}[name],
+                action={"turn_off_led": "TURN_OFF", "set_led_steady": "SET_STEADY", "blink_led": "BLINK"}[name],
                 params=arguments, task_id=kwargs["run_id"])
         else:
             options = kwargs["execution_options"](name, arguments, "locked_action")
@@ -271,12 +289,90 @@ async def game_harness(monkeypatch):
              "activity_id": "act_test_rps", "deadline": time.time()+60,
              "message": {"sender": rps_siege.LAMP, "content": "来玩猜拳攻灯。"},
              "acceptance_message_id": "msg_test_acceptance"}
-    return SimpleNamespace(config=fixture, drive=drive, event=event, agent=agent,
+    return SimpleNamespace(config=fixture, drive=drive, event=event, agent=agent, save=save,
                            messenger=messenger, navigator=navigator, calls=calls,
                            timeline=timeline, decisions=decisions,
                            observations=observations,
                            searches=searches, reveal_started=reveal_started, reveal_release=reveal_release,
                            switch_off_started=switch_off_started, switch_off_release=switch_off_release)
+
+
+async def test_custom_dog_win_after_draw_uses_only_selected_feedback(game_harness):
+    h = game_harness
+    h.config.lamp_choices = ["rock", "scissors"]
+    h.config.dog_choices = ["rock", "rock"]
+    dance = {"unit_id": "go2", "action": "go2_sport", "params": {"cmd": "Dance1"}}
+    blink = {"unit_id": rps_siege.LAMP, "action": "BLINK", "params": {"r": 50, "g": 255, "b": 0, "count": 3}}
+    h.save(go2=[dance, blink])
+    result = await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    assert result == {"result": "ok", "reason": "go2_won_feedback_confirmed", "game_winner": "go2",
+                      "feedback_revision": 1, "confirmed_feedback": [dance, blink]}
+    assert h.calls[-2:] == [("go2_sport", dance["params"]), ("BLINK", blink["params"])]
+    assert not h.searches and ("TURN_OFF", {}) not in h.calls
+    assert h.calls.count(("BLINK", blink["params"])) == 1
+    agreements = [facts["settlement"] for _, phase, facts in h.decisions if phase == "agree"]
+    assert len(agreements) == 2 and all(item["branches"]["go2"] == [dance, blink] for item in agreements)
+
+
+async def test_custom_lamp_win_replaces_autonomous_performance(game_harness):
+    h = game_harness
+    h.config.lamp_choices = ["paper"]
+    sit = {"unit_id": "go2", "action": "go2_sport", "params": {"cmd": "Sit"}}
+    off = {"unit_id": rps_siege.LAMP, "action": "TURN_OFF", "params": {}}
+    h.save(lamp=[off, sit])
+    result = await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    assert result["game_winner"] == "lamp" and result["result"] == "ok"
+    assert h.calls[-2:] == [("TURN_OFF", {}), ("go2_sport", {"cmd": "Sit"})]
+    assert not any(phase == "performance" for _, phase, _ in h.decisions)
+    h.agent.end_peer_game.assert_called_once_with("rps:msg_test_rps", preserve_output=True)
+
+
+@pytest.mark.parametrize("status", ["accepted", "executing", "timeout"])
+async def test_pending_finite_blink_blocks_following_gesture(game_harness, status):
+    h = game_harness
+    h.config.physical_results = ["ok", "ok", status]
+    blink = {"unit_id": rps_siege.LAMP, "action": "BLINK", "params": {"r": 0, "g": 255, "b": 0, "count": 3}}
+    h.save(go2=[blink, {"unit_id": "go2", "action": "go2_sport", "params": {"cmd": "Dance1"}}])
+    result = await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    assert result["game_winner"] == "go2" and result["result"] == "unknown"
+    assert not result["confirmed_feedback"]
+    assert h.calls[-1] == ("BLINK", blink["params"])
+    assert ("go2_sport", {"cmd": "Dance1"}) not in h.calls
+
+
+@pytest.mark.parametrize("change", ["edit", "unknown", "accepted"])
+async def test_feedback_stops_without_replacing_or_replaying_steps(game_harness, change):
+    h = game_harness
+    dance = {"unit_id": "go2", "action": "go2_sport", "params": {"cmd": "Dance1"}}
+    h.save(go2=[dance, {"unit_id": rps_siege.LAMP, "action": "TURN_OFF", "params": {}}])
+
+    def finish_dance():
+        if change == "edit":
+            h.save()
+            return {"result": "ok"}
+        if change == "accepted":
+            return {"result": "ok", "device_result": "accepted"}
+        return {"result": "unknown"}
+
+    h.config.feedback_hook = finish_dance
+    result = await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    assert result["game_winner"] == "go2"
+    assert result["result"] == ("cancelled" if change == "edit" else "unknown")
+    assert result["confirmed_feedback"] == ([dance] if change == "edit" else [])
+    assert h.calls.count(("go2_sport", dance["params"])) == 1
+    assert ("TURN_OFF", {}) not in h.calls and not h.searches
+
+
+async def test_invalid_settings_block_instead_of_falling_back_to_navigation(game_harness, monkeypatch):
+    from cloud.peers import game_settings
+
+    h = game_harness
+    monkeypatch.setattr(game_settings, "load_rps", Mock(side_effect=ValueError))
+    await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    h.messenger.send_result.assert_called_once_with("msg_test_rps", "blocked", task_id="task_test_rps",
+                                                   reason="game_settings_unavailable")
+    assert not h.calls
+    h.agent.begin_peer_game.assert_not_called()
 
 
 async def test_dog_wins_then_searches_nearby_without_metric_location_and_switches_off(game_harness):
@@ -831,3 +927,41 @@ async def test_silent_game_decisions_keep_public_mapping_and_real_round_result(g
     assert verdict['game_round']['winner'] == 'go2'
     assert any(row['event_type'] == 'action_result' and row.get('action') == 'go2_sport'
                and row.get('status') == 'ok' for row in h.timeline)
+
+
+@pytest.mark.parametrize("mode,condition,choice,cmd", [
+    ("conditions", "rock", None, "Dance1"),
+    ("conditions", "paper", None, "Sit"),
+    ("agent", None, "second", "Sit"),
+    ("agent", None, "skip", None),
+])
+async def test_winner_feedback_only_selects_one_authorized_sequence(game_harness, mode, condition, choice, cmd):
+    h = game_harness
+    h.config.feedback_choice = choice
+    sequences = [[{"unit_id": "go2", "action": "go2_sport", "params": {"cmd": name}}]
+                 for name in ("Dance1", "Sit")]
+    h.save(go2={"mode": mode, "condition": condition, "candidates": sequences})
+    result = await rps_siege._execute(h.drive, h.event, "task_test_rps")
+    assert result["result"] == "ok" and result["game_winner"] == "go2"
+    assert [step["params"]["cmd"] for step in result["confirmed_feedback"]] == ([cmd] if cmd else [])
+    assert [role for role, phase, _ in h.decisions if phase == "feedback"] == (["go2"] if choice else [])
+
+
+async def test_changed_library_behavior_stops_remaining_actions(game_harness, monkeypatch):
+    from cloud.peers import game_settings
+    h = game_harness
+    behavior = {"unit_id": "go2", "teaching_id": "celebrate", "revision": 1,
+                "steps": [{"unit_id": "go2", "action": "go2_sport", "params": {"cmd": cmd}}
+                          for cmd in ["Dance1", "Sit"]]}
+    monkeypatch.setattr(game_settings, "behavior_options", lambda gestures: [deepcopy(behavior)])
+    h.save(go2=[{"unit_id": "go2", "teaching_id": "celebrate"}])
+
+    def edit_during_dance():
+        behavior["revision"] += 1
+        return {"result": "ok"}
+
+    h.config.feedback_hook = edit_during_dance
+    result = await rps_siege.GAME.execute(h.drive, h.event, "task_test_rps")
+    assert result["game_winner"] == "go2" and "game_settings_changed" in result["reason"]
+    assert len(result["confirmed_feedback"]) == 1
+    assert ("go2_sport", {"cmd": "Sit"}) not in h.calls

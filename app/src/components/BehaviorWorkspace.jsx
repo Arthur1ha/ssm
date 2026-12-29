@@ -1489,19 +1489,14 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
     return <div className="behavior-decision-editor" data-decision-mode={decision.mode} data-behavior-focus-decision={decision.key}>
       <div className="behavior-editor-body">
         <div className="behavior-trigger">{renderTriggerFields(item,item.definition)}</div>
-        <section className="behavior-response-decision" aria-label="响应决策设置">
-          <label className="response-field"><span>选择方式</span><select aria-label="响应决策" value={decision.mode} disabled={!editable}
-            onChange={event=>updateDecision(item,{mode:event.target.value})}>
-            {Object.entries(ResponsePolicies.modes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-          </select></label>
+        <DecisionFields decision={decision} editable={editable} onChange={patch=>updateDecision(item,patch)}>
           {fixedChoice===decision.key && <div className="behavior-response-choice" role="group" aria-label="选择固定执行的响应">
             <p>选择要固定执行的响应；其他响应保留在当前草稿中，切换决策方式后可恢复。</p>
             {decision.branches.map(branch=><button key={branch.id} type="button" disabled={!editable}
               onClick={()=>updateDecision(item,{mode:'fixed'},{fixedEdgeId:branch.id})}>固定执行：{responseName(branch)}</button>)}
             <button type="button" onClick={()=>setFixedChoice(null)}>取消选择</button>
           </div>}
-          {decision.mode==='agent' && <label className="response-field"><span>决策偏好</span><textarea aria-label="转换智能选择偏好" rows={2} maxLength={4000} value={decision.instructions || ''} disabled={!editable} onChange={event=>updateDecision(item,{instructions:event.target.value})}/></label>}
-        </section>
+        </DecisionFields>
         <section className="behavior-branches" aria-label="候选响应">
           <div className="behavior-branches__heading"><span>候选响应 {decision.branches.length}</span>{editable && decision.mode!=='fixed' && <button type="button" className="behavior-icon-button" aria-label="添加响应" onClick={()=>addBranch(item)}>＋ 添加响应</button>}</div>
           {decision.branches.map(branch=><button key={branch.id} type="button" className="behavior-branches__item"
@@ -1733,10 +1728,7 @@ function BehaviorWorkspace({card,catalog,record,proposal,liveState,runFacts = []
           执行中：{graph.nodes.find(node=>node.id===item.target)?.label}；任务完成并确认停稳后回到{graph.nodes.find(node=>node.id===item.completionTarget)?.label}
         </span>}
         <div className="behavior-execution-type"><span className="behavior-execution-label">执行{addActionButton}</span>
-          {graph.behaviorGraph?<div role="group" aria-label="转换执行内容">
-            <button type="button" aria-pressed={!item.behavior} disabled={!editable} onClick={()=>{if(item.behavior)changeExecution('steps');}}>直接动作</button>
-            <button type="button" aria-pressed={!!item.behavior} disabled={!editable} onClick={()=>{if(!item.behavior)changeExecution('behavior');}}>引用行为</button>
-          </div>:<span className="behavior-execution-caption">直接动作</span>}
+          {graph.behaviorGraph?<ExecutionTypeSwitch reference={item.behavior} editable={editable} onChange={changeExecution}/>:<span className="behavior-execution-caption">直接动作</span>}
         </div>
         {graph.behaviorGraph && !item.behavior && !definition.steps.length && <label className="response-field"><span>动作</span><select aria-label="响应动作" value="" disabled={!editable} onChange={event=>{
           const material=branchActions.find(material=>material.id===event.target.value);if(!material)return;

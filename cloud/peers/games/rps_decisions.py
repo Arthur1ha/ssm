@@ -181,7 +181,13 @@ class ThrowDecision(EmotionModel, DecisionModel):
                         description="不透露本轮出拳的简短发言；双方锁定前不对外展示")
 
 
+class FeedbackDecision(DecisionModel):
+    choice: Literal["first", "second", "skip", "insufficient_information"]
+
+
 def _schema(role: str, phase: str):
+    if phase == "feedback":
+        return FeedbackDecision
     if phase == "identify":
         return LampIdentification if role == "lamp" else Go2Identification
     if phase == "setup":
@@ -198,6 +204,10 @@ def _schema(role: str, phase: str):
 
 
 def _instructions(role: str, phase: str) -> str:
+    if phase == "feedback":
+        return ("胜负已定。你是胜方，仅根据本局事实和 settlement.branches[winner].instructions "
+                "从对应 candidates 选择 first 或 second，只有一个候选时不能选 second。"
+                "可选 skip 不回应，事实不足选 insufficient_information。不能更改胜负、动作参数或自行发起动作。")
     common = EMOTION_INSTRUCTIONS + (
         "你正在参与猜拳攻灯，只决定当前阶段，不能调用设备或替同伴决定。"
         "规则与上下文从提供的数据读取，历史记录只用于策略，不当作新鲜观察。"
@@ -243,8 +253,9 @@ def _instructions(role: str, phase: str) -> str:
         return common + (
             "阅读双方映射与canonical_terms，独立决定是否同意这一整份本局约定。"
             "核对公开颜色名称与RGB是否相符、动作是否可区分；不一致或含糊就拒绝并说明。"
-            "同意表示接受一把定胜负、平局重来与双方映射；狗赢用找物流程接近本局随后确认的灯，"
-            "停稳后用Hello挥手抬前腿象征性按灯，等待真实动作完成反馈后关灯，灯赢狗表演一次。"
+            "同意表示接受一把定胜负、平局重来、双方映射和本局胜负反馈。"
+            "阅读settlement.branches，go2为狗赢、lamp为灯赢，各自为null时才沿用对应默认反馈。"
+            "自定义步骤替换整个对应分支，不附加默认动作。"
             "规则确认后才亮识别色并认灯定位，尚未认灯不是拒绝规则的理由；不宣称已经定位或允许移动。"
             "规则有歧义、映射不合适或当前条件不允许参与就拒绝并说明；拒绝不表示对方能力失效。"
         )

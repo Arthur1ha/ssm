@@ -155,3 +155,19 @@
 - 结束分别保留 `reason/stage/physical_stop=confirmed|unknown/stop_reason?`。旧局晚到回执留原任务，不重开游戏；再次玩须新邀请，停止未知不恢复移动。
 - 内部错误及尝试为 `context_scope=process`；协作子任务只共享一次最终 `task_result`。必要问题及约定才另发消息，过程回执不触发自动往返。
 - 猜拳双方锁定后以 `rps_dispatched/game_throw={round,choices,mapping}` 公开出拳；真实回执确认后 `rps_result/game_round` 加 `winner`。choices 以 unit_id 为键，值为 `rock|scissors|paper`，winner 为 unit_id 或 draw；未锁定不泄露选择，未确认不判胜。赢家与物理履约结果分别记录。
+
+### 互动编排中的猜拳胜负反馈
+
+管理员通过 `GET /api/games/rps_siege` 读取当前空间的 `{game_id:"rps_siege",revision,branches,gestures,behaviors,can_edit}`。双方须在空间中且有对应 Card。初始版本为 0，`gestures` 将可选机器狗命令映射为显示名。`behaviors` 列出可引用行为的 `unit_id,teaching_id,name,revision,steps`，步骤附带准入信息 `admission`。通过 `PUT /api/games/rps_siege` 提交 `{expected_revision,branches}` 原子保存两条分支，返回递增版本的同结构配置。版本冲突返回 409，无效步骤或不可用引用返回 422。保存不启动互动或派发动作。
+
+`branches` 同时包含 `go2` 和 `lamp`，键表示获胜方。每个分支接受以下形式，均不改变出拳和判胜规则。
+
+- `null` 沿用默认反馈。步骤数组表示按顺序执行的固定反馈。
+- `{mode:"conditions",condition,candidates}` 包含两个步骤数组。条件成立选第一个，否则选第二个。`first_round` 判断是否首轮，`rock|paper|scissors` 匹配获胜方本轮出拳。
+- `{mode:"agent",instructions?,candidates}` 包含一至两个步骤数组。获胜方在自身 Graph 中按提示选择候选或跳过，不能自行添加动作或改写参数。
+
+每个步骤数组含 1 至 6 项。直接动作使用 `{unit_id,action,params}`，结构和限制见 [RpsBranches](../cloud/peers/game_settings.py)。机器狗仅可选 `gestures` 中符合当前姿态的命令。灯使用 [灯动作参数](../edge/lamp_contract.py)，须给全参数，颜色可见且闪烁次数有限。
+
+行为引用只保存 `{unit_id,teaching_id}`。可引用同空间、对应设备已启用且符合反馈动作限制的动作链或单路径自动状态图，不触发外部策略，不执行等待、内部选择或循环。开局解析最新可用行为并绑定确切版本。判胜后只执行对应分支，每步派发前复核配置和引用。版本失效、动作失败或结果未确认时停止后续派发，保留已判定的赢家。
+
+管理员通过 `POST /api/games/rps_siege/preview` 提交 `{unit_id,expected_revision,winner?,branches,message}`。设备为本局参与方，`winner` 是当前选中的获胜分支（`go2|lamp|null`），`branches` 是未保存草稿。设备角色仅返回 `{branches,speech}` 编排建议，不保存、不派发设备动作。已有版本变更时返回 409，客户端仅在原草稿与选择仍一致时应用建议。

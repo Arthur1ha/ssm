@@ -40,6 +40,7 @@ from cloud.api.response_preview import router as response_preview_router
 from cloud.agents.common.training import service as training_service
 from cloud.api.people import router as people_router
 from cloud.api.devices import router as devices_router
+from cloud.api.games import router as games_router
 from cloud.api.sessions import router as sessions_router
 from cloud.api.activity import router as activity_router, reconcile_current_activity
 from cloud.api.personality import router as personality_router
@@ -499,6 +500,7 @@ app.include_router(response_policies_router)
 app.include_router(workboards_router)
 app.include_router(response_preview_router)
 app.include_router(devices_router)
+app.include_router(games_router)
 app.include_router(sessions_router)
 app.include_router(intents_router)
 app.include_router(activity_router)

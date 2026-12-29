@@ -27,7 +27,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     });
     await page.goto('http://localhost/');
     for (const file of [process.env.SSM_CHECK_REACT, process.env.SSM_CHECK_REACT_DOM]) await page.addScriptTag({path:file});
-    for (const style of ['tokens','app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library']) await page.addStyleTag({path:`app/styles/${style}.css`});
+    for (const style of ['tokens','app','process','avatars','behavior','behavior-materials','device-workspace','teaching-library','response-policies','workspace','interaction-workspace','interaction-graph','interaction-editor']) await page.addStyleTag({path:`app/styles/${style}.css`});
     if (process.env.SSM_CHECK_FONT) {
       await page.evaluate(async data=>{const f=new FontFace('PresentationCJK',`url(data:font/otf;base64,${data})`);await f.load();document.fonts.add(f);},fs.readFileSync(process.env.SSM_CHECK_FONT).toString('base64'));
       await page.addStyleTag({content:':root{--font-sans:PresentationCJK,sans-serif;--font-mono:PresentationCJK,monospace}input,button{font-family:inherit}'});
@@ -35,6 +35,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     for (const file of ['utils/inputAttributes.js','utils/stateMachine.js','utils/stateSnapshot.js','utils/agentMeta.js','utils/activityView.js','utils/runProcess.js','avatars/registry.js','avatars/presentation.js',
       'components/Icon.jsx','avatars/Avatar.jsx','avatars/CompanionAvatar.jsx','hooks/useTraining.js','hooks/useContinuousVelocity.js','components/TrainingPreview.jsx','components/ActivityMembers.jsx','components/RunProcess.jsx',
       'utils/responsePolicies.js','hooks/useResponsePolicies.js','hooks/useWorkboards.js',
+      'utils/color.js','components/BehaviorMaterials.jsx','interactions/InteractionWorkspace.jsx','interactions/InteractionGraph.jsx','interactions/InteractionEditor.jsx',
       'components/ChatMessages.jsx','components/ChatPanel.jsx','components/ActivityFeed.jsx','components/ConfirmationDialog.jsx','components/TeachingLibrary.jsx','pages/FsmDevicePage.jsx']) {
       await page.addScriptTag({content:compile('app/src/'+file)});
     }
@@ -83,6 +84,106 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
       'Starter questions must follow the welcome speech inside the message stream');
     assert.equal(await page.$$eval('.device-page__header [data-device-agent-settings] .shape-face',nodes=>nodes.length), 1, 'Every session can open agent settings from the device header');
     assert.equal(await page.$(".chat-input__avatar"), null, "The composer must not duplicate the settings avatar");
+    await page.setViewport({width:1440,height:900});
+    await page.evaluate(()=>{
+      window.game={behaviors:[{unit_id:'go2',teaching_id:'welcome',revision:2,name:'开心庆祝',steps:[{action:'go2_sport',params:{cmd:'Hello'}}]}],revision:0,can_edit:true,gestures:{Sit:'坐下',Hello:'挥手'},branches:{go2:null,lamp:null}};
+      apiClient.getGame=async()=>game;
+      apiClient.previewGame=async body=>{
+        window.gameRequest=body;
+        return {speech:'灯赢时坐下。',branches:{go2:null,lamp:[{unit_id:'go2',action:'go2_sport',params:{cmd:'Sit'}}]}};
+      };
+      apiClient.saveGame=async body=>window.game={...game,revision:body.expected_revision+1,branches:body.branches};
+    });
+    assert.deepEqual(await page.$$eval('.teaching-library__group',nodes=>nodes.map(node=>node.ariaLabel)),['任务编排','行为库','互动编排']);
+    await page.click('[data-interaction-id="rps_siege"]');
+    await page.waitForSelector('[data-game-winner="lamp"]');
+    const captureGraph=async name=>{
+      if(!process.env.SCREENSHOT_DIR)return;
+      fs.mkdirSync(process.env.SCREENSHOT_DIR,{recursive:true});
+      await page.screenshot({path:process.env.SCREENSHOT_DIR+'/'+name+'.png'});
+    };
+    await page.waitForSelector('[aria-label="查看胜负规则"]');
+    await captureGraph('interaction-overview');
+    await page.click('[aria-label="查看胜负规则"]');
+    await page.waitForSelector('[aria-label="关闭胜负规则"]');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[aria-label="关闭胜负规则"]',{hidden:true});
+    const scaleLabel=()=>page.$eval('[aria-label="适应画布"]',el=>el.textContent);
+    const initialScale=await scaleLabel();
+    await page.click('[aria-label="放大画布"]');
+    assert.notEqual(await scaleLabel(),initialScale);
+    await page.click('[aria-label="适应画布"]');
+    await page.click('[data-game-winner="lamp"]');
+    await page.click('.chat-welcome-suggestions li:last-child button');
+    await page.waitForSelector('[aria-label="第1步动作"]');
+    assert.deepEqual(await page.evaluate(()=>[gameRequest.winner,gameRequest.unit_id,game.revision,sent.length]),
+      ['lamp','esp32_desk_led',0,0],'Editing the game only changes the draft');
+    await page.click('[data-game-winner="go2"]');
+    await page.select('[aria-label="添加动作"]','BLINK');
+    await page.waitForSelector('[aria-label="闪烁次数"]');
+    await page.click('[aria-label="关闭节点编辑"]');
+    await page.click('[data-interaction-action="go2:0:0"]');
+    await page.waitForSelector('.game-feedback__step[data-selected="true"]');
+    assert.equal(await page.evaluate(()=>document.activeElement.ariaLabel),'第1步动作');
+    await page.select('[aria-label="第1步动作"]','0');
+    assert.match(await page.$eval('[data-interaction-action="go2:0:0"]',el=>el.textContent),/开心庆祝/);
+    await page.select('[aria-label="第1步引用行为"]','BLINK');
+    await captureGraph('interaction-workspace');
+    await page.select('[aria-label="响应决策"]','conditions');
+    await page.select('.interaction-candidate:last-child [aria-label="添加动作"]','Hello');
+    await page.click('[aria-label="关闭节点编辑"]');
+    await captureGraph('interaction-branches');
+    await page.click('[data-interaction-decision="go2"]');
+    await page.select('[aria-label="响应决策"]','fixed');
+    await page.click('.game-feedback .behavior-response-choice button');
+    await page.waitForSelector('[data-interaction-decision="go2"]',{hidden:true});
+    await page.click('.teaching-library__base');
+    await page.waitForSelector('#teaching-navigation-title');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#teaching-navigation-title',{hidden:true});
+    await page.click('[aria-label="保存互动编排"]');
+    await page.waitForFunction(()=>game.revision===1 && document.querySelector('.interaction-workspace').ariaBusy==='false');
+    assert.deepEqual(await page.evaluate(()=>[game.branches.go2[0].params.count,game.branches.lamp[0].params.cmd,sent.length]),[3,'Sit',0]);
+    await page.click('.game-feedback__title button');
+    await page.click('[aria-label="保存互动编排"]');
+    await page.waitForFunction(()=>game.revision===2 && document.querySelector('.interaction-workspace').ariaBusy==='false');
+    assert.deepEqual(await page.evaluate(()=>[game.branches.go2,game.branches.lamp[0].params.cmd]),[null,'Sit']);
+    await page.click('.teaching-library__base');
+    await page.waitForSelector('.chat-welcome-suggestions');
+    // No device page, teaching library, training hook, or task board supplies editor state.
+    await page.evaluate(()=>{
+      window.standalone=document.body.appendChild(document.createElement('div'));
+      standalone.style.cssText='position:fixed;inset:0;z-index:999;background:var(--color-bg)';
+      window.interactionRoot=ReactDOM.createRoot(standalone);
+      interactionRoot.render(React.createElement(InteractionWorkspace,{card:lamp}));
+    });
+    await page.waitForSelector('[data-game-winner="go2"]');
+    await page.click('[data-game-winner="go2"]');
+    await page.select('[aria-label="响应决策"]','conditions');
+    await page.select('[aria-label="判断条件"]','rock');
+    await page.click('.interaction-candidate [aria-label="转换执行内容"] button:last-child');
+    await page.select('[aria-label="添加引用行为"]','0');
+    await page.select('.interaction-candidate:last-child [aria-label="添加动作"]','Hello');
+    await page.click('[aria-label="保存互动编排"]');
+    await page.waitForFunction(()=>game.revision===3);
+    await page.waitForSelector('[data-interaction-decision="go2"]');
+    await page.click('[data-interaction-action="go2:1:0"]');
+    assert.equal(await page.$eval('.game-feedback__step[data-selected="true"] select',el=>el.value),'Hello');
+    await captureGraph('interaction-conditions');
+    assert.deepEqual(await page.evaluate(()=>game.branches.go2.candidates[0]),[{unit_id:'go2',teaching_id:'welcome'}]);
+    await page.select('[aria-label="响应决策"]','agent');
+    await page.type('[aria-label="转换智能选择偏好"]','优先庆祝');
+    await page.click('[aria-label="保存互动编排"]');
+    await page.waitForFunction(()=>game.revision===4);
+    assert.deepEqual(await page.evaluate(()=>[game.branches.go2.instructions,game.branches.go2.mode,sent.length]),['优先庆祝','agent',0]);
+    await page.click('[aria-label="关闭节点编辑"]');
+    await captureGraph('interaction-agent');
+    await page.evaluate(()=>{interactionRoot.unmount();standalone.remove();});
+    if(process.argv.includes("--interaction-only")){
+      assert.deepEqual(errors, []);
+      console.log("PASS: interaction canvas, rules, zoom, node selection, branch edits, references, draft chat, isolated saves and standalone mounting.");
+      return;
+    }
     let deviceInputHeight;
     for (const [width, height] of [[320,568],[390,844],[390,520]]) {
       await page.setViewport({width,height});
@@ -434,6 +535,7 @@ const compile = file => sucrase.transform(fs.readFileSync(file, 'utf8'), {transf
     // key-scroll animation. Let End settle before testing the opposite key.
     await page.waitForFunction(() => window.__chatKeyboardEndSettled);
     await page.waitForSelector('.chat-panel__latest',{hidden:true});
+    await page.focus('.chat-panel__scroll');
     await page.keyboard.press('Home');
     await page.waitForSelector('.chat-panel__latest');
     await page.evaluate(()=>{

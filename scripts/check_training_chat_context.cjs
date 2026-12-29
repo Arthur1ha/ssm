@@ -6,7 +6,7 @@ const page=fs.readFileSync('app/src/pages/FsmDevicePage.jsx','utf8');
 const handler=page.slice(page.indexOf('  const handleSend = async (text, options = {}) => {'),page.indexOf('  const isGo2 ='));
 async function chat(selection,draft,{pendingRunId=null,resume=false,unitId='esp32_desk_led'}={}){
   const writes=[],clears=[];
-  const scope={continuousVelocity:{stop:async()=>{}},activeRun:{current:null},pendingRuns:{current:new Map()},
+  const scope={offline:false,agentSettingsOpen:false,agentBusy:false,continuousVelocity:{stop:async()=>{}},activeRun:{current:null},pendingRuns:{current:new Map()},
     stoppingRef:{current:false},BehaviorDraft,
     pendingRunId,unitId,crypto,forgetRun(){},retainRun(){},nextRequestId:{current:0},
     setMessages(){},setSending(){},setBusyProgress(){},setPendingRunId(){},setPendingQuestion(){},activityQuestion:null,

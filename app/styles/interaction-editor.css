@@ -1,0 +1,73 @@
+/* A bounded properties panel keeps the selected path visible above it. */
+.game-feedback {
+  display: flex; flex-direction: column; flex: none; max-height: 42%; min-height: 0;
+  border-top: 1px solid var(--color-border-strong);
+  background: var(--color-surface-1); color: var(--color-text-muted);
+}
+.game-feedback__title, .game-feedback__step {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
+}
+.game-feedback__title {
+  padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border);
+}
+.game-feedback__title button:first-of-type { margin-left: auto; }
+.game-feedback__body {
+  min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: var(--space-2) var(--space-4); scroll-padding: var(--space-2);
+}
+.game-feedback p, .game-feedback small {
+  font-size: var(--text-caption); color: var(--color-text-muted); margin-block: var(--space-1);
+}
+.game-feedback small { width: 100%; overflow-wrap: anywhere; }
+.game-feedback .behavior-response-decision {
+  flex-flow: row wrap; gap: var(--space-2) var(--space-4); border: none; padding: 0;
+}
+.game-feedback .response-field {
+  display: flex; flex-flow: row wrap; margin: 0; align-items: center; gap: var(--space-2); flex: 1 1 210px;
+}
+.game-feedback .response-field :is(select,textarea) { flex: 1 1 120px; min-width: 0; }
+.game-feedback .behavior-response-choice { flex-basis: 100%; }
+.game-feedback select, .game-feedback input, .game-feedback textarea {
+  max-width: 100%; min-height: 32px; padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong); border-radius: var(--radius-btn);
+  background: var(--color-surface-2); color: var(--color-text); font: inherit;
+}
+.game-feedback input { width: 7ch; }
+.game-feedback textarea { resize: vertical; }
+.game-feedback .behavior-color-swatch { width: 28px; height: 28px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); }
+.game-feedback :is(select,.behavior-color-swatch,button):enabled { cursor: pointer; }
+.game-feedback :is(select,input,textarea,.behavior-color-swatch):hover:enabled { border-color: var(--color-text-muted); }
+.game-feedback :is(select,input,textarea,.behavior-color-swatch):active:enabled { border-color: var(--color-accent); }
+.game-feedback :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.game-feedback :is(select,input,textarea,button):disabled { opacity: .5; }
+.game-feedback .behavior-execution-type {
+  flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-1); justify-content: start;
+}
+.game-feedback :is(.behavior-response-choice,.behavior-execution-type,.behavior-step__tools) button:enabled:hover {
+  color: var(--color-text); background: var(--color-surface-3);
+}
+.game-feedback :is(.behavior-response-choice,.behavior-execution-type,.behavior-step__tools) button:active:enabled {
+  background: var(--color-surface-2); color: var(--color-accent);
+}
+.interaction-candidate { padding-block: var(--space-1); }
+.interaction-candidate + .interaction-candidate {
+  padding-top: var(--space-2); margin-top: var(--space-1); border-top: 1px solid var(--color-border);
+}
+.game-feedback__step {
+  margin-block: var(--space-1); padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border); border-radius: var(--radius-btn);
+}
+.game-feedback__step[data-selected=true] {
+  border-color: var(--color-accent-border); background: var(--color-accent-dim);
+}
+.game-feedback__step[data-selected=true] .behavior-step__number {
+  background: var(--color-accent); color: var(--color-brand-foreground);
+}
+.game-feedback__step select { min-width: 0; }
+@container (max-width: 380px) {
+  .game-feedback__title, .game-feedback__body { padding: var(--space-2); }
+}
+@media (pointer: coarse) {
+  .game-feedback :is(input,select,button) { min-height: var(--button-height-touch); }
+  .game-feedback :is(input,select) { font-size: var(--text-input); }
+}

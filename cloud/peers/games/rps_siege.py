@@ -61,6 +61,18 @@ def _available(sender: str, target: str) -> bool:
     return {sender, target} == {LAMP, "go2"}
 
 
+def _device_receipt(outcome, tool):
+    """A successful Graph or an accepted command cannot confirm a game step."""
+    steps = outcome.get("tool_results") or outcome.get("steps") or []
+    receipt = next((entry.get("result") for entry in reversed(steps)
+                    if entry.get("tool") == tool), None)
+    if not receipt:
+        return {"result": "unknown", "error": outcome.get("error") or "game_subtask_unconfirmed"}
+    if receipt.get("device_result") == "accepted":
+        return {**receipt, "result": "accepted"}
+    return receipt
+
+
 async def _execute(drive, event: dict, task_id: str) -> dict | None:
     from cloud.esp32.service import get_agent
     from cloud.go2.connection import go2
@@ -68,6 +80,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
     from cloud.space.activity import get_activity_store
     from cloud.space.context import get_space_context
     from cloud.api.intents import _dispatch_mqtt_task
+    from cloud.peers.game_settings import load_rps
 
     messenger = event["messenger"]
     activity_id = event.get("activity_id")
@@ -88,6 +101,11 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
     if agent is None:
         blocked("lamp_agent_unavailable", "猜拳暂时无法开局：灯的智能体服务不可用。")
         return
+    try:
+        settings = await asyncio.to_thread(load_rps)
+    except (ValueError, OSError):
+        blocked("game_settings_unavailable", "猜拳暂时无法开局，请检查已保存的游戏编排。")
+        return
     context = replace(drive._context, expires_at=int(deadline), persist=False)
     lamp_epoch = agent._autonomy_epoch, agent._command_epoch
     # Guessing and performing do not require a navigation map. The full
@@ -95,7 +113,8 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
     odom_session = getattr(go2, "_odom_session_id", None)
     owner = "rps:" + invitation_id
     adjudicated_winner = None
-    lamp_off_confirmed = False
+    lamp_prize_confirmed = False
+    confirmed_feedback = []
 
     def check():
         from .scope import game_scope_available
@@ -115,6 +134,18 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         # A temporarily stale map while thinking/dancing is not a new epoch.
         if odom_session is not None and getattr(go2, "_odom_session_id", None) != odom_session:
             raise GameStopped("odom_session_changed")
+
+    def check_action():
+        check()
+        if adjudicated_winner is not None:
+            # The agreement binds this game to one snapshot. Do not replace
+            # an edited branch with either its new actions or the defaults.
+            try:
+                current = load_rps()
+            except (ValueError, OSError) as exc:
+                raise GameStopped("game_settings_unavailable") from exc
+            if current != settings:
+                raise GameStopped("game_settings_changed")
 
     event_counts = {}
 
@@ -139,6 +170,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         return {"game": GAME.metadata(), "space": get_space_context(LAMP if role == "lamp" else "go2", state=agent._state),
                 "invitation": event["message"].get("content", ""),
                 "canonical_terms": state.get("terms"), "proposals": state.get("proposals"),
+                "settlement": settings,
                 "setup_observation": state.get("observation"),
                 "lamp_identification": state.get("identification"),
                 "target_identification": state.get("target_identification"),
@@ -165,7 +197,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         check()
 
         def guard(name, arguments):
-            check()
+            check_action()
             if name != tool or arguments != params:
                 return {"result": "rejected", "error": "game_action_changed"}
             return None
@@ -194,7 +226,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
             # outer model to rewrite the locked target and replay the search.
             terminal_search = name == "go2_navigate" and receipt.get("result") in {
                 "error", "blocked", "rejected"}
-            return {**receipt, "final": complete or terminal_search or receipt.get("result") == "cancelled"}
+            return {**receipt, "final": complete or terminal_search or receipt.get("result") in {"accepted", "cancelled"}}
 
         result = await run_device_task(
             "go2", "执行本局已经锁定的动作；不改变本局约定或补充其他动作。",
@@ -206,31 +238,28 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
             parent_run_id=invitation_id,
             share_result=False, reply_required=False,
             instructions="内部失败在原任务中处理，未知物理结果不得重发；过程无需向同伴报幕。")
-        steps = result.get("tool_results") or result.get("steps") or []
-        receipt = next((step.get("result") for step in reversed(steps)
-                        if step.get("tool") == tool), None)
+        receipt = _device_receipt(result, tool)
         check()
         if tool == 'go2_navigate' and receipt and receipt.get('result') == 'ok' and receipt.get('request_id') not in issued_request_ids:
             return {**receipt, 'result': 'blocked', 'error': 'game_navigation_request_mismatch'}
-        return receipt or {"result": result.get("result", "unknown"),
-                           "error": result.get("error", "game_subtask_unconfirmed")}
+        return receipt
 
     async def physical(action, params, step):
-        nonlocal lamp_off_confirmed
+        nonlocal lamp_prize_confirmed
         check()
         physical_id = "task_" + uuid.uuid5(uuid.NAMESPACE_URL, owner + ":" + step).hex
 
         def dispatch(unit_id, cmd, arguments, ctx, source, *, task_id=None):
-            check()
+            check_action()
             if unit_id != LAMP or cmd != action or arguments != params:
                 raise PermissionError("game_action_changed")
             return _dispatch_mqtt_task(unit_id, cmd, arguments,
                 {"session_id": ctx.session_id, "actor": ctx.actor, "persist": False,
                  "expires_at": ctx.expires_at}, source="peer_autonomous", task_id=task_id)
 
-        tool = {"TURN_OFF": "turn_off_led", "SET_STEADY": "set_led_steady"}[action]
+        tool = {"TURN_OFF": "turn_off_led", "SET_STEADY": "set_led_steady", "BLINK": "blink_led"}[action]
         def guard(name, arguments):
-            check()
+            check_action()
             if name != tool or arguments != params:
                 return {"result": "rejected", "error": "game_action_changed"}
             return None
@@ -240,23 +269,19 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
             allowed_tools=frozenset({tool}), tool_guard=guard,
             initial_tool=(tool, {**params, "final": True}), dispatch=dispatch,
             result_transform=lambda _name, _params, receipt: {
-                **receipt, "final": receipt.get("result") in {"ok", "cancelled"}},
+                **receipt, "final": receipt.get("result") in {"ok", "accepted", "cancelled"}},
             availability=available, parent_run_id=invitation_id,
             share_result=False, reply_required=False,
             instructions="内部失败在原任务内处理，未知结果不得重复派发；无需逐步发言。")
-        steps = outcome.get("steps") or outcome.get("tool_results") or []
-        result = next((entry.get("result") for entry in reversed(steps)
-                       if entry.get("tool") == tool), None) or {
-            "result": outcome.get("result", "unknown"),
-            "error": outcome.get("error", "game_subtask_unconfirmed")}
+        result = _device_receipt(outcome, tool)
         record("action_result", "", public_result=result,
                role="lamp", action=action, arguments=params, status=result.get("result", "unknown"),
                task_id=result.get("task_id", physical_id))
         if result.get("result") != "ok":
             raise GameStopped("lamp_action_unconfirmed:" + str(result.get("error") or result.get("result")))
-        if step == "prize:off":
+        if adjudicated_winner is not None and action in {"SET_STEADY", "TURN_OFF"}:
             # Keep this receipt even if a user intervenes immediately after it.
-            lamp_off_confirmed = True
+            lamp_prize_confirmed = True
         check()
         return result
 
@@ -391,7 +416,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         return {"winner": winner, "history": history}
 
     async def approach(state):
-        check()
+        check_action()
         target = state["target_identification"]["target"]
         search_id = "rps_" + invitation_id + "_lamp"
         record("action", "", action="go2_navigate", arguments={"target_type": "visual", "target": target}, task_id=search_id)
@@ -407,7 +432,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         return {"arrived": True}
 
     async def switch_off(state):
-        check()
+        check_action()
         if not state.get("arrived"):
             raise GameStopped("arrival_not_confirmed")
         gesture_id = f"rps_{invitation_id}_switch_off_gesture"
@@ -424,7 +449,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
 
     async def perform(state):
         answer = await decision("go2", "performance", state)
-        check()
+        check_action()
         record("message", answer.get("speech"), emotion=answer.get("emotion"))
         record("action", "", action="go2_sport", arguments={"cmd": answer["command"]})
         result = await dog_task("go2_sport", {"cmd": answer["command"]},
@@ -437,13 +462,81 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
         check()
         return {"result": "ok", "reason": "lamp_won_performance_confirmed"}
 
+    async def custom_feedback(state):
+        winner = state["winner"]
+        branch = settings["branches"][winner]
+        check_action()
+        if isinstance(branch, list):
+            sequence = branch
+        else:
+            if branch["mode"] == "conditions":
+                condition = branch["condition"]
+                match = (state["round"] == 1 if condition == "first_round"
+                         else state["history"][-1][winner] == condition)
+                choice = "first" if match else "second"
+            else:
+                choice = (await decision(winner, "feedback", state))["choice"]
+                check_action()
+            record("action_result", "", role=winner, stage="feedback_selection",
+                   public_result={"mode": branch["mode"], "choice": choice})
+            if choice in {"skip", "insufficient_information"}:
+                return {"result": "ok", "reason": winner + "_won_feedback_" + choice}
+            position = {"first": 0, "second": 1}.get(choice)
+            if position is None or position >= len(branch["candidates"]):
+                raise GameStopped("invalid_feedback_choice")
+            sequence = branch["candidates"][position]
+
+        # References stay in the saved branch. Only this run sees the pinned
+        # physical steps, each subject to the original device task guard.
+        bindings = {(b["unit_id"], b["teaching_id"]): b for b in settings.get("behaviors", [])}
+        ordered = []
+        for item in sequence:
+            if "teaching_id" in item:
+                binding = bindings[item["unit_id"], item["teaching_id"]]
+                ordered.extend(binding["steps"])
+            else:
+                ordered.append(item)
+        for index, step in enumerate(ordered):
+            check_action()
+            if admission := step.get("admission"):
+                snapshot = (go2.state_snapshot() if step["unit_id"] == "go2" else
+                            agent._state.actuator_snapshot().get(LAMP, {}).get("state") or {})
+                parent = admission["parent"]
+                if (snapshot.get(admission["field"]) not in admission["sources"]
+                        or parent and snapshot.get(parent["state_field"]) != parent["state"]):
+                    raise GameStopped("feedback_source_unavailable")
+            action, params = step["action"], step["params"]
+            identity = f"feedback_{winner}_{settings['revision']}_{index}"
+            if step["unit_id"] == LAMP:
+                await physical(action, params, identity)
+            elif step["unit_id"] == "go2" and action == "go2_sport":
+                request_id = f"rps_{invitation_id}_{identity}"
+                record("action", "", action=action, arguments=params, task_id=request_id)
+                result = await dog_task(action, params, request_id)
+                record("action_result", "", public_result=result, action=action, arguments=params,
+                       status=result.get("result", "unknown"), task_id=result.get("command_request_id") or request_id)
+                if result.get("result") != "ok":
+                    raise GameStopped("game_feedback_unconfirmed:" + str(result.get("error") or result.get("result")))
+            else:
+                raise GameStopped("game_settings_unavailable")
+            confirmed_feedback.append(step)
+        return {"result": "ok", "reason": winner + "_won_feedback_confirmed"}
+
+    def after_reveal(state):
+        winner = state["winner"]
+        if winner == "draw":
+            return "next_round"
+        if settings["branches"][winner] is not None:
+            return "custom_feedback"
+        return "approach" if winner == "go2" else "perform"
+
     def next_round(state):
         return {"round": state["round"] + 1, "choices": {}}
 
     graph = StateGraph(SiegeState)
     for name, node in (("identify", identify), ("recognize", recognize), ("setup", setup), ("agree", agree), ("choose", choose),
                        ("reveal", reveal), ("approach", approach), ("switch_off", switch_off), ("perform", perform),
-                       ("next_round", next_round)):
+                       ("custom_feedback", custom_feedback), ("next_round", next_round)):
         graph.add_node(name, node)
     graph.add_edge(START, "setup")
     graph.add_edge("identify", "recognize")
@@ -451,7 +544,8 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
     graph.add_edge("setup", "agree")
     graph.add_conditional_edges("agree", lambda s: END if s.get("result") else "identify")
     graph.add_edge("choose", "reveal")
-    graph.add_conditional_edges("reveal", lambda s: {"go2": "approach", "lamp": "perform", "draw": "next_round"}[s["winner"]])
+    graph.add_conditional_edges("reveal", after_reveal)
+    graph.add_edge("custom_feedback", END)
     graph.add_edge("approach", "switch_off")
     graph.add_edge("next_round", "choose")
     graph.add_edge("switch_off", END)
@@ -517,7 +611,7 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
                 if stopped.get("result") != "ok":
                     status, reason = "unknown", "stop_unconfirmed:" + reason
         finally:
-            agent.end_peer_game(owner, preserve_output=lamp_off_confirmed)
+            agent.end_peer_game(owner, preserve_output=lamp_prize_confirmed)
         if adjudicated_winner and status != "ok":
             reason = adjudicated_winner + "_won:" + reason
         await drive._advance_task(goal, stage="finish", result={"result": status, "reason": reason,
@@ -525,12 +619,15 @@ async def _execute(drive, event: dict, task_id: str) -> dict | None:
     record("action_result", "", stage="settlement", reason=reason, status=status,
            public_result={"result": status, "reason": reason})
     messenger.send_result(event["message_id"], status, task_id=task_id, reason=reason)
-    return {"result": status, "reason": reason, "game_winner": adjudicated_winner}
+    outcome = {"result": status, "reason": reason, "game_winner": adjudicated_winner}
+    if settings["branches"].get(adjudicated_winner) is not None:
+        outcome.update(feedback_revision=settings["revision"], confirmed_feedback=confirmed_feedback)
+    return outcome
 
 
 GAME = Game(
     game_id=GAME_ID, name="猜拳攻灯",
-    description="灯与狗自选颜色和动作映射，一把定胜负，平局重来；狗赢过去关灯，灯赢狗表演。",
+    description="灯与狗自选颜色和动作映射，一把定胜负，平局重来，胜负反馈可编排。",
     participants=(LAMP, "go2"), bidirectional=True, requires_idle=True,
     available=_available, execute=_execute, on_invitation=on_invitation,
     on_acceptance=on_acceptance, acceptance="", invitation_ttl_s=900,
@@ -543,7 +640,8 @@ GAME = Game(
            "不规定固定映射，双方确认后本局冻结，不协商回合数或推进距离。"
            "双方私下独立选拳并锁定后并发派发变色和动作，不等待一方完成才派发另一方；派发时公开拳型，真实回执返回前保持展示。设备与网络存在时延，不承诺物理上精确同步。不能根据对方本轮选择改拳。石头胜剪刀、剪刀胜布、布胜石头；"
            "一把定胜负，平局原地重来，直到分出胜负或本局期限到达。展示须灯物理回执与狗真实动作反馈均确认才能判拳。"
-           "狗赢后接近约定的灯，挥手抬前腿象征性按灯，再关灯，不要求实际碰灯；"
+           "胜负反馈以本局settlement.branches中胜方对应的分支为准，已编排分支按顺序执行，不追加默认动作。"
+           "分支为null时沿用该胜方的默认反馈：狗赢后接近约定的灯，挥手抬前腿象征性按灯，再关灯，不要求实际碰灯；"
            "灯赢后由狗结合当前条件选择一个支持的表演动作，可以跳舞或其他动作，须真实完成回执。"
            "猜拳胜负与后续动作完成分开记录，导航、抬前腿、关灯或表演失败不能改判输赢，未确认不能声称兑现成功。"
            "设备动作由各自工具执行并核验，交流只补充当前必要的约定、发现、疑问和结果。"),

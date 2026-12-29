@@ -1,0 +1,62 @@
+/* Interaction nodes use the board's shared iconography and neutral wires. */
+.interaction-graph {
+  flex:1 1 auto; position:relative; min-height:0; min-width:0; overflow:hidden;
+  background:var(--color-bg); color:var(--color-text); font-size:var(--text-body);
+}
+.interaction-graph__viewport {
+  position:absolute; inset:0; display:flex; overflow:auto; overscroll-behavior:contain;
+  cursor:grab; user-select:none; scrollbar-width:thin;
+}
+.interaction-graph__viewport:active { cursor:grabbing; }
+.interaction-graph__bounds { margin:auto; flex:none; overflow:clip; }
+.interaction-graph__world { position:relative; transform-origin:top left; }
+.interaction-graph__world > svg { position:absolute; inset:0; color:var(--color-text-dim); pointer-events:none; }
+.interaction-graph button {
+  font-family:inherit; color:inherit; cursor:pointer; line-height:var(--leading-tight);
+}
+.interaction-graph .interaction-node {
+  position:absolute; display:flex; align-items:center; justify-content:center; gap:var(--space-2);
+  box-sizing:border-box; padding:0 var(--space-2); white-space:nowrap;
+  background:var(--color-surface-1); color:var(--color-text); border:1px solid var(--color-border-strong);
+  border-radius:var(--radius-md); font-size:var(--text-body);
+}
+.interaction-node .behavior-kind-icon { flex:none; width:16px; height:16px; }
+.interaction-node span { color:var(--color-text-muted); font-size:var(--text-secondary); }
+.interaction-node strong { overflow:hidden; text-overflow:ellipsis; font-weight:var(--weight-title); }
+.interaction-graph .interaction-terminal { border-radius:var(--radius-pill); font-size:var(--text-secondary); }
+.interaction-terminal i { width:9px; height:9px; border-radius:var(--radius-circle); background:currentColor; }
+.interaction-terminal--end i { outline:1px solid currentColor; outline-offset:2px; width:7px; height:7px; }
+.interaction-graph .interaction-edge-label {
+  color:var(--color-text-muted); background:var(--color-bg); border:0; font-size:var(--text-secondary);
+}
+.interaction-graph .interaction-outcome,.interaction-graph .interaction-judge { background:var(--color-surface-2); }
+.interaction-graph .interaction-smart {
+  color:var(--color-ai-text); background:var(--color-ai-surface); border-color:var(--color-ai-border);
+}
+.interaction-graph .interaction-empty { border-style:dashed; color:var(--color-text-muted); }
+.interaction-graph__zoom,.interaction-graph__rules {
+  position:absolute; background:var(--color-surface-1); border:1px solid var(--color-border-strong);
+  border-radius:var(--radius-md); box-shadow:var(--shadow-popover);
+}
+.interaction-graph__zoom { left:var(--space-2); top:var(--space-2); display:flex; overflow:hidden; }
+.interaction-graph__zoom button,.interaction-graph__rules button {
+  display:grid; place-items:center; border:0; min-width:30px; height:30px; padding:0 var(--space-1);
+  background:transparent; color:var(--color-text-muted); font-size:var(--text-title);
+}
+.interaction-graph__zoom button:nth-child(2) { min-width:46px; font-size:var(--text-caption); font-variant-numeric:tabular-nums; }
+.interaction-graph__rules {
+  inset:50% auto auto 50%; transform:translate(-50%,-50%); width:min(308px,94%); max-height:96%;
+  overflow:auto; box-sizing:border-box; padding:var(--space-4);
+}
+.interaction-graph__rules p { margin:var(--space-2) 0 0; color:var(--color-text-muted); line-height:var(--leading-body); }
+.interaction-graph__rules button { position:absolute; top:var(--space-2); right:var(--space-2); border-radius:var(--radius-sm); }
+.interaction-graph button:enabled:hover { border-color:var(--color-text-muted); background:var(--color-surface-3); }
+.interaction-graph button:enabled:active { background:var(--color-border); }
+.interaction-graph button[aria-pressed=true] {
+  border-color:var(--color-accent); box-shadow:var(--shadow-selection-compact);
+}
+.interaction-graph button:disabled { cursor:default; opacity:var(--opacity-disabled); }
+.interaction-graph :focus-visible { outline:2px solid var(--color-accent); outline-offset:-3px; }
+.interaction-node .interaction-light {
+  flex: none; width: 14px; height: 14px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-circle);
+}

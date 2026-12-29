@@ -90,7 +90,7 @@ function BehaviorKindIcon({kind='event',className=''}) {
 
 /* Draft-only color editing. RGB stays one atomic patch; opening the picker
  * never materializes omitted device defaults or sends a physical command. */
-function BehaviorColorField({values,schema,onPatch,disabled=false}) {
+function BehaviorColorField({values,schema,onPatch,disabled=false,allowInherit=true}) {
   const {useState,useRef,useEffect,useLayoutEffect}=React;
   const [open,setOpen]=useState(false),[position,setPosition]=useState({left:0,top:0});
   const button=useRef(null),panel=useRef(null),lastHue=useRef(0);
@@ -155,15 +155,15 @@ function BehaviorColorField({values,schema,onPatch,disabled=false}) {
         }}>
         <span className="behavior-color-panel__marker" style={{left:`${hue/360*100}%`,top:`${hsv.s*100}%`,backgroundColor:color}}/>
       </div>
-      <button type="button" className="behavior-color-panel__inherit" disabled={!['r','g','b'].some(key=>values[key]!=null)}
-        onClick={()=>onPatch({r:undefined,g:undefined,b:undefined})}>沿用上次颜色</button>
+      {allowInherit && <button type="button" className="behavior-color-panel__inherit" disabled={!['r','g','b'].some(key=>values[key]!=null)}
+        onClick={()=>onPatch({r:undefined,g:undefined,b:undefined})}>沿用上次颜色</button>}
       {brightness && <div className="behavior-color-panel__brightness">
         <label><span>亮度</span><output>{percent}</output>
           <input type="range" aria-label="灯光亮度" data-field="brightness" min={brightness.minimum ?? 1} max={brightness.maximum ?? 255}
             step={1} value={values.brightness ?? brightness.default ?? 128}
             onChange={event=>onPatch({brightness:Number(event.target.value)})}/></label>
-        <button type="button" className="behavior-color-panel__inherit" disabled={values.brightness==null}
-          onClick={()=>onPatch({brightness:undefined})}>沿用上次亮度</button>
+        {allowInherit && <button type="button" className="behavior-color-panel__inherit" disabled={values.brightness==null}
+          onClick={()=>onPatch({brightness:undefined})}>沿用上次亮度</button>}
       </div>}
     </div>,document.body)}
   </span>;
@@ -298,4 +298,28 @@ function BehaviorCapabilityCard({item,value,stateView,onChange,onChoose,onDragSt
     {onRemove && <button type="button" className="behavior-icon-button" onClick={event=>{event.stopPropagation();onRemove();}} aria-label="删除未连接组件">×</button>}
   </div>;
 }
-Object.assign(window,{BehaviorMaterials,BehaviorKindIcon,BehaviorParameterFields,BehaviorMaterialParameters,BehaviorCapabilityCard});
+Object.assign(window,{BehaviorMaterials,BehaviorKindIcon,BehaviorColorField,BehaviorParameterFields,BehaviorMaterialParameters,BehaviorCapabilityCard});
+
+/* Presentational controls shared by task transitions and interaction stages.
+ * Owners retain their own candidate sets, draft validation and save boundary. */
+function DecisionFields({decision,editable,onChange,children}) {
+  return (
+        <section className="behavior-response-decision" aria-label="响应决策设置">
+          <label className="response-field"><span>选择方式</span><select aria-label="响应决策" value={decision.mode} disabled={!editable}
+            onChange={event=>onChange({mode:event.target.value})}>
+            {Object.entries(ResponsePolicies.modes).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select></label>
+          {children}
+          {decision.mode==='agent' && <label className="response-field"><span>决策偏好</span><textarea aria-label="转换智能选择偏好" rows={2} maxLength={4000} value={decision.instructions || ''} disabled={!editable} onChange={event=>onChange({instructions:event.target.value})}/></label>}
+        </section>
+  );
+}
+
+function ExecutionTypeSwitch({reference,editable,onChange}) {
+  return (
+<div role="group" aria-label="转换执行内容">
+            <button type="button" aria-pressed={!reference} disabled={!editable} onClick={()=>{if(reference)onChange('steps');}}>直接动作</button>
+            <button type="button" aria-pressed={!!reference} disabled={!editable} onClick={()=>{if(!reference)onChange('behavior');}}>引用行为</button>
+          </div>
+  );
+}

@@ -57,6 +57,18 @@ class ApiClient extends EventTarget {
     return data;
   }
 
+  getGame(signal) {
+    return this.request('/api/games/rps_siege', {signal});
+  }
+
+  saveGame(body, signal) {
+    return this.request('/api/games/rps_siege', {method:'PUT', body, signal});
+  }
+
+  previewGame(body, signal) {
+    return this.request('/api/games/rps_siege/preview', {method:'POST', body, signal});
+  }
+
   openEvents() {
     if (this.eventSource) return;
     const source = new EventSource('/api/events?chat_id=' + encodeURIComponent(this.chatId), { withCredentials: true });

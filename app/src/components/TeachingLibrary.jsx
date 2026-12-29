@@ -68,7 +68,7 @@ function TeachingLibrarySwipeRow({busy=false,label,kind,onRemove,deleteProps={},
 window.TeachingLibrarySwipeRow=TeachingLibrarySwipeRow;
 
 /* The rail exposes device definitions, complete workboards and shared behaviors. */
-function TeachingLibrary({training,policies,workboards,target,responseSelection,activeView='behavior',draftName,boardDraftName,onNavigate,onRemove,onRemoveDraft}) {
+function TeachingLibrary({training,policies,workboards,target,responseSelection,activeView='behavior',children,draftName,boardDraftName,onNavigate,onRemove,onRemoveDraft}) {
   const [expanded,setExpanded]=React.useState(true);
   const [removing,setRemoving]=React.useState(null);
   const [removeError,setRemoveError]=React.useState('');
@@ -165,8 +165,8 @@ function TeachingLibrary({training,policies,workboards,target,responseSelection,
       {expanded && <span>编排目录</span>}
     </button>
     <div id={contentId} className="teaching-library__content" hidden={!expanded}>
-      <button type="button" className={'teaching-library__entry teaching-library__base'+(!responseActive && !target?' is-selected':'')}
-        aria-pressed={!responseActive && !target} onClick={()=>onNavigate({kind:'base'})}>
+      <button type="button" className={'teaching-library__entry teaching-library__base'+(activeView==='behavior' && !target?' is-selected':'')}
+        aria-pressed={activeView==='behavior' && !target} onClick={()=>onNavigate({kind:'base'})}>
         <span>基础状态机</span></button>
       <div className="teaching-library__list">
         <section className="teaching-library__group" aria-label="任务编排">
@@ -183,18 +183,19 @@ function TeachingLibrary({training,policies,workboards,target,responseSelection,
         <span className="teaching-library__group-label">行为库 <span>{records.length}</span></span>
         {records.map(record=>{
           const proposal=proposals.find(item=>item.teaching_id===record.teaching_id);
-          const pending=!!proposal,selected=!responseActive && (target?.teaching_id===record.teaching_id || pending && target?.behavior_id===record.teaching_id);
+          const pending=!!proposal,selected=activeView==='behavior' && (target?.teaching_id===record.teaching_id || pending && target?.behavior_id===record.teaching_id);
           const navigation=pending?{kind:'proposal',id:proposal.proposal_id,behaviorId:record.teaching_id}:{kind:'record',id:record.teaching_id};
           return renderEntry({...record,name:selected && draftName?draftName:pending?proposal.after?.name:record.name},navigation,
             {selected});
         })}
         {newProposals.map(proposal=>renderEntry({name:target?.behavior_id===proposal.teaching_id?draftName || proposal.after?.name:proposal.after?.name},
           {kind:'proposal',id:proposal.proposal_id,behaviorId:proposal.teaching_id},
-          {selected:!responseActive && target?.behavior_id===proposal.teaching_id}))}
-        {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:!responseActive,draft:true})}
+          {selected:activeView==='behavior' && target?.behavior_id===proposal.teaching_id}))}
+        {target?.draft && renderEntry({name:draftName},{kind:'new'},{selected:activeView==='behavior',draft:true})}
         <button type="button" className="teaching-library__entry teaching-library__new" aria-label="新建行为"
           onClick={()=>onNavigate({kind:'new',reusable:true,name:'新的行为'})}><span className="teaching-library__new-icon" aria-hidden="true">＋</span>新建行为</button>
         </section>
+        {children}
       </div>
       {removeError && !removeTarget && <p className="teaching-library__error" role="alert">{removeError}</p>}
     </div>

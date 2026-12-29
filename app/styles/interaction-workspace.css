@@ -1,0 +1,32 @@
+.interaction-chat-host { display: contents; }
+.interaction-standalone { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,32%); min-height: 0; height: 100%; }
+@media(max-width: 700px){.interaction-standalone {grid-template-columns: 1fr;grid-template-rows: 60% 40%;}}
+.interaction-workspace {
+  display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size;
+  background: var(--color-bg); color: var(--color-text); font: var(--text-secondary)/var(--leading-secondary) var(--font-sans);
+}
+.interaction-workspace strong { color: var(--color-text-heading); font-weight: var(--weight-title); }
+.interaction-workspace :is(button, select, input):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.interaction-workspace__heading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
+}
+.interaction-workspace__heading {
+  min-height: 48px; padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border); color: var(--color-text-muted); font-size: var(--text-caption);
+}
+.interaction-workspace__heading strong { font-size: var(--text-title); }
+.interaction-workspace .btn { min-height: 32px; padding: var(--space-1) var(--space-3); font-size: var(--text-secondary); }
+.interaction-workspace__heading button { margin-left: auto; }
+.interaction-workspace__body { display: flex; flex-flow: column; flex: 1; min-height: 0; overflow: hidden; }
+.interaction-workspace__body > :is([role=alert],p[role=status]) {
+  margin: 0; padding: var(--space-2) var(--space-3); max-height: 22%; overflow: auto;
+}
+.interaction-workspace__body > [role=alert] { color: var(--color-danger); }
+.interaction-workspace .behavior-kind-icon { flex: none; width: 16px; height: 16px; }
+@container (max-width: 380px) {
+  .interaction-workspace__heading { padding: var(--space-2); }
+  .interaction-workspace__heading span { order: 1; width: 100%; }
+}
+@media (pointer: coarse) {
+  .interaction-workspace .btn { min-height: var(--button-height-touch); }
+}

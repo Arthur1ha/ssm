@@ -37,6 +37,9 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
   const responsePolicies = useResponsePolicies(unitId, {sessionId});
   const workboards = useWorkboards(unitId,{sessionId,capabilityHash:training.catalog?.hash || responsePolicies.catalog?.hash});
   const [workspaceView,setWorkspaceView]=useState('behavior');
+  const [interactionChat,setInteractionChat]=useState(null);
+  const [interactionDirty,setInteractionDirty]=useState(false);
+  const [interactionSaving,setInteractionSaving]=useState(false);
   const [agentSettingsOpen,setAgentSettingsOpen]=useState(false);
   const [agentVisited,setAgentVisited]=useState(false);
   const [agentDirty,setAgentDirty]=useState(false);
@@ -65,6 +68,14 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
   const behaviorDraftRef = useRef(null);
   const openWorkspace = navigation => {
     setPendingNavigation(null);
+    if(navigation.kind==='interaction'){
+      setWorkspaceView('interaction');
+      setWorkspaceDirty(false);setResponseDirty(false);
+      setTrainingSelection(null);setWorkspaceTarget(null);setResponseSelection(null);
+      setWorkspaceRequest({kind:'base',discard:true,request:++navigationSequence.current});
+      behaviorDraftRef.current=null;
+      return;
+    }
     if(navigation.kind==='board'){
       setWorkspaceView('response');setTrainingSelection(null);
       setWorkspacePath([]);setWorkspaceDirty(false);
@@ -101,16 +112,17 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
     setPendingNavigation(null);
   };
   const navigateWorkspace = navigation => {
+    if(interactionSaving || workspaceView==='interaction' && navigation.kind==='interaction')return;
     void continuousVelocity.stop('view_changed');
     const replacingResponse=workspaceView==='response' && !navigation.resume && responseDirty;
-    if ((!navigation.resume && workspaceView==='behavior' && workspaceDirty) || replacingResponse) setPendingNavigation(navigation);
+    if ((!navigation.resume && workspaceView==='behavior' && workspaceDirty) || replacingResponse || interactionDirty) setPendingNavigation(navigation);
     else openWorkspace(navigation);
   };
   useEffect(() => {
     setTrainingSelection(null); setWorkspaceTarget(null);
     setWorkspacePath([]);
     setWorkspaceDirty(false);setPendingNavigation(null);setWorkspaceRequest(null);setCurrentDraftName('新的行为');
-    setWorkspaceView('behavior');setResponseSelection(null);setResponseDirty(false);
+    setWorkspaceView(view=>view==='interaction'?view:'behavior');setResponseSelection(null);setResponseDirty(false);
     behaviorDraftRef.current=null;
   }, [training.resetVersion,unitId]);
   useEffect(() => {
@@ -129,11 +141,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
     setAgentSettingsOpen(false);setAgentVisited(false);setAgentDirty(false);setAgentBusy(false);
   },[unitId,sessionId]);
   useEffect(()=>{
-    if(!agentDirty)return;
+    if(!agentDirty && !interactionDirty)return;
     const protect=event=>{event.preventDefault();event.returnValue='';};
     window.addEventListener('beforeunload',protect);
     return()=>window.removeEventListener('beforeunload',protect);
-  },[agentDirty]);
+  },[agentDirty,interactionDirty]);
   const [controlBusy, setControlBusy] = useState(false);
   const controlPending = useRef(false);
   const snapshotCursor = useRef({ unitId, state: null, retired: new Set() });
@@ -767,8 +779,8 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
         flexShrink: 0,
       }}>
         {/* 返回按钮 */}
-        <button type="button" className="icon-button" disabled={agentBusy}
-          onClick={()=>responseDirty || workspaceDirty || agentDirty?setPendingResponseExit(true):onBack()} aria-label="返回空间" style={{
+        <button type="button" className="icon-button" disabled={agentBusy || interactionSaving}
+          onClick={()=>responseDirty || workspaceDirty || agentDirty || interactionDirty?setPendingResponseExit(true):onBack()} aria-label="返回空间" style={{
           fontSize: 'var(--text-section)', lineHeight: 'var(--leading-control)',
         }}>←</button>
 
@@ -807,7 +819,10 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
           <TeachingLibrary training={training} policies={responsePolicies} workboards={workboards}
             target={workspaceTarget} responseSelection={responseSelection} activeView={workspaceView}
             draftName={currentDraftName} boardDraftName={boardDraftName} onNavigate={navigateWorkspace} onRemove={removeTeaching}
-            onRename={renameTeaching} onRemoveDraft={removeDraft}/>
+            onRename={renameTeaching} onRemoveDraft={removeDraft}>
+            {window.InteractionWorkspace && <InteractionEntry unitId={unitId} active={workspaceView==='interaction'}
+              onOpen={()=>navigateWorkspace({kind:'interaction'})}/>}
+          </TeachingLibrary>
           <div className="device-workspace-content">
           <div className="device-workspace-panel" aria-label={workspaceTarget?'行为编辑':'基础状态机'} hidden={workspaceView!=='behavior'}>
           {!!workspacePath.length && <nav className="workbench-breadcrumb" aria-label="行为层级路径">
@@ -838,6 +853,11 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
               }
             }}/>
           </div>
+          {workspaceView==='interaction' && <div className="device-workspace-panel" aria-label="互动编排">
+            <InteractionWorkspace key={`${unitId}:${sessionId}`} card={card} chatTarget={interactionChat}
+              locked={!!pendingNavigation || pendingResponseExit || agentSettingsOpen}
+              onDirtyChange={setInteractionDirty} onSavingChange={setInteractionSaving}/>
+          </div>}
           {responseSelection && workspaceView==='response' && <div className="device-workspace-panel" aria-label="状态机编辑">
             <WorkboardWorkspace key={`${unitId}:${sessionId}`} unitId={unitId} sessionId={sessionId} card={card} training={training}
               active={!agentSettingsOpen && workspaceView==='response'}
@@ -861,7 +881,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
       )}
       {/* 历史记录保持可读；离线状态由状态文字和输入禁用表达。 */}
       <div className="device-page__chat">
-      <ChatPanel
+      {workspaceView==='interaction' ? <div className="interaction-chat-host" ref={setInteractionChat}/> : <ChatPanel
         beforeMessages={<>
           {activityQuestion && <div className="device-activity-question">
             <strong>{getAgentDisplayName(unitId)}刚才问：</strong>
@@ -884,7 +904,7 @@ function FsmDevicePage({ unitId, device, liveState, onBack, sessionId, activityQ
         clarification={pendingRunId ? {runId:pendingRunId,text:pendingQuestion} : null}
         placeholder={offline ? '设备离线，暂不可用' : sending ? '正在处理…' : '告诉设备要做什么…'}
         disabled={offline}
-      />
+      />}
       </div>
       </div>
       {agentEditable && agentVisited && <DeviceAgentSettingsDialog key={`${unitId}:${sessionId}`}
